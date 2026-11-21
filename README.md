@@ -1,6 +1,6 @@
 # Learning Lord
 
-Learning Lord is a Clojure desktop game scaffold. The Swing window displays the initial town and its one peasant.
+Learning Lord is a Clojure desktop game scaffold. The Swing window displays the initial town's two peasants.
 
 ## Run the desktop app
 

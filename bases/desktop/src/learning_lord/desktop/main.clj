@@ -4,10 +4,11 @@
            (javax.swing JFrame JLabel JPanel SwingUtilities WindowConstants)))
 
 (defn- show-town
-  [{:keys [peasants]}]
+  [town]
   (let [panel (JPanel. (GridLayout. 0 1))]
     (.add panel (JLabel. "Town"))
-    (doseq [{:keys [id]} peasants] (.add panel (JLabel. (str "Peasant " id))))
+    (doseq [{:keys [id]} (town/peasants town)]
+      (.add panel (JLabel. (str "Peasant " id))))
     (doto (JFrame. "Learning Lord")
       (.setDefaultCloseOperation WindowConstants/DISPOSE_ON_CLOSE)
       (.setContentPane panel)
