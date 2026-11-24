@@ -10,11 +10,13 @@
 
 (defn dimensions [town] (:town/dimensions (d/entity town [:town/id :town])))
 
-(def ^:private sight-radius 7.0)
-(def ^:private walking-speed 2.0)
+(def ^:private sight-radius 84.0)
+(def ^:private interval-ms 100)
+(def ^:private walking-speed 1.4)
+(def ^:private step-distance (* walking-speed (/ interval-ms 1000.0)))
 ;; The half-diagonal must fit within sight so every center can certify its
 ;; region.
-(def ^:private region-size 8.0)
+(def ^:private region-size 96.0)
 
 (defn- regions
   [town]
@@ -63,35 +65,36 @@
 
 (defn initial-town
   []
-  (let [town (d/db-with
-               (d/empty-db schema)
-               [{:town/id :town, :town/dimensions [42.0 24.0], :town/tick 0}
-                {:place/id :joan-home,
-                 :place/kind :home,
-                 :place/position [1.0 12.0]}
-                {:place/id :will-home,
-                 :place/kind :home,
-                 :place/position [34.4 12.0]}
-                {:place/id :chapel-well,
-                 :place/kind :well,
-                 :place/position [26.0 11.0],
-                 :well/has-water? true}
-                {:place/id :dry-well,
-                 :place/kind :well,
-                 :place/position [7.0 5.0],
-                 :well/has-water? false}
-                {:place/id :south-tree,
-                 :place/kind :tree,
-                 :place/position [10.0 19.0]}
-                {:place/id :north-tree,
-                 :place/kind :tree,
-                 :place/position [34.0 3.0]}
-                {:place/id :west-rock,
-                 :place/kind :rock,
-                 :place/position [4.0 2.0]}
-                {:place/id :east-rock,
-                 :place/kind :rock,
-                 :place/position [41.0 18.0]}])]
+  (let [town (d/db-with (d/empty-db schema)
+                        [{:town/id :town,
+                          :town/dimensions [504.0 288.0],
+                          :town/time-ms 0}
+                         {:place/id :joan-home,
+                          :place/kind :home,
+                          :place/position [90.0 144.0]}
+                         {:place/id :will-home,
+                          :place/kind :home,
+                          :place/position [375.0 144.0]}
+                         {:place/id :chapel-well,
+                          :place/kind :well,
+                          :place/position [274.0 138.0],
+                          :well/has-water? true}
+                         {:place/id :dry-well,
+                          :place/kind :well,
+                          :place/position [180.0 144.0],
+                          :well/has-water? false}
+                         {:place/id :south-tree,
+                          :place/kind :tree,
+                          :place/position [120.0 228.0]}
+                         {:place/id :north-tree,
+                          :place/kind :tree,
+                          :place/position [408.0 36.0]}
+                         {:place/id :west-rock,
+                          :place/kind :rock,
+                          :place/position [48.0 24.0]}
+                         {:place/id :east-rock,
+                          :place/kind :rock,
+                          :place/position [492.0 216.0]}])]
     (d/db-with town
                (for [[citizen home] [[:joan :joan-home] [:will :will-home]]
                      :let [position (:place/position
@@ -132,26 +135,26 @@
         (places town)))
 
 (defn- inspection
-  [citizen well tick]
+  [citizen well time]
   {:observation/citizen [:citizen/id citizen],
    :observation/activity :draw,
    :observation/place [:place/id (:id well)],
    :observation/good :water,
    :observation/available? (:has-water? well),
-   :observation/tick tick})
+   :observation/time-ms time})
 
-(defn- tick-number [town] (:town/tick (d/entity town [:town/id :town])))
+(defn time-ms
+  "Return elapsed simulation time in milliseconds."
+  [town]
+  (or (:town/time-ms (d/entity town [:town/id :town])) 0))
 
 (defn observe-well
   "Record the well at the citizen's current position, if any."
-  [town citizen tick]
+  [town citizen]
   (if-let [well (well-at town
                          (:citizen/position (d/entity town
                                                       [:citizen/id citizen])))]
-    (d/db-with town
-               [(inspection citizen well tick)
-                [:db/add [:town/id :town] :town/tick
-                 (max (tick-number town) tick)]])
+    (d/db-with town [(inspection citizen well (time-ms town))])
     town))
 
 (defn- observations
@@ -161,12 +164,13 @@
 (defn- latest-observations
   [observations]
   ;; Recording allocates a fresh entity ID, which breaks ties within a
-  ;; tick.
+  ;; timestamp.
   (reduce (fn [latest observation]
             (let [{:observation/keys [activity place good]} observation]
               (assoc latest [activity (:db/id place) good] observation)))
     {}
-    (sort-by (juxt :observation/tick :db/id) observations)))
+    (sort-by (juxt #(get % :observation/time-ms -1) :observation/tick :db/id)
+             observations)))
 
 (defn- remembered-availability
   [town citizen good]
@@ -219,14 +223,14 @@
 (defn- step-toward
   [[x y :as position] [target-x target-y :as target]]
   (let [remaining (distance position target)]
-    (if (<= remaining walking-speed)
+    (if (<= remaining step-distance)
       target
-      (let [fraction (/ walking-speed remaining)]
+      (let [fraction (/ step-distance remaining)]
         [(+ x (* fraction (- target-x x)))
          (+ y (* fraction (- target-y y)))]))))
 
 (defn- advance-citizen
-  [town {:keys [name position thirsty?]} tick-number]
+  [town {:keys [name position thirsty?]} time]
   (when thirsty?
     (let [inspections (remembered-availability town name :water)]
       (when-let [target (destination town name position inspections)]
@@ -237,17 +241,30 @@
           (cond-> [(assoc (sight town position citizen)
                      :db/id [:citizen/id name]
                      :citizen/position position)]
-            inspect? (conj (inspection name well tick-number))
+            inspect? (conj (inspection name well time))
             (and inspect? (:has-water? well))
               (conj [:db/add [:citizen/id name] :citizen/thirsty? false])))))))
 
+(defn advance
+  "Advance the simulation by a nonnegative integer number of milliseconds."
+  [town elapsed-ms]
+  {:pre [(nat-int? elapsed-ms)]}
+  (let [start (time-ms town)
+        end (+ start elapsed-ms)
+        first-step (+ start (- interval-ms (mod start interval-ms)))]
+    (if (zero? elapsed-ms)
+      town
+      (loop [town town
+             time first-step]
+        (let [actions (when (<= time end)
+                        (seq (mapcat #(advance-citizen town % time)
+                               (peasants town))))]
+          (if actions
+            (recur (d/db-with town actions) (+ time interval-ms))
+            (d/db-with town
+                       [[:db/add [:town/id :town] :town/time-ms end]])))))))
+
 (defn tick
-  "Advance thirsty citizens one step."
+  "Advance the simulation one interval."
   [town]
-  (let [tick-number (inc (tick-number town))
-        actions (mapcat #(advance-citizen town % tick-number) (peasants town))]
-    (if (seq actions)
-      (d/db-with town
-                 (into [[:db/add [:town/id :town] :town/tick tick-number]]
-                       actions))
-      town)))
+  (advance town interval-ms))

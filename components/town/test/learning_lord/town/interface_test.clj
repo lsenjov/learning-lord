@@ -28,10 +28,10 @@
         both-observed (-> initial
                           (move-to-well :joan)
                           (move-to-well :will)
-                          (town/observe-well :joan 1)
-                          (town/observe-well :will 1))
+                          (town/observe-well :joan)
+                          (town/observe-well :will))
         well-dry (town/set-well-water both-observed false)
-        joan-observed (town/observe-well well-dry :joan 2)
+        joan-observed (town/observe-well well-dry :joan)
         joan-slept (town/sleep joan-observed :joan)]
     (is (= #{} (remembered-water initial :joan)))
     (is (= #{:chapel-well} (remembered-water both-observed :joan)))
@@ -53,32 +53,33 @@
 (deftest latest-observation
   (let [wet (-> (town/initial-town)
                 (move-to-well :joan)
-                (town/observe-well :joan 2))
+                (town/advance 23)
+                (town/observe-well :joan))
         dry (town/set-well-water wet false)
-        older (town/observe-well dry :joan 1)
-        same-tick (town/observe-well older :joan 2)
-        refilled (town/set-well-water same-tick true)]
-    (is (= #{:chapel-well} (remembered-water older :joan)))
-    (is (= #{} (remembered-water same-tick :joan)))
-    (is (= #{:chapel-well}
-           (remembered-water (town/observe-well refilled :joan 2) :joan)))))
+        same-time (town/observe-well dry :joan)
+        refilled (town/set-well-water same-time true)
+        observed (town/observe-well (town/advance refilled 51) :joan)
+        timestamps (map :v (d/datoms observed :aevt :observation/time-ms))]
+    (is (= #{} (remembered-water same-time :joan)))
+    (is (= #{:chapel-well} (remembered-water observed :joan)))
+    (is (= [23 23 74] timestamps))))
 
 (deftest independent-memories
   (let [initial (-> (town/initial-town)
                     (move-to-well :joan)
                     (move-to-well :will)
-                    (town/observe-well :joan 1)
-                    (town/observe-well :will 1))
+                    (town/observe-well :joan)
+                    (town/observe-well :will))
         other-observation {:observation/citizen [:citizen/id :joan],
                            :observation/activity :draw,
                            :observation/place [:place/id :chapel-well],
                            :observation/good :water,
                            :observation/available? true,
-                           :observation/tick 2}
+                           :observation/time-ms (town/time-ms initial)}
         observed (-> initial
                      (town/set-well-water false)
-                     (town/observe-well :joan 2)
-                     (town/observe-well :will 2)
+                     (town/observe-well :joan)
+                     (town/observe-well :will)
                      (d/db-with
                        [{:db/id -1, :place/id :other-well}
                         (assoc other-observation :observation/place -1)
@@ -101,8 +102,12 @@
 
 (defn- until
   [db reached?]
-  (or (first (filter reached? (take 200 (iterate town/tick db))))
-      (throw (ex-info "Simulation did not reach the expected state." {}))))
+  (let [deadline (+ (town/time-ms db) 1200000)]
+    (loop [db db]
+      (cond (reached? db) db
+            (< (town/time-ms db) deadline) (recur (town/advance db 100))
+            :else (throw (ex-info "Simulation did not reach the expected state."
+                                  {:time-ms (town/time-ms db)}))))))
 
 (defn- both-drank? [db] (not-any? :thirsty? (town/peasants db)))
 
@@ -133,6 +138,8 @@
     (is (nil? (discovered will-sees :joan :chapel-well)))
     (is (empty? (remembered-water will-sees :will)))
     (is (= #{:chapel-well} (remembered-water will-drinks :will)))
+    (is (every? #(<= 60000 (town/time-ms %) 240000)
+                [will-drinks joan-inspects drank]))
     (is (= (dissoc dry-well :has-water?)
            (discovered joan-sees-dry :joan :dry-well)))
     (is (empty? (observation-ids joan-sees-dry :joan)))
@@ -156,7 +163,9 @@
       (is (< (abs (- before (+ walked after))) 1e-9)))
     (is (= (:position full-well) (:position (peasant drank :joan))))
     (is (= #{:chapel-well} (remembered-water drank :joan)))
-    (is (identical? drank (town/tick drank)))))
+    (let [later (town/advance drank 251)]
+      (is (= (+ (town/time-ms drank) 251) (town/time-ms later)))
+      (is (= (town/peasants drank) (town/peasants later))))))
 
 (deftest later-thirst
   (let [drank (until (town/initial-town) both-drank?)
@@ -164,26 +173,52 @@
         thirsty (-> drank
                     (move-citizen :joan [(- x 3.0) (- y 4.0)])
                     (town/make-thirsty :joan))
-        [first-step second-step arrived]
-          (rest (take 4 (iterate town/tick thirsty)))]
-    (is (= [(- x 1.8) (- y 2.4)] (:position (peasant first-step :joan))))
-    (is (= [(- x 0.6) (- y 0.8)] (:position (peasant second-step :joan))))
-    (is (every? #(:thirsty? (peasant % :joan)) [first-step second-step]))
+        first-step (town/advance thirsty 100)
+        near-well (town/advance first-step 3400)
+        arrived (town/advance near-well 100)]
+    (let [[nx ny] (:position (peasant first-step :joan))]
+      (is (< (abs (- nx (- x 2.916))) 1e-9))
+      (is (< (abs (- ny (- y 3.888))) 1e-9)))
+    (is (every? #(:thirsty? (peasant % :joan)) [first-step near-well]))
     (is (= well (:position (peasant arrived :joan))))
     (is (not (:thirsty? (peasant arrived :joan))))))
 
 (deftest exploration-exhausted
   (let [initial (town/set-well-water (town/initial-town) false)
-        explored (until initial #(identical? % (town/tick %)))
-        regions (set (map :center (#'town/regions explored)))]
-    (is (not= (town/explored-regions initial :joan)
-              (town/explored-regions initial :will)))
+        regions (set (map :center (#'town/regions initial)))
+        exploring (town/advance initial 30000)
+        explored (town/advance exploring 1170000)
+        later (town/advance explored 100)]
+    (is (not= (town/explored-regions exploring :joan)
+              (town/explored-regions exploring :will)))
     (doseq [citizen [:joan :will]]
       (is (= regions (town/explored-regions explored citizen)))
       (is (:thirsty? (peasant explored citizen)))
       (is (empty? (remembered-water explored citizen)))
       (is (= 2 (count (observation-ids explored citizen)))))
-    (is (identical? explored (town/tick explored)))))
+    (is (= (town/peasants explored) (town/peasants later)))
+    (is (= 1200100 (town/time-ms later)))))
+
+(deftest elapsed-time-partitions
+  (let [initial (town/initial-town)
+        before-step (town/advance initial 99)
+        first-step (town/advance before-step 1)
+        chunks [99 1 71983 153 18617 10517 70849 14031]
+        whole (town/advance initial (reduce + chunks))
+        split (reduce town/advance initial chunks)]
+    (is (= 0 (town/time-ms initial)))
+    (is (identical? initial (town/advance initial 0)))
+    (is (= 99 (town/time-ms before-step)))
+    (is (= (town/peasants initial) (town/peasants before-step)))
+    (is (= (town/advance initial 100) first-step))
+    (is (not= (town/peasants before-step) (town/peasants first-step)))
+    (is (= whole split))
+    (is (both-drank? split))
+    (is (= (reduce + chunks) (town/time-ms split)))
+    (let [timestamps (map :v (d/datoms split :aevt :observation/time-ms))]
+      (is (= 3 (count timestamps)))
+      (is (every? #(zero? (mod % 100)) timestamps))
+      (is (apply < timestamps)))))
 
 (defn- look-from
   [db citizen position]
@@ -196,14 +231,14 @@
   (let [db (d/db-with (town/initial-town)
                       [{:place/id :inside,
                         :place/kind :tree,
-                        :place/position [12.0 11.0]}
+                        :place/position [144.0 132.0]}
                        {:place/id :boundary,
                         :place/kind :tree,
-                        :place/position [15.0 7.0]}
+                        :place/position [180.0 84.0]}
                        {:place/id :outside,
                         :place/kind :tree,
-                        :place/position [13.0 13.0]}])
-        seen (look-from db :joan [8.0 7.0])]
+                        :place/position [156.0 156.0]}])
+        seen (look-from db :joan [96.0 84.0])]
     (is (discovered seen :joan :inside))
     (is (discovered seen :joan :boundary))
     (is (nil? (discovered seen :joan :outside)))
@@ -211,17 +246,17 @@
 
 (deftest region-coverage
   (let [db (d/db-with (town/initial-town)
-                      [{:town/id :town, :town/dimensions [10.0 9.0]}])
-        region [4.0 4.0]
-        seen-left (look-from db :joan [0.0 4.0])
-        seen-both (look-from seen-left :joan [8.0 4.0])]
+                      [{:town/id :town, :town/dimensions [120.0 108.0]}])
+        region [48.0 48.0]
+        seen-left (look-from db :joan [0.0 48.0])
+        seen-both (look-from seen-left :joan [96.0 48.0])]
     (testing
       "The center and all four corners must be visible together to certify a region"
       (is (not (contains? (town/explored-regions seen-left :joan) region)))
       (is (not (contains? (town/explored-regions seen-both :joan) region))))
     (testing
       "Each center certifies its region, including the partial regions on the boundary"
-      (is (= #{[4.0 4.0] [4.0 8.5] [9.0 4.0] [9.0 8.5]}
+      (is (= #{[48.0 48.0] [48.0 102.0] [108.0 48.0] [108.0 102.0]}
              (set (map :center (#'town/regions db)))))
       (doseq [{:keys [center]} (#'town/regions db)]
         (is (contains? (town/explored-regions (look-from db :joan center) :joan)
@@ -236,7 +271,7 @@
                             {:place/id :new-tree,
                              :place/kind :tree,
                              :place/position home}])
-        distant (look-from changed :joan [(+ x 8.0) y])
+        distant (look-from changed :joan [(+ x 96.0) y])
         vanished (d/db-with distant
                             [[:db/retractEntity [:place/id :joan-home]]])
         returned (look-from vanished :joan home)]
@@ -248,14 +283,14 @@
 (deftest manual-well-inspection
   (let [initial (town/initial-town)
         well-in-sight (until initial #(discovered % :will :chapel-well))]
-    (is (identical? initial (town/observe-well initial :joan 100)))
-    (is (identical? well-in-sight (town/observe-well well-in-sight :will 100))))
+    (is (identical? initial (town/observe-well initial :joan)))
+    (is (identical? well-in-sight (town/observe-well well-in-sight :will))))
   (let [drank (until (town/initial-town) #(not (:thirsty? (peasant % :will))))
         [x y :as well] (:position (place drank :chapel-well))
         approaching (-> drank
-                        (town/observe-well :will 100)
+                        (town/observe-well :will)
                         (town/set-well-water false)
-                        (move-citizen :will [(inc x) y])
+                        (move-citizen :will [(+ x 0.1) y])
                         (town/make-thirsty :will))
         arrived (town/tick approaching)]
     (is (= #{:chapel-well} (remembered-water approaching :will)))
