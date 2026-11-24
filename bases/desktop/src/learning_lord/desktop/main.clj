@@ -119,16 +119,24 @@
                    (finally (.dispose ^Graphics2D copy))))))
     (.setPreferredSize (Dimension. 789 302))))
 
-(defn- render-town
-  [citizens ^JPanel map-panel ^JLabel status]
-  (.setText status
-            (str/join "     "
-                      (for [{:keys [thirsty?], :as citizen} citizens]
-                        (str (citizen-name citizen)
-                             " ("
-                             (if thirsty? "thirsty" "satisfied")
-                             ")"))))
-  (.repaint map-panel))
+(def ^:private activity-labels
+  {:seeking-water "seeking water",
+   :going-home "going home",
+   :sleeping "sleeping",
+   :idle "idle"})
+
+(defn- show-clock
+  [^JLabel clock-label minute]
+  (.setText clock-label (format "%02d:%02d" (quot minute 60) (mod minute 60))))
+
+(defn- show-activities
+  [^JLabel status citizens]
+  (.setText
+    status
+    (str/join
+      "     "
+      (for [{:keys [activity], :as citizen} citizens]
+        (str (citizen-name citizen) " (" (activity-labels activity) ")")))))
 
 (defn- sample-clock
   [{:keys [rate last-nanos], :as clock}]
@@ -142,6 +150,7 @@
   (let [current-town (volatile! initial-town)
         clock (volatile! {:rate 1, :pending-nanos 0})
         frame (JFrame. "Learning Lord")
+        clock-label (JLabel. "" SwingConstants/CENTER)
         map-panel (town-map current-town)
         status (JLabel. "" SwingConstants/CENTER)
         controls (JPanel.)
@@ -150,9 +159,10 @@
                  (.add controls BorderLayout/SOUTH))
         panel (doto (JPanel. (BorderLayout. 0 10))
                 (.setBorder (BorderFactory/createEmptyBorder 10 10 10 10))
+                (.add clock-label BorderLayout/NORTH)
                 (.add map-panel BorderLayout/CENTER)
                 (.add footer BorderLayout/SOUTH))
-        paced-delay 20
+        paced-delay 100
         timer
           (Timer.
             paced-delay
@@ -164,7 +174,8 @@
                                                                sample-clock)
                           ;; Limit catch-up work so delayed callbacks still
                           ;; leave room for input and painting.
-                          due-ms (min 1000 (quot pending-nanos 1000000))
+                          due-ms (min (if rate 2000 1000)
+                                      (quot pending-nanos 1000000))
                           ;; Settle elapsed paced time before running FF.
                           elapsed-ms (if (or rate (pos? due-ms)) due-ms 1000)]
                       (when (pos? elapsed-ms)
@@ -175,10 +186,18 @@
                                 (* due-ms 1000000))
                         (let [previous-town @current-town
                               next-town (town/advance previous-town elapsed-ms)
+                              minute (town/clock-minute next-town)
+                              previous-citizens (town/peasants previous-town)
                               citizens (town/peasants next-town)]
                           (vreset! current-town next-town)
-                          (when (not= citizens (town/peasants previous-town))
-                            (render-town citizens map-panel status)))))))))
+                          (when (not= minute (town/clock-minute previous-town))
+                            (show-clock clock-label minute))
+                          (when (not= (map :activity previous-citizens)
+                                      (map :activity citizens))
+                            (show-activities status citizens))
+                          (when (not= (map :position previous-citizens)
+                                      (map :position citizens))
+                            (.repaint map-panel)))))))))
         speeds (ButtonGroup.)]
     (doseq [[label rate] [["1×" 1] ["5×" 5] ["10×" 10] ["FF" nil]]]
       (let [button (JToggleButton. label (= rate 1))]
@@ -191,7 +210,8 @@
                                   (.setDelay timer (if rate paced-delay 1)))))
         (.add speeds button)
         (.add controls button)))
-    (render-town (town/peasants initial-town) map-panel status)
+    (show-clock clock-label (town/clock-minute initial-town))
+    (show-activities status (town/peasants initial-town))
     (doto frame
       (.setDefaultCloseOperation WindowConstants/DISPOSE_ON_CLOSE)
       (.addWindowListener (proxy [WindowAdapter] []
