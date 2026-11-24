@@ -10,18 +10,27 @@
 
 (defn dimensions [town] (:town/dimensions (d/entity town [:town/id :town])))
 
-(defn- cells
+(def ^:private sight-radius 7.0)
+(def ^:private walking-speed 2.0)
+;; The half-diagonal must fit within sight so every center can certify its
+;; region.
+(def ^:private region-size 8.0)
+
+(defn- regions
   [town]
   (let [[width height] (dimensions town)]
-    (for [x (range width) y (range height)] [x y])))
+    (for [left (range 0.0 width region-size)
+          top (range 0.0 height region-size)
+          :let [right (min width (+ left region-size))
+                bottom (min height (+ top region-size))]]
+      {:center [(/ (+ left right) 2.0) (/ (+ top bottom) 2.0)],
+       :corners [[left top] [left bottom] [right top] [right bottom]]})))
 
 (defn- distance
   [[x y] [target-x target-y]]
-  (+ (abs (- target-x x)) (abs (- target-y y))))
+  (Math/hypot (- target-x x) (- target-y y)))
 
-(defn- visible-cells
-  [town position]
-  (into #{} (filter #(<= (distance position %) 2)) (cells town)))
+(defn- visible? [position point] (<= (distance position point) sight-radius))
 
 (defn- entities
   [town identity-attribute]
@@ -37,38 +46,52 @@
 
 (defn- sight
   [town position citizen]
-  (let [visible (visible-cells town position)
-        discovered (into {}
+  (let [visible (filter #(visible? position (:position %)) (places town))
+        remembered (into {}
                          (remove (fn [[_ place]]
-                                   (contains? visible (:position place))))
-                         (:citizen/discovered-places citizen))]
-    {:citizen/seen-cells (into (or (:citizen/seen-cells citizen) #{}) visible),
+                                   (visible? position (:position place))))
+                         (:citizen/discovered-places citizen))
+        explored (for [{:keys [center corners]} (regions town)
+                       :when (every? #(visible? position %) corners)]
+                   center)]
+    {:citizen/explored-regions
+       (into (or (:citizen/explored-regions citizen) #{}) explored),
      :citizen/discovered-places
-       (into discovered
-             (comp (filter #(contains? visible (:position %)))
-                   (map (fn [place] [(:id place) (dissoc place :has-water?)])))
-             (places town))}))
+       (into remembered
+             (map (fn [place] [(:id place) (dissoc place :has-water?)]))
+             visible)}))
 
 (defn initial-town
   []
-  (let [town
-          (d/db-with
-            (d/empty-db schema)
-            [{:town/id :town, :town/dimensions [9 5], :town/tick 0}
-             {:place/id :joan-home, :place/kind :home, :place/position [0 2]}
-             {:place/id :will-home, :place/kind :home, :place/position [8 3]}
-             {:place/id :chapel-well,
-              :place/kind :well,
-              :place/position [6 2],
-              :well/has-water? true}
-             {:place/id :dry-well,
-              :place/kind :well,
-              :place/position [3 1],
-              :well/has-water? false}
-             {:place/id :south-tree, :place/kind :tree, :place/position [2 4]}
-             {:place/id :north-tree, :place/kind :tree, :place/position [6 0]}
-             {:place/id :west-rock, :place/kind :rock, :place/position [1 0]}
-             {:place/id :east-rock, :place/kind :rock, :place/position [7 3]}])]
+  (let [town (d/db-with
+               (d/empty-db schema)
+               [{:town/id :town, :town/dimensions [42.0 24.0], :town/tick 0}
+                {:place/id :joan-home,
+                 :place/kind :home,
+                 :place/position [1.0 12.0]}
+                {:place/id :will-home,
+                 :place/kind :home,
+                 :place/position [34.4 12.0]}
+                {:place/id :chapel-well,
+                 :place/kind :well,
+                 :place/position [26.0 11.0],
+                 :well/has-water? true}
+                {:place/id :dry-well,
+                 :place/kind :well,
+                 :place/position [7.0 5.0],
+                 :well/has-water? false}
+                {:place/id :south-tree,
+                 :place/kind :tree,
+                 :place/position [10.0 19.0]}
+                {:place/id :north-tree,
+                 :place/kind :tree,
+                 :place/position [34.0 3.0]}
+                {:place/id :west-rock,
+                 :place/kind :rock,
+                 :place/position [4.0 2.0]}
+                {:place/id :east-rock,
+                 :place/kind :rock,
+                 :place/position [41.0 18.0]}])]
     (d/db-with town
                (for [[citizen home] [[:joan :joan-home] [:will :will-home]]
                      :let [position (:place/position
@@ -87,12 +110,13 @@
            :thirsty? (:citizen/thirsty? citizen)})
     (entities town :citizen/id)))
 
-(defn seen-cells
+(defn explored-regions
+  "Return the centers of regions the citizen has fully seen."
   [town citizen]
-  (:citizen/seen-cells (d/entity town [:citizen/id citizen])))
+  (or (:citizen/explored-regions (d/entity town [:citizen/id citizen])) #{}))
 
 (defn discovered-places
-  "Return features at cells the citizen has seen."
+  "Return features the citizen has seen."
   [town citizen]
   (vals (:citizen/discovered-places (d/entity town [:citizen/id citizen]))))
 
@@ -188,13 +212,18 @@
         (nearest position
                  (map :position
                    (remove #(contains? inspections (:id %)) known-wells)))
-        (nearest position (remove (seen-cells town citizen) (cells town))))))
+        (nearest position
+                 (remove (explored-regions town citizen)
+                   (map :center (regions town)))))))
 
 (defn- step-toward
-  [[x y] [target-x target-y]]
-  (if (= x target-x)
-    [x (+ y (compare target-y y))]
-    [(+ x (compare target-x x)) y]))
+  [[x y :as position] [target-x target-y :as target]]
+  (let [remaining (distance position target)]
+    (if (<= remaining walking-speed)
+      target
+      (let [fraction (/ walking-speed remaining)]
+        [(+ x (* fraction (- target-x x)))
+         (+ y (* fraction (- target-y y)))]))))
 
 (defn- advance-citizen
   [town {:keys [name position thirsty?]} tick-number]
