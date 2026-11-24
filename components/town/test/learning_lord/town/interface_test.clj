@@ -17,6 +17,8 @@
   [db citizen position]
   (d/db-with db [[:db/add [:citizen/id citizen] :citizen/position position]]))
 
+(defn- at-time [db ms] (d/db-with db [{:town/id :town, :town/time-ms ms}]))
+
 (defn- place [db id] (some #(when (= id (:id %)) %) (town/places db)))
 
 (defn- move-to-well
@@ -53,12 +55,12 @@
 (deftest latest-observation
   (let [wet (-> (town/initial-town)
                 (move-to-well :joan)
-                (town/advance 23)
+                (at-time 23)
                 (town/observe-well :joan))
         dry (town/set-well-water wet false)
         same-time (town/observe-well dry :joan)
         refilled (town/set-well-water same-time true)
-        observed (town/observe-well (town/advance refilled 51) :joan)
+        observed (town/observe-well (at-time refilled 74) :joan)
         timestamps (map :v (d/datoms observed :aevt :observation/time-ms))]
     (is (= #{} (remembered-water same-time :joan)))
     (is (= #{:chapel-well} (remembered-water observed :joan)))
@@ -143,7 +145,9 @@
     (is (= (dissoc dry-well :has-water?)
            (discovered joan-sees-dry :joan :dry-well)))
     (is (empty? (observation-ids joan-sees-dry :joan)))
-    (is (= (:position dry-well) (:position (peasant joan-inspects :joan))))
+    (let [[x y] (:position (peasant joan-inspects :joan))
+          [wx wy] (:position dry-well)]
+      (is (< (Math/hypot (- x wx) (- y wy)) 0.14)))
     (is (:thirsty? (peasant joan-inspects :joan)))
     (is (= 1 (count (observation-ids joan-inspects :joan))))
     (is (empty? (remembered-water joan-inspects :joan)))
@@ -194,30 +198,28 @@
     (doseq [citizen [:joan :will]]
       (is (= regions (town/explored-regions explored citizen)))
       (is (:thirsty? (peasant explored citizen)))
+      (is (= :idle (:activity (peasant explored citizen))))
       (is (empty? (remembered-water explored citizen)))
       (is (= 2 (count (observation-ids explored citizen)))))
     (is (= (town/peasants explored) (town/peasants later)))
     (is (= 1200100 (town/time-ms later)))))
 
-(deftest elapsed-time-partitions
+(deftest elapsed-time
   (let [initial (town/initial-town)
-        before-step (town/advance initial 99)
-        first-step (town/advance before-step 1)
+        short-step (town/advance initial 99)
         chunks [99 1 71983 153 18617 10517 70849 14031]
-        whole (town/advance initial (reduce + chunks))
-        split (reduce town/advance initial chunks)]
+        split (reduce town/advance initial chunks)
+        whole (town/advance initial (reduce + chunks))]
     (is (= 0 (town/time-ms initial)))
     (is (identical? initial (town/advance initial 0)))
-    (is (= 99 (town/time-ms before-step)))
-    (is (= (town/peasants initial) (town/peasants before-step)))
-    (is (= (town/advance initial 100) first-step))
-    (is (not= (town/peasants before-step) (town/peasants first-step)))
-    (is (= whole split))
-    (is (both-drank? split))
-    (is (= (reduce + chunks) (town/time-ms split)))
+    (is (= 99 (town/time-ms short-step)))
+    (let [[x y] (:position (peasant short-step :joan))]
+      (is (< (abs (- x 89.8614)) 1e-9))
+      (is (= 144.0 y)))
+    (is (every? both-drank? [whole split]))
+    (is (every? #(= (reduce + chunks) (town/time-ms %)) [whole split]))
     (let [timestamps (map :v (d/datoms split :aevt :observation/time-ms))]
       (is (= 3 (count timestamps)))
-      (is (every? #(zero? (mod % 100)) timestamps))
       (is (apply < timestamps)))))
 
 (defn- look-from
@@ -294,6 +296,172 @@
                         (town/make-thirsty :will))
         arrived (town/tick approaching)]
     (is (= #{:chapel-well} (remembered-water approaching :will)))
-    (is (= well (:position (peasant arrived :will))))
+    (let [[nx ny] (:position (peasant arrived :will))]
+      (is (< (Math/hypot (- nx x) (- ny y)) 0.04))
+      (is (not= well [nx ny])))
     (is (:thirsty? (peasant arrived :will)))
     (is (empty? (remembered-water arrived :will)))))
+
+(def ^:private hour-ms 3600000)
+(def ^:private first-bedtime (* 16 hour-ms))
+
+(defn- activity [db citizen] (:activity (peasant db citizen)))
+
+(deftest thirst-deadline
+  (let [drank (until (town/initial-town) both-drank?)
+        last-drink (:citizen/last-drink-ms (d/entity drank [:citizen/id :joan]))
+        deadline (long (Math/ceil (+ last-drink (* 6 hour-ms))))
+        resting (-> drank
+                    (move-citizen :joan [275.0 138.0])
+                    (at-time (- deadline 2)))
+        before (town/advance resting 1)
+        thirsty (town/advance before 1)]
+    (is (= :idle (activity before :joan)))
+    (is (false? (:thirsty? (peasant before :joan))))
+    (is (= :seeking-water (activity thirsty :joan)))
+    (is (:thirsty? (peasant thirsty :joan)))))
+
+(deftest water-before-bed
+  (let [ready (-> (town/initial-town)
+                  (at-time first-bedtime)
+                  (d/db-with [{:place/id :chapel-well,
+                               :place/position [93.0 144.0]}
+                              {:place/id :dry-well,
+                               :place/position [92.0 144.0],
+                               :well/has-water? true}])
+                  (look-from :joan [93.0 144.0])
+                  (move-to-well :joan)
+                  (town/observe-well :joan)
+                  (town/set-well-water false)
+                  (move-citizen :joan [91.0 144.0]))
+        after-first (town/advance ready 1500)
+        after-second (town/advance after-first 700)
+        asleep (town/advance after-second 1500)]
+    (is (= :seeking-water (activity after-first :joan)))
+    (is (empty? (remembered-water after-first :joan)))
+    (is (= :going-home (activity after-second :joan)))
+    (is (= #{:dry-well} (remembered-water after-second :joan)))
+    (is (= 3 (count (observation-ids after-second :joan))))
+    (is (= :sleeping (activity asleep :joan)))
+    (is (= [90.0 144.0] (:position (peasant asleep :joan))))
+    (is (= 2 (count (observation-ids asleep :joan))))))
+
+(deftest water-discovered-on-the-way-home
+  (let [ready (-> (town/initial-town)
+                  (at-time first-bedtime)
+                  (d/db-with [[:db/retractEntity [:place/id :chapel-well]]
+                              {:place/id :dry-well, :well/has-water? true}])
+                  (move-citizen :joan [265.0 144.0]))
+        going-home (town/advance ready 500)
+        well-seen (town/advance going-home 500)]
+    (is (= :going-home (activity going-home :joan)))
+    (is (= :seeking-water (activity well-seen :joan)))
+    (is (discovered well-seen :joan :dry-well))
+    (is (empty? (remembered-water well-seen :joan)))))
+
+(deftest sleep-requires-actual-own-home
+  (let [ready (at-time (town/initial-town) first-bedtime)
+        home-replaced (-> ready
+                          (d/db-with [[:db/retractEntity [:place/id :joan-home]]
+                                      {:place/id :other-home,
+                                       :place/kind :home,
+                                       :place/position [90.0 144.0]}])
+                          (town/advance 1))
+        away (-> ready
+                 (move-citizen :joan [375.0 144.0])
+                 (look-from :joan [375.0 144.0])
+                 (d/db-with [[:db/add [:citizen/id :joan]
+                              :citizen/discovered-places
+                              {:will-home (place ready :will-home)}]])
+                 (town/advance 1))]
+    (is (= :idle (activity home-replaced :joan)))
+    (is (discovered home-replaced :joan :other-home))
+    (is (nil? (discovered home-replaced :joan :joan-home)))
+    (is (= :idle (activity away :joan)))))
+
+(deftest uninterrupted-sleep
+  (let [ready (-> (town/initial-town)
+                  (at-time (dec first-bedtime))
+                  (d/db-with
+                    [{:place/id :joan-home, :place/position [0.0 0.0]}
+                     {:place/id :chapel-well, :place/position [1.0 0.0]}
+                     {:citizen/id :joan,
+                      :citizen/last-drink-ms (- first-bedtime (* 5 hour-ms))}])
+                  (move-citizen :joan [1.4 0.0])
+                  (look-from :joan [0.0 0.0]))
+        bedtime (town/advance ready 1)
+        in-bed (town/advance bedtime 1000)
+        before-wake (town/advance in-bed (dec (* 8 hour-ms)))
+        awake (town/advance before-wake 1)]
+    (is (= 1319 (town/clock-minute ready)))
+    (is (= (* 22 60) (town/clock-minute bedtime)))
+    (is (= :going-home (activity bedtime :joan)))
+    (is (= :sleeping (activity in-bed :joan)))
+    (is (= :sleeping (activity before-wake :joan)))
+    (is (:thirsty? (peasant before-wake :joan)))
+    (is (= [0.0 0.0] (:position (peasant before-wake :joan))))
+    (is (= :seeking-water (activity awake :joan)))
+    (is (= (* 6 60) (town/clock-minute awake)))))
+
+(deftest clock-and-nightly-sleep
+  (let [initial (town/initial-town)
+        before-bed (town/advance initial (dec first-bedtime))
+        first-night (town/advance before-bed (inc (* 2 hour-ms)))
+        next-morning (town/advance first-night (* 8 hour-ms))
+        next-night (town/advance next-morning (* 16 hour-ms))]
+    (is (= 360 (town/clock-minute initial)))
+    (is (= 1319 (town/clock-minute before-bed)))
+    (is (= 0 (town/clock-minute first-night)))
+    (is (= 480 (town/clock-minute next-morning)))
+    (is (= 0 (town/clock-minute next-night)))
+    (doseq [citizen [:joan :will]]
+      (is (= :idle (activity before-bed citizen)))
+      (is (= :sleeping (activity first-night citizen)))
+      (is (= :idle (activity next-morning citizen)))
+      (is (= :sleeping (activity next-night citizen)))
+      (is (= (:position (peasant initial citizen))
+             (:position (peasant first-night citizen))
+             (:position (peasant next-night citizen))))
+      (is (= #{:chapel-well} (remembered-water next-night citizen))))))
+
+(deftest legacy-citizen
+  (let [legacy (-> (town/initial-town)
+                   (d/db-with [[:db/retract [:citizen/id :joan] :citizen/home]
+                               [:db/retract [:citizen/id :joan]
+                                :citizen/discovered-places]
+                               [:db/retract [:citizen/id :joan]
+                                :citizen/explored-regions]
+                               {:citizen/id :joan, :citizen/thirsty? false}
+                               {:citizen/id :guest,
+                                :citizen/position [90.0 144.0],
+                                :citizen/thirsty? true}])
+                   (at-time first-bedtime))
+        updated (town/advance legacy 1)
+        joan (d/entity updated [:citizen/id :joan])]
+    (is (false? (:thirsty? (peasant legacy :joan))))
+    (is (false? (:thirsty? (peasant updated :joan))))
+    (is (= first-bedtime (:citizen/last-drink-ms joan)))
+    (is (= :joan-home (:citizen/home joan)))
+    (is (nil? (discovered updated :joan :joan-home)))
+    (is (= :idle (activity updated :joan)))
+    (is (= :idle (activity updated :guest)))))
+
+(deftest missing-well-before-bed
+  (let [ready (-> (town/initial-town)
+                  (at-time first-bedtime)
+                  (d/db-with [{:place/id :chapel-well,
+                               :place/position [93.0 144.0]}
+                              {:place/id :dry-well,
+                               :place/position [94.0 144.0],
+                               :well/has-water? true}])
+                  (move-to-well :joan)
+                  (look-from :joan [93.0 144.0])
+                  (town/observe-well :joan)
+                  (d/db-with [[:db/retractEntity [:place/id :chapel-well]]]))
+        resumed (town/advance ready 1000)]
+    (is (= :going-home (activity resumed :joan)))
+    (is (nil? (discovered resumed :joan :chapel-well)))
+    (is (= #{:dry-well} (remembered-water resumed :joan)))
+    (is (= 1
+           (count (remove (observation-ids ready :joan)
+                    (observation-ids resumed :joan)))))))

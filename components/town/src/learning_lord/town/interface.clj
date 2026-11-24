@@ -13,7 +13,13 @@
 (def ^:private sight-radius 84.0)
 (def ^:private interval-ms 100)
 (def ^:private walking-speed 1.4)
-(def ^:private step-distance (* walking-speed (/ interval-ms 1000.0)))
+(def ^:private max-step-ms 1000)
+(def ^:private hour-ms 3600000)
+(def ^:private day-ms (* 24 hour-ms))
+(def ^:private dawn-ms (* 6 hour-ms))
+(def ^:private first-bedtime-ms (* 16 hour-ms))
+(def ^:private thirst-ms (* 6 hour-ms))
+(def ^:private sleep-ms (* 8 hour-ms))
 ;; The half-diagonal must fit within sight so every center can certify its
 ;; region.
 (def ^:private region-size 96.0)
@@ -63,6 +69,8 @@
              (map (fn [place] [(:id place) (dissoc place :has-water?)]))
              visible)}))
 
+(def ^:private initial-homes [[:joan :joan-home] [:will :will-home]])
+
 (defn initial-town
   []
   (let [town (d/db-with (d/empty-db schema)
@@ -96,22 +104,41 @@
                           :place/kind :rock,
                           :place/position [492.0 216.0]}])]
     (d/db-with town
-               (for [[citizen home] [[:joan :joan-home] [:will :will-home]]
+               (for [[citizen home] initial-homes
                      :let [position (:place/position
                                       (d/entity town [:place/id home]))]]
                  (assoc (sight town position nil)
                    :citizen/id citizen
                    :citizen/position position
-                   :citizen/thirsty? true)))))
+                   :citizen/home home
+                   :citizen/activity :seeking-water)))))
+
+(defn time-ms
+  "Return elapsed simulation time in milliseconds."
+  [town]
+  (or (:town/time-ms (d/entity town [:town/id :town])) 0))
+
+(defn clock-minute
+  "Return the civil minute of the day."
+  [town]
+  (quot (mod (+ dawn-ms (time-ms town)) day-ms) 60000))
+
+(defn- thirst-time
+  [citizen]
+  (+ (:citizen/last-drink-ms citizen (- thirst-ms)) thirst-ms))
 
 (defn peasants
   [town]
-  (mapv (fn [citizen]
-          {:id (:db/id citizen),
-           :name (:citizen/id citizen),
-           :position (:citizen/position citizen),
-           :thirsty? (:citizen/thirsty? citizen)})
-    (entities town :citizen/id)))
+  (let [time (time-ms town)]
+    (mapv (fn [citizen]
+            {:id (:db/id citizen),
+             :name (:citizen/id citizen),
+             :position (:citizen/position citizen),
+             :thirsty? (if-some [thirsty? (:citizen/thirsty? citizen)]
+                         thirsty?
+                         (>= time (thirst-time citizen))),
+             :activity (:citizen/activity citizen :idle)})
+      (entities town :citizen/id))))
 
 (defn explored-regions
   "Return the centers of regions the citizen has fully seen."
@@ -142,11 +169,6 @@
    :observation/good :water,
    :observation/available? (:has-water? well),
    :observation/time-ms time})
-
-(defn time-ms
-  "Return elapsed simulation time in milliseconds."
-  [town]
-  (or (:town/time-ms (d/entity town [:town/id :town])) 0))
 
 (defn observe-well
   "Record the well at the citizen's current position, if any."
@@ -198,71 +220,175 @@
                (mapv (fn [observation] [:db/retractEntity (:db/id observation)])
                  superseded))))
 
-(defn make-thirsty
-  [town citizen]
-  (d/db-with town [[:db/add [:citizen/id citizen] :citizen/thirsty? true]]))
-
 (defn- nearest
   [position targets]
   (first (sort-by (juxt #(distance position %) identity) targets)))
 
-(defn- destination
-  [town citizen position inspections]
-  (let [known-wells (filter #(= :well (:kind %))
-                      (discovered-places town citizen))]
-    (or (nearest position
-                 (map :position
-                   (filter #(true? (inspections (:id %))) known-wells)))
-        (nearest position
-                 (map :position
-                   (remove #(contains? inspections (:id %)) known-wells)))
-        (nearest position
-                 (remove (explored-regions town citizen)
-                   (map :center (regions town)))))))
+(defn- water-target
+  [town citizen position]
+  (let [name (:citizen/id citizen)
+        inspections (remembered-availability town name :water)
+        wells (filter #(= :well (:kind %))
+                (vals (:citizen/discovered-places citizen)))]
+    (first (sort-by (juxt #(if (true? (inspections (:id %))) 0 1)
+                          #(distance position (:position %))
+                          :position
+                          :id)
+                    (remove #(false? (inspections (:id %))) wells)))))
 
-(defn- step-toward
-  [[x y :as position] [target-x target-y :as target]]
-  (let [remaining (distance position target)]
-    (if (<= remaining step-distance)
-      target
-      (let [fraction (/ step-distance remaining)]
-        [(+ x (* fraction (- target-x x)))
-         (+ y (* fraction (- target-y y)))]))))
+(defn- bedtime
+  [time]
+  (+ first-bedtime-ms
+     (* day-ms (Math/floorDiv (long (- time first-bedtime-ms)) (long day-ms)))))
+
+(defn- decision
+  [town citizen time]
+  (let [{:citizen/keys [position home discovered-places last-bedtime-ms]}
+          citizen
+        thirsty? (>= time (thirst-time citizen))
+        due (bedtime time)
+        sleep-due? (and (>= due first-bedtime-ms)
+                        (< (or last-bedtime-ms -1) due))
+        home-memory (get discovered-places home)]
+    (or (when thirsty?
+          (when-let [well (water-target town citizen position)]
+            [:seeking-water well]))
+        (when sleep-due?
+          (if (= :home (:kind home-memory))
+            [:going-home home-memory]
+            [:idle nil]))
+        (when thirsty?
+          (let [unexplored (remove (:citizen/explored-regions citizen #{})
+                             (map :center (regions town)))]
+            (when-let [center (nearest position unexplored)]
+              [:seeking-water {:position center}])))
+        [:idle nil])))
+
+(defn- update-citizen
+  [town citizen attributes]
+  (let [changes (into {}
+                      (remove (fn [[attribute value]]
+                                (= value (get citizen attribute))))
+                      attributes)]
+    (if (seq changes)
+      (d/db-with town [(assoc changes :db/id (:db/id citizen))])
+      town)))
+
+(defn- walk
+  [[x y :as position] [target-x target-y] elapsed]
+  (let [fraction (/ (* walking-speed (/ elapsed 1000.0))
+                    (distance position [target-x target-y]))]
+    [(+ x (* fraction (- target-x x))) (+ y (* fraction (- target-y y)))]))
+
+(defn- place-at
+  [town {:keys [id kind position]}]
+  (when id
+    (let [place (d/entity town [:place/id id])]
+      (when (and (= kind (:place/kind place))
+                 (= position (:place/position place)))
+        place))))
+
+(defn- arrive
+  [town citizen target time]
+  (let [{:citizen/keys [id position]} citizen
+        place (place-at town target)]
+    (case (:place/kind place)
+      :well (let [wet? (true? (:well/has-water? place))]
+              (d/db-with
+                town
+                (cond-> [(inspection id (assoc target :has-water? wet?) time)]
+                  wet? (conj [:db/add (:db/id citizen) :citizen/last-drink-ms
+                              time]))))
+      :home (-> town
+                (update-citizen citizen
+                                {:citizen/activity :sleeping,
+                                 :citizen/last-bedtime-ms (bedtime time),
+                                 :citizen/wake-ms (+ time sleep-ms)})
+                (sleep id))
+      (update-citizen town citizen (sight town position citizen)))))
+
+(defn- next-decision
+  [citizen time end]
+  (cond-> (min end (+ (bedtime time) day-ms))
+    (< time (thirst-time citizen)) (min (thirst-time citizen))))
 
 (defn- advance-citizen
-  [town {:keys [name position thirsty?]} time]
-  (when thirsty?
-    (let [inspections (remembered-availability town name :water)]
-      (when-let [target (destination town name position inspections)]
-        (let [position (step-toward position target)
-              citizen (d/entity town [:citizen/id name])
-              well (well-at town position)
-              inspect? (and well (not (false? (inspections (:id well)))))]
-          (cond-> [(assoc (sight town position citizen)
-                     :db/id [:citizen/id name]
-                     :citizen/position position)]
-            inspect? (conj (inspection name well time))
-            (and inspect? (:has-water? well))
-              (conj [:db/add [:citizen/id name] :citizen/thirsty? false])))))))
+  [town entity-id start end]
+  (loop [town town
+         time start]
+    (let [{:citizen/keys [position wake-ms], :as citizen} (d/entity town
+                                                                    entity-id)]
+      (if (and wake-ms (< time wake-ms))
+        (if (<= wake-ms end) (recur town wake-ms) town)
+        (let [[activity target] (decision town citizen time)
+              deadline (next-decision citizen time end)
+              destination (:position target)]
+          (cond (and destination (= position destination))
+                  (recur (arrive town citizen target time) time)
+                (and destination (< time deadline))
+                  (let [travel-ms (* 1000.0
+                                     (/ (distance position destination)
+                                        walking-speed))
+                        arrival (+ time (long (Math/ceil travel-ms)))
+                        next-time (min deadline arrival)
+                        next-position
+                          (if (<= arrival deadline)
+                            destination
+                            (walk position destination (- next-time time)))]
+                    (recur (update-citizen
+                             town
+                             citizen
+                             (assoc (sight town next-position citizen)
+                               :citizen/position next-position))
+                           next-time))
+                (< time deadline) (recur town deadline)
+                :else (update-citizen town
+                                      citizen
+                                      {:citizen/activity activity})))))))
+
+(defn- migrate-citizens
+  [town citizens start]
+  (let [homes (into {} initial-homes)
+        changes (for [entity-id citizens
+                      :let [{:citizen/keys [id home thirsty?]}
+                              (d/entity town entity-id)]
+                      :when (some? thirsty?)
+                      :let [original-home (homes id)]]
+                  (cond-> [[:db/retract entity-id :citizen/thirsty?]]
+                    ;; Old snapshots have no drink timestamp to recover.
+                    (false? thirsty?) (conj [:db/add entity-id
+                                             :citizen/last-drink-ms start])
+                    (and (nil? home)
+                         original-home
+                         (= :home
+                            (:place/kind (d/entity town
+                                                   [:place/id original-home]))))
+                      (conj [:db/add entity-id :citizen/home original-home])))]
+    (if (seq changes) (d/db-with town (into [] cat changes)) town)))
+
+(defn make-thirsty
+  [town citizen]
+  (let [id [:citizen/id citizen]
+        town (migrate-citizens town [id] (time-ms town))]
+    (d/db-with town [[:db/retract id :citizen/last-drink-ms]])))
 
 (defn advance
   "Advance the simulation by a nonnegative integer number of milliseconds."
   [town elapsed-ms]
   {:pre [(nat-int? elapsed-ms)]}
-  (let [start (time-ms town)
-        end (+ start elapsed-ms)
-        first-step (+ start (- interval-ms (mod start interval-ms)))]
-    (if (zero? elapsed-ms)
-      town
-      (loop [town town
-             time first-step]
-        (let [actions (when (<= time end)
-                        (seq (mapcat #(advance-citizen town % time)
-                               (peasants town))))]
-          (if actions
-            (recur (d/db-with town actions) (+ time interval-ms))
-            (d/db-with town
-                       [[:db/add [:town/id :town] :town/time-ms end]])))))))
+  (if (zero? elapsed-ms)
+    town
+    (let [start (time-ms town)
+          end (+ start elapsed-ms)
+          citizens (mapv :db/id (entities town :citizen/id))]
+      (loop [town (migrate-citizens town citizens start)
+             time start]
+        (if (= time end)
+          (d/db-with town [[:db/add [:town/id :town] :town/time-ms end]])
+          (let [next-time (min end (+ time max-step-ms))]
+            (recur
+              (reduce #(advance-citizen %1 %2 time next-time) town citizens)
+              next-time)))))))
 
 (defn tick
   "Advance the simulation one interval."

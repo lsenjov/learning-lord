@@ -1,0 +1,4 @@
+# Daily needs and the town clock
+
+1. Advance in elapsed-time steps of at most one second. Preserve smooth shorter updates, proportionate movement and remaining time on arrival. Evaluate awake needs each step. Derive thirst from the last successful drink (six hours). Sleep is due nightly at 22:00 on a clock starting at 06:00. A thirsty citizen tries known candidates before sleeping, and goes home rather than exploring when sleep is due. Use remembered home identity/location, confirm the actual home, prune superseded memories on sleep onset and wake after eight uninterrupted hours. Verify priority, time boundaries, independent memories, multiple days and playback behavior. Review and commit.
+2. Display the town clock and each citizen's activity in Swing. Keep playback controls and verify clock rollover and activity updates. Review and commit.
