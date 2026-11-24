@@ -4,10 +4,13 @@
   (:import
     (java.awt BorderLayout Color Dimension Graphics2D Rectangle RenderingHints)
     (java.awt.event ActionListener WindowAdapter)
+    (java.awt.geom Ellipse2D$Double)
     (javax.swing BorderFactory
+                 ButtonGroup
                  JFrame
                  JLabel
                  JPanel
+                 JToggleButton
                  SwingConstants
                  SwingUtilities
                  Timer
@@ -69,16 +72,17 @@
         map-height (int (Math/round (double (* height scale))))
         left (quot (- panel-width map-width) 2)
         top (quot (- panel-height map-height) 2)
-        project (fn [[x y]] [(+ left (Math/round (double (* x scale))))
-                             (+ top (Math/round (double (* y scale))))])
+        project (fn [[x y]] [(+ left (* x scale)) (+ top (* y scale))])
+        pixel (fn [position] (mapv #(Math/round (double %)) (project position)))
         places (for [{:keys [kind has-water? position]} (town/places town)
                      :let [style (if (and (= kind :well) (not has-water?))
                                    :dry-well
                                    kind)
-                           [x y] (project position)
+                           [x y] (pixel position)
                            [label color] (place-styles style)]]
                  [x y label color])
-        citizens (group-by (comp project :position) (town/peasants town))]
+        peasants (town/peasants town)
+        citizens (group-by (comp pixel :position) peasants)]
     (.setRenderingHint graphics
                        RenderingHints/KEY_ANTIALIASING
                        RenderingHints/VALUE_ANTIALIAS_ON)
@@ -90,7 +94,8 @@
       (.setColor graphics Color/DARK_GRAY)
       (.drawRoundRect graphics (- x 12) (- y 12) 24 24 6 6))
     (.setColor graphics Color/DARK_GRAY)
-    (doseq [[x y] (keys citizens)] (.fillOval graphics (- x 4) (- y 4) 8 8))
+    (doseq [[x y] (into #{} (map (comp project :position)) peasants)]
+      (.fill graphics (Ellipse2D$Double. (- x 4) (- y 4) 8 8)))
     (draw-labels
       graphics
       (Rectangle. (int panel-width) (int panel-height))
@@ -115,39 +120,79 @@
     (.setPreferredSize (Dimension. 789 302))))
 
 (defn- render-town
-  [town ^JPanel map-panel ^JLabel status]
+  [citizens ^JPanel map-panel ^JLabel status]
   (.setText status
             (str/join "     "
-                      (for [{:keys [thirsty?], :as citizen} (town/peasants
-                                                              town)]
+                      (for [{:keys [thirsty?], :as citizen} citizens]
                         (str (citizen-name citizen)
                              " ("
                              (if thirsty? "thirsty" "satisfied")
                              ")"))))
   (.repaint map-panel))
 
+(defn- sample-clock
+  [{:keys [rate last-nanos], :as clock}]
+  (let [now (System/nanoTime)]
+    (-> clock
+        (assoc :last-nanos now)
+        (update :pending-nanos + (* (or rate 0) (- now last-nanos))))))
+
 (defn- show-town
   [initial-town]
   (let [current-town (volatile! initial-town)
+        clock (volatile! {:rate 1, :pending-nanos 0})
+        frame (JFrame. "Learning Lord")
         map-panel (town-map current-town)
         status (JLabel. "" SwingConstants/CENTER)
+        controls (JPanel.)
+        footer (doto (JPanel. (BorderLayout.))
+                 (.add status BorderLayout/NORTH)
+                 (.add controls BorderLayout/SOUTH))
         panel (doto (JPanel. (BorderLayout. 0 10))
                 (.setBorder (BorderFactory/createEmptyBorder 10 10 10 10))
                 (.add map-panel BorderLayout/CENTER)
-                (.add status BorderLayout/SOUTH))
-        timer (Timer.
-                500
-                (reify
-                  ActionListener
-                    (actionPerformed [_ event]
-                      (let [previous-town @current-town
-                            next-town (town/tick previous-town)]
-                        (if (identical? next-town previous-town)
-                          (.stop ^Timer (.getSource event))
-                          (do (vreset! current-town next-town)
-                              (render-town next-town map-panel status)))))))]
-    (render-town initial-town map-panel status)
-    (doto (JFrame. "Learning Lord")
+                (.add footer BorderLayout/SOUTH))
+        paced-delay 20
+        timer
+          (Timer.
+            paced-delay
+            (reify
+              ActionListener
+                (actionPerformed [_ _]
+                  (when (.isDisplayable frame)
+                    (let [{:keys [rate pending-nanos]} (vswap! clock
+                                                               sample-clock)
+                          ;; Limit catch-up work so delayed callbacks still
+                          ;; leave room for input and painting.
+                          due-ms (min 1000 (quot pending-nanos 1000000))
+                          ;; Settle elapsed paced time before running FF.
+                          elapsed-ms (if (or rate (pos? due-ms)) due-ms 1000)]
+                      (when (pos? elapsed-ms)
+                        (vswap! clock
+                                update
+                                :pending-nanos
+                                -
+                                (* due-ms 1000000))
+                        (let [previous-town @current-town
+                              next-town (town/advance previous-town elapsed-ms)
+                              citizens (town/peasants next-town)]
+                          (vreset! current-town next-town)
+                          (when (not= citizens (town/peasants previous-town))
+                            (render-town citizens map-panel status)))))))))
+        speeds (ButtonGroup.)]
+    (doseq [[label rate] [["1×" 1] ["5×" 5] ["10×" 10] ["FF" nil]]]
+      (let [button (JToggleButton. label (= rate 1))]
+        (.addActionListener button
+                            (reify
+                              ActionListener
+                                (actionPerformed [_ _]
+                                  (vswap! clock
+                                          #(assoc (sample-clock %) :rate rate))
+                                  (.setDelay timer (if rate paced-delay 1)))))
+        (.add speeds button)
+        (.add controls button)))
+    (render-town (town/peasants initial-town) map-panel status)
+    (doto frame
       (.setDefaultCloseOperation WindowConstants/DISPOSE_ON_CLOSE)
       (.addWindowListener (proxy [WindowAdapter] []
                             (windowClosed [_] (.stop timer))))
@@ -155,6 +200,7 @@
       (.setMinimumSize (Dimension. 420 275))
       (.pack)
       (.setVisible true))
+    (vswap! clock assoc :last-nanos (System/nanoTime))
     (.start timer)))
 
 (defn -main [& _] (SwingUtilities/invokeLater #(show-town (town/initial-town))))

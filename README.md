@@ -2,6 +2,8 @@
 
 Learning Lord is a Clojure desktop game prototype. The Swing window shows Joan and Will exploring their town for water. Their positions update automatically, and the status below the map shows who is still thirsty.
 
+Use the playback buttons below the map to run the town at 1×, 5× or 10× real time. Switching to FF preserves the time already elapsed at the previous speed, then advances the town one simulated second at a time as fast as the app can process it.
+
 ## Run the desktop app
 
 Use the Clojure CLI with JDK 17 or newer and a graphical desktop.
