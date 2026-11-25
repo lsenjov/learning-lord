@@ -1,5 +1,6 @@
 (ns learning-lord.town.interface
-  (:require [datascript.core :as d]))
+  (:require [datascript.core :as d]
+            [learning-lord.town.food :as food]))
 
 (def ^:private schema
   {:town/id {:db/unique :db.unique/identity},
@@ -73,12 +74,16 @@
 
 (def ^:private initial-homes [[:joan :joan-home] [:will :will-home]])
 
+(def ^:private forest
+  {:place/id :forest, :place/kind :forest, :place/position [275.0 246.0]})
+
 (defn initial-town
   []
   (let [town (d/db-with (d/empty-db schema)
                         [{:town/id :town,
                           :town/dimensions [504.0 288.0],
-                          :town/time-ms 0}
+                          :town/time-ms 0,
+                          :town/food-start-ms 0}
                          {:place/id :joan-home,
                           :place/kind :home,
                           :place/position [90.0 144.0]}
@@ -104,7 +109,7 @@
                           :place/position [48.0 24.0]}
                          {:place/id :east-rock,
                           :place/kind :rock,
-                          :place/position [492.0 216.0]}])]
+                          :place/position [492.0 216.0]} forest])]
     (d/db-with town
                (for [[citizen home] initial-homes
                      :let [position (:place/position
@@ -145,15 +150,26 @@
   (let [[ml since] (hydration citizen time)]
     (+ since (* (- ml thirsty-water-ml) ms-per-ml))))
 
+(defn- energy-deadline
+  [town citizen]
+  (or (:citizen/energy-deadline-ms citizen)
+      (food/initial-deadline
+        (:town/food-start-ms (d/entity town [:town/id :town]) (time-ms town)))))
+
 (defn peasants
   [town]
   (let [time (time-ms town)]
     (mapv (fn [citizen]
-            (let [ml (water-ml citizen time)]
+            (let [ml (water-ml citizen time)
+                  inventory (:citizen/inventory citizen {})]
               {:id (:db/id citizen),
                :name (:citizen/id citizen),
                :position (:citizen/position citizen),
                :water-ml ml,
+               :inventory inventory,
+               :carried-kcal (food/carried-kcal inventory),
+               :energy-kcal (food/energy-kcal (energy-deadline town citizen)
+                                              time),
                :thirsty? (<= ml thirsty-water-ml),
                :activity (:citizen/activity citizen :idle)}))
       (entities town :citizen/id))))
@@ -213,11 +229,11 @@
              observations)))
 
 (defn- remembered-availability
-  [town citizen good]
+  [town citizen action good]
   (into {}
         (for [[[activity _ observed-good] inspection]
                 (latest-observations (observations town citizen))
-              :when (and (= :draw activity) (= good observed-good))]
+              :when (and (= action activity) (= good observed-good))]
           [(:place/id (:observation/place inspection))
            (:observation/available? inspection)])))
 
@@ -225,8 +241,14 @@
   "Return the places the citizen remembers as sources of the good."
   [town citizen good]
   (into #{}
-        (keep (fn [[place available?]] (when available? place)))
-        (remembered-availability town citizen good)))
+        (for [[[activity _ observed-good] observation]
+                (latest-observations (observations town citizen))
+              :let [place (:place/id (:observation/place observation))]
+              :when (and place
+                         (#{:draw :forage} activity)
+                         (= good observed-good)
+                         (:observation/available? observation))]
+          place)))
 
 (defn sleep
   "Prune the citizen's superseded observations."
@@ -245,7 +267,7 @@
 (defn- water-target
   [town citizen position]
   (let [name (:citizen/id citizen)
-        inspections (remembered-availability town name :water)
+        inspections (remembered-availability town name :draw :water)
         wells (filter #(= :well (:kind %))
                 (vals (:citizen/discovered-places citizen)))]
     (first (sort-by (juxt #(if (true? (inspections (:id %))) 0 1)
@@ -259,6 +281,19 @@
   (+ first-bedtime-ms
      (* day-ms (Math/floorDiv (long (- time first-bedtime-ms)) (long day-ms)))))
 
+(defn- explore-target
+  [town citizen position]
+  (let [unexplored (remove (:citizen/explored-regions citizen #{})
+                     (map :center (regions town)))]
+    (when-let [center (nearest position unexplored)] {:position center})))
+
+(defn- food-target
+  [town citizen position]
+  (or (first (sort-by (juxt #(distance position (:position %)) :id)
+                      (filter #(= :forest (:kind %))
+                        (vals (:citizen/discovered-places citizen)))))
+      (explore-target town citizen position)))
+
 (defn- decision
   [town citizen time]
   (let [{:citizen/keys [position home discovered-places last-bedtime-ms]}
@@ -268,18 +303,17 @@
         sleep-due? (and (>= due first-bedtime-ms)
                         (< (or last-bedtime-ms -1) due))
         home-memory (get discovered-places home)]
-    (or (when thirsty?
-          (when-let [well (water-target town citizen position)]
-            [:seeking-water well]))
-        (when sleep-due?
+    (or (when sleep-due?
           (if (= :home (:kind home-memory))
             [:going-home home-memory]
             [:idle nil]))
         (when thirsty?
-          (let [unexplored (remove (:citizen/explored-regions citizen #{})
-                             (map :center (regions town)))]
-            (when-let [center (nearest position unexplored)]
-              [:seeking-water {:position center}])))
+          (when-let [target (explore-target town citizen position)]
+            [:seeking-water target]))
+        (when (< (food/carried-kcal (:citizen/inventory citizen {}))
+                 food/provision-kcal)
+          (when-let [target (food-target town citizen position)]
+            [:seeking-food target]))
         [:idle nil])))
 
 (defn- update-citizen
@@ -291,6 +325,44 @@
     (if (seq changes)
       (d/db-with town [(assoc changes :db/id (:db/id citizen))])
       town)))
+
+(defn- eat
+  [town citizen time]
+  (let [deadline (energy-deadline town citizen)
+        inventory (:citizen/inventory citizen {})
+        [remaining replenished-deadline]
+          (food/eat-while-hungry inventory deadline time)]
+    (if (= deadline replenished-deadline)
+      town
+      (update-citizen town
+                      citizen
+                      {:citizen/inventory remaining,
+                       :citizen/energy-deadline-ms replenished-deadline}))))
+
+(defn- harvest
+  [town citizen forest-id time first-batch? completed?]
+  (let [id (:db/id citizen)
+        known-goods (when first-batch?
+                      (for [good (keys food/harvest)
+                            :when (not (contains? (remembered-sources
+                                                    town
+                                                    (:citizen/id citizen)
+                                                    good)
+                                                  forest-id))]
+                        {:observation/citizen id,
+                         :observation/activity :forage,
+                         :observation/place [:place/id forest-id],
+                         :observation/good good,
+                         :observation/available? true,
+                         :observation/time-ms time}))]
+    (d/db-with town
+               (into (cond-> [{:db/id id,
+                               :citizen/inventory (merge-with
+                                                    +
+                                                    (:citizen/inventory citizen)
+                                                    food/harvest)}]
+                       completed? (conj [:db/retract id :citizen/foraging]))
+                     known-goods))))
 
 (defn- walk
   [[x y :as position] [target-x target-y] elapsed]
@@ -317,6 +389,10 @@
                 (cond-> [(inspection id (assoc target :has-water? wet?) time)]
                   wet? (conj [:db/add (:db/id citizen) :citizen/hydration
                               [full-water-ml time]]))))
+      :forest (update-citizen town
+                              citizen
+                              {:citizen/activity :foraging,
+                               :citizen/foraging [(:id target) time]})
       :home (-> town
                 (update-citizen citizen
                                 {:citizen/activity :sleeping,
@@ -326,43 +402,85 @@
       (update-citizen town citizen (sight town position citizen)))))
 
 (defn- next-decision
-  [citizen time end]
-  (let [thirst (thirst-time citizen time)]
-    (cond-> (min end (+ (bedtime time) day-ms)) (< time thirst) (min thirst))))
+  [town citizen time end]
+  (let [thirst (thirst-time citizen time)
+        hunger (energy-deadline town citizen)]
+    (cond-> (min end (+ (bedtime time) day-ms))
+      (< time thirst) (min thirst)
+      (< time hunger) (min hunger))))
 
 (defn- advance-citizen
   [town entity-id start end]
   (loop [town town
          time start]
-    (let [{:citizen/keys [position wake-ms], :as citizen} (d/entity town
-                                                                    entity-id)]
-      (if (and wake-ms (< time wake-ms))
-        (if (<= wake-ms end) (recur town wake-ms) town)
-        (let [[activity target] (decision town citizen time)
-              deadline (next-decision citizen time end)
-              destination (:position target)]
-          (cond (and destination (= position destination))
-                  (recur (arrive town citizen target time) time)
-                (and destination (< time deadline))
-                  (let [travel-ms (* 1000.0
-                                     (/ (distance position destination)
-                                        walking-speed))
-                        arrival (+ time (long (Math/ceil travel-ms)))
-                        next-time (min deadline arrival)
-                        next-position
-                          (if (<= arrival deadline)
-                            destination
-                            (walk position destination (- next-time time)))]
-                    (recur (update-citizen
-                             town
-                             citizen
-                             (assoc (sight town next-position citizen)
-                               :citizen/position next-position))
-                           next-time))
-                (< time deadline) (recur town deadline)
-                :else (update-citizen town
-                                      citizen
-                                      {:citizen/activity activity})))))))
+    (let [{:citizen/keys [position wake-ms foraging], :as citizen}
+            (d/entity town entity-id)]
+      (cond
+        (and wake-ms (< time wake-ms))
+          (if (<= wake-ms end) (recur town wake-ms) town)
+        foraging (let [[forest-id started] foraging
+                       batch (inc (quot (- time started) food/batch-ms))
+                       next-time (+ started (* batch food/batch-ms))]
+                   (if (<= next-time end)
+                     (recur (harvest town
+                                     citizen
+                                     forest-id
+                                     next-time
+                                     (= batch 1)
+                                     (= next-time (+ started food/block-ms)))
+                            next-time)
+                     town))
+        :else
+          (let [well (when (>= time (thirst-time citizen time))
+                       (water-target town citizen position))
+                town (if well town (eat town citizen time))
+                citizen (d/entity town entity-id)
+                [activity target]
+                  (if well [:seeking-water well] (decision town citizen time))
+                deadline (next-decision town citizen time end)
+                destination (:position target)]
+            (cond (and destination (= position destination))
+                    (recur (arrive town citizen target time) time)
+                  (and destination (< time deadline))
+                    (let [travel-ms (* 1000.0
+                                       (/ (distance position destination)
+                                          walking-speed))
+                          arrival (+ time (long (Math/ceil travel-ms)))
+                          next-time (min deadline arrival)
+                          next-position
+                            (if (<= arrival deadline)
+                              destination
+                              (walk position destination (- next-time time)))]
+                      (recur (update-citizen
+                               town
+                               citizen
+                               (assoc (sight town next-position citizen)
+                                 :citizen/position next-position))
+                             next-time))
+                  (< time deadline) (recur town deadline)
+                  :else (update-citizen town
+                                        citizen
+                                        {:citizen/activity activity})))))))
+
+(defn- migrate-food
+  [town citizens start]
+  (if (:town/food-start-ms (d/entity town [:town/id :town]))
+    town
+    (let [town (d/db-with town
+                          [{:town/id :town, :town/food-start-ms start} forest])
+          forest-position (:place/position forest)
+          region (nearest forest-position (map :center (regions town)))]
+      (reduce (fn [town id]
+                (let [{:citizen/keys [position explored-regions], :as citizen}
+                        (d/entity town id)]
+                  (update-citizen town
+                                  citizen
+                                  (if (visible? position forest-position)
+                                    (sight town position citizen)
+                                    {:citizen/explored-regions
+                                       (disj explored-regions region)}))))
+        town
+        citizens))))
 
 (defn- migrate-citizens
   [town citizens start]
@@ -400,7 +518,9 @@
     (let [start (time-ms town)
           end (+ start elapsed-ms)
           citizens (mapv :db/id (entities town :citizen/id))]
-      (loop [town (migrate-citizens town citizens start)
+      (loop [town (migrate-food (migrate-citizens town citizens start)
+                                citizens
+                                start)
              time start]
         (if (= time end)
           (d/db-with town [[:db/add [:town/id :town] :town/time-ms end]])

@@ -23,6 +23,7 @@
    :well ["Well" (Color. 201 228 250)],
    :dry-well ["Dry well" (Color. 223 213 193)],
    :tree ["Tree" (Color. 187 219 170)],
+   :forest ["Forest" (Color. 136 185 122)],
    :rock ["Rock" (Color. 221 223 225)]})
 
 (defn- citizen-name [citizen] (str/capitalize (name (:name citizen))))
@@ -121,6 +122,8 @@
 
 (def ^:private activity-labels
   {:seeking-water "seeking water",
+   :seeking-food "seeking food",
+   :foraging "foraging",
    :going-home "going home",
    :sleeping "sleeping",
    :idle "idle"})

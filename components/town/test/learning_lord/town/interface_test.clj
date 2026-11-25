@@ -113,8 +113,14 @@
 
 (defn- both-drank? [db] (not-any? :thirsty? (town/peasants db)))
 
+(defn- stocked
+  [db]
+  (d/db-with db
+             (for [citizen [:joan :will]]
+               {:citizen/id citizen, :citizen/inventory {:roots 7200}})))
+
 (deftest water-exploration
-  (let [initial (town/initial-town)
+  (let [initial (stocked (town/initial-town))
         will-sees (until initial #(discovered % :will :chapel-well))
         will-drinks (until will-sees #(not (:thirsty? (peasant % :will))))
         joan-sees-dry (until initial #(discovered % :joan :dry-well))
@@ -132,7 +138,7 @@
                        town/tick)
         diverted (town/tick joan-sees-full)
         drank (until diverted both-drank?)]
-    (is (= {:home 2, :well 2, :tree 2, :rock 2}
+    (is (= {:home 2, :well 2, :tree 2, :rock 2, :forest 1}
            (frequencies (map :kind (town/places initial)))))
     (doseq [citizen [:joan :will]]
       (is (= 300 (:water-ml (peasant initial citizen))))
@@ -173,11 +179,14 @@
     (is (= #{:chapel-well} (remembered-water drank :joan)))
     (let [later (town/advance drank 251)]
       (is (= (+ (town/time-ms drank) 251) (town/time-ms later)))
-      (is (= (mapv #(update % :water-ml - (/ 251 36000)) (town/peasants drank))
+      (is (= (mapv #(-> %
+                        (update :water-ml - (/ 251 36000))
+                        (update :energy-kcal - (/ 251 36000)))
+               (town/peasants drank))
              (town/peasants later))))))
 
 (deftest later-thirst
-  (let [drank (until (town/initial-town) both-drank?)
+  (let [drank (until (stocked (town/initial-town)) both-drank?)
         [x y :as well] (:position (place drank :chapel-well))
         thirsty (-> drank
                     (move-citizen :joan [(- x 3.0) (- y 4.0)])
@@ -203,10 +212,13 @@
     (doseq [citizen [:joan :will]]
       (is (= regions (town/explored-regions explored citizen)))
       (is (:thirsty? (peasant explored citizen)))
-      (is (= :idle (:activity (peasant explored citizen))))
+      (is (= :foraging (:activity (peasant explored citizen))))
       (is (empty? (remembered-water explored citizen)))
       (is (= 2 (count (observation-ids explored citizen)))))
-    (is (= (mapv #(update % :water-ml - (/ 100 36000)) (town/peasants explored))
+    (is (= (mapv #(-> %
+                      (update :water-ml - (/ 100 36000))
+                      (update :energy-kcal - (/ 100 36000)))
+             (town/peasants explored))
            (town/peasants later)))
     (is (= 1200100 (town/time-ms later)))))
 
@@ -314,7 +326,7 @@
 (defn- activity [db citizen] (:activity (peasant db citizen)))
 
 (deftest thirst-deadline
-  (let [initial (town/initial-town)
+  (let [initial (stocked (town/initial-town))
         well (:position (place initial :chapel-well))
         drank (-> initial
                   (move-to-well :joan)
@@ -394,7 +406,7 @@
     (is (= :idle (activity away :joan)))))
 
 (deftest uninterrupted-sleep
-  (let [ready (-> (town/initial-town)
+  (let [ready (-> (stocked (town/initial-town))
                   (at-time (dec first-bedtime))
                   (d/db-with
                     [[:db/retract [:citizen/id :joan] :citizen/hydration]
@@ -423,7 +435,7 @@
     (is (= (* 6 60) (town/clock-minute awake)))))
 
 (deftest clock-and-nightly-sleep
-  (let [initial (town/initial-town)
+  (let [initial (stocked (town/initial-town))
         before-bed (town/advance initial (dec first-bedtime))
         first-night (town/advance before-bed (inc (* 2 hour-ms)))
         next-morning (town/advance first-night (* 8 hour-ms))
