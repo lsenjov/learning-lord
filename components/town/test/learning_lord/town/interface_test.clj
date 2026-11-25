@@ -135,6 +135,8 @@
     (is (= {:home 2, :well 2, :tree 2, :rock 2}
            (frequencies (map :kind (town/places initial)))))
     (doseq [citizen [:joan :will]]
+      (is (= 300 (:water-ml (peasant initial citizen))))
+      (is (:thirsty? (peasant initial citizen)))
       (is (empty? (filter #(= :well (:kind %))
                     (town/discovered-places initial citizen)))))
     (is (nil? (discovered will-sees :joan :chapel-well)))
@@ -149,6 +151,8 @@
           [wx wy] (:position dry-well)]
       (is (< (Math/hypot (- x wx) (- y wy)) 0.14)))
     (is (:thirsty? (peasant joan-inspects :joan)))
+    (is (= (- 300 (/ (town/time-ms joan-inspects) 36000))
+           (:water-ml (peasant joan-inspects :joan))))
     (is (= 1 (count (observation-ids joan-inspects :joan))))
     (is (empty? (remembered-water joan-inspects :joan)))
     (is (not= (:position dry-well) (:position (peasant exploring :joan))))
@@ -169,7 +173,8 @@
     (is (= #{:chapel-well} (remembered-water drank :joan)))
     (let [later (town/advance drank 251)]
       (is (= (+ (town/time-ms drank) 251) (town/time-ms later)))
-      (is (= (town/peasants drank) (town/peasants later))))))
+      (is (= (mapv #(update % :water-ml - (/ 251 36000)) (town/peasants drank))
+             (town/peasants later))))))
 
 (deftest later-thirst
   (let [drank (until (town/initial-town) both-drank?)
@@ -201,7 +206,8 @@
       (is (= :idle (:activity (peasant explored citizen))))
       (is (empty? (remembered-water explored citizen)))
       (is (= 2 (count (observation-ids explored citizen)))))
-    (is (= (town/peasants explored) (town/peasants later)))
+    (is (= (mapv #(update % :water-ml - (/ 100 36000)) (town/peasants explored))
+           (town/peasants later)))
     (is (= 1200100 (town/time-ms later)))))
 
 (deftest elapsed-time
@@ -308,17 +314,25 @@
 (defn- activity [db citizen] (:activity (peasant db citizen)))
 
 (deftest thirst-deadline
-  (let [drank (until (town/initial-town) both-drank?)
-        last-drink (:citizen/last-drink-ms (d/entity drank [:citizen/id :joan]))
-        deadline (long (Math/ceil (+ last-drink (* 6 hour-ms))))
+  (let [initial (town/initial-town)
+        well (:position (place initial :chapel-well))
+        drank (-> initial
+                  (move-to-well :joan)
+                  (look-from :joan well)
+                  (town/advance 1))
+        deadline (* 6 hour-ms)
         resting (-> drank
                     (move-citizen :joan [275.0 138.0])
                     (at-time (- deadline 2)))
         before (town/advance resting 1)
         thirsty (town/advance before 1)]
+    (is (= 900 (:water-ml (peasant (at-time drank 0) :joan))))
+    (is (= 800 (:water-ml (peasant (at-time drank hour-ms) :joan))))
     (is (= :idle (activity before :joan)))
+    (is (> (:water-ml (peasant before :joan)) 300))
     (is (false? (:thirsty? (peasant before :joan))))
     (is (= :seeking-water (activity thirsty :joan)))
+    (is (= 300 (:water-ml (peasant thirsty :joan))))
     (is (:thirsty? (peasant thirsty :joan)))))
 
 (deftest water-before-bed
@@ -383,7 +397,8 @@
   (let [ready (-> (town/initial-town)
                   (at-time (dec first-bedtime))
                   (d/db-with
-                    [{:place/id :joan-home, :place/position [0.0 0.0]}
+                    [[:db/retract [:citizen/id :joan] :citizen/hydration]
+                     {:place/id :joan-home, :place/position [0.0 0.0]}
                      {:place/id :chapel-well, :place/position [1.0 0.0]}
                      {:citizen/id :joan,
                       :citizen/last-drink-ms (- first-bedtime (* 5 hour-ms))}])
@@ -396,9 +411,13 @@
     (is (= 1319 (town/clock-minute ready)))
     (is (= (* 22 60) (town/clock-minute bedtime)))
     (is (= :going-home (activity bedtime :joan)))
+    (is (= 400 (:water-ml (peasant bedtime :joan))))
     (is (= :sleeping (activity in-bed :joan)))
     (is (= :sleeping (activity before-wake :joan)))
     (is (:thirsty? (peasant before-wake :joan)))
+    (is (neg? (:water-ml (peasant before-wake :joan))))
+    (is (= (- (:water-ml (peasant in-bed :joan)) (/ (dec (* 8 hour-ms)) 36000))
+           (:water-ml (peasant before-wake :joan))))
     (is (= [0.0 0.0] (:position (peasant before-wake :joan))))
     (is (= :seeking-water (activity awake :joan)))
     (is (= (* 6 60) (town/clock-minute awake)))))
@@ -440,7 +459,9 @@
         joan (d/entity updated [:citizen/id :joan])]
     (is (false? (:thirsty? (peasant legacy :joan))))
     (is (false? (:thirsty? (peasant updated :joan))))
-    (is (= first-bedtime (:citizen/last-drink-ms joan)))
+    (is (= 900 (:water-ml (peasant legacy :joan))))
+    (is (= 300 (:water-ml (peasant legacy :guest))))
+    (is (= (- 900 (/ 1 36000)) (:water-ml (peasant updated :joan))))
     (is (= :joan-home (:citizen/home joan)))
     (is (nil? (discovered updated :joan :joan-home)))
     (is (= :idle (activity updated :joan)))

@@ -18,7 +18,9 @@
 (def ^:private day-ms (* 24 hour-ms))
 (def ^:private dawn-ms (* 6 hour-ms))
 (def ^:private first-bedtime-ms (* 16 hour-ms))
-(def ^:private thirst-ms (* 6 hour-ms))
+(def ^:private full-water-ml 900)
+(def ^:private thirsty-water-ml 300)
+(def ^:private ms-per-ml (/ hour-ms 100))
 (def ^:private sleep-ms (* 8 hour-ms))
 ;; The half-diagonal must fit within sight so every center can certify its
 ;; region.
@@ -111,6 +113,7 @@
                    :citizen/id citizen
                    :citizen/position position
                    :citizen/home home
+                   :citizen/hydration [thirsty-water-ml 0]
                    :citizen/activity :seeking-water)))))
 
 (defn time-ms
@@ -123,21 +126,36 @@
   [town]
   (quot (mod (+ dawn-ms (time-ms town)) day-ms) 60000))
 
+(defn- hydration
+  [citizen time]
+  (if-some [thirsty? (:citizen/thirsty? citizen)]
+    [(if thirsty? thirsty-water-ml full-water-ml) time]
+    (or (:citizen/hydration citizen)
+        (when-let [last-drink (:citizen/last-drink-ms citizen)]
+          [full-water-ml last-drink])
+        [thirsty-water-ml 0])))
+
+(defn- water-ml
+  [citizen time]
+  (let [[ml since] (hydration citizen time)]
+    (- ml (/ (- time since) ms-per-ml))))
+
 (defn- thirst-time
-  [citizen]
-  (+ (:citizen/last-drink-ms citizen (- thirst-ms)) thirst-ms))
+  [citizen time]
+  (let [[ml since] (hydration citizen time)]
+    (+ since (* (- ml thirsty-water-ml) ms-per-ml))))
 
 (defn peasants
   [town]
   (let [time (time-ms town)]
     (mapv (fn [citizen]
-            {:id (:db/id citizen),
-             :name (:citizen/id citizen),
-             :position (:citizen/position citizen),
-             :thirsty? (if-some [thirsty? (:citizen/thirsty? citizen)]
-                         thirsty?
-                         (>= time (thirst-time citizen))),
-             :activity (:citizen/activity citizen :idle)})
+            (let [ml (water-ml citizen time)]
+              {:id (:db/id citizen),
+               :name (:citizen/id citizen),
+               :position (:citizen/position citizen),
+               :water-ml ml,
+               :thirsty? (<= ml thirsty-water-ml),
+               :activity (:citizen/activity citizen :idle)}))
       (entities town :citizen/id))))
 
 (defn explored-regions
@@ -245,7 +263,7 @@
   [town citizen time]
   (let [{:citizen/keys [position home discovered-places last-bedtime-ms]}
           citizen
-        thirsty? (>= time (thirst-time citizen))
+        thirsty? (>= time (thirst-time citizen time))
         due (bedtime time)
         sleep-due? (and (>= due first-bedtime-ms)
                         (< (or last-bedtime-ms -1) due))
@@ -297,8 +315,8 @@
               (d/db-with
                 town
                 (cond-> [(inspection id (assoc target :has-water? wet?) time)]
-                  wet? (conj [:db/add (:db/id citizen) :citizen/last-drink-ms
-                              time]))))
+                  wet? (conj [:db/add (:db/id citizen) :citizen/hydration
+                              [full-water-ml time]]))))
       :home (-> town
                 (update-citizen citizen
                                 {:citizen/activity :sleeping,
@@ -309,8 +327,8 @@
 
 (defn- next-decision
   [citizen time end]
-  (cond-> (min end (+ (bedtime time) day-ms))
-    (< time (thirst-time citizen)) (min (thirst-time citizen))))
+  (let [thirst (thirst-time citizen time)]
+    (cond-> (min end (+ (bedtime time) day-ms)) (< time thirst) (min thirst))))
 
 (defn- advance-citizen
   [town entity-id start end]
@@ -350,14 +368,13 @@
   [town citizens start]
   (let [homes (into {} initial-homes)
         changes (for [entity-id citizens
-                      :let [{:citizen/keys [id home thirsty?]}
+                      :let [{:citizen/keys [id home thirsty?], :as citizen}
                               (d/entity town entity-id)]
                       :when (some? thirsty?)
                       :let [original-home (homes id)]]
-                  (cond-> [[:db/retract entity-id :citizen/thirsty?]]
-                    ;; Old snapshots have no drink timestamp to recover.
-                    (false? thirsty?) (conj [:db/add entity-id
-                                             :citizen/last-drink-ms start])
+                  (cond-> [[:db/retract entity-id :citizen/thirsty?]
+                           [:db/add entity-id :citizen/hydration
+                            (hydration citizen start)]]
                     (and (nil? home)
                          original-home
                          (= :home
@@ -370,7 +387,9 @@
   [town citizen]
   (let [id [:citizen/id citizen]
         town (migrate-citizens town [id] (time-ms town))]
-    (d/db-with town [[:db/retract id :citizen/last-drink-ms]])))
+    (d/db-with town
+               [[:db/add id :citizen/hydration
+                 [thirsty-water-ml (time-ms town)]]])))
 
 (defn advance
   "Advance the simulation by a nonnegative integer number of milliseconds."
