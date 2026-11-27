@@ -1,5 +1,6 @@
 (ns learning-lord.town.interface
-  (:require [learning-lord.town.memory :as memory]
+  (:require [learning-lord.town.inspection :as inspection]
+            [learning-lord.town.memory :as memory]
             [learning-lord.town.simulation :as simulation]
             [learning-lord.town.trade :as trade]))
 
@@ -8,7 +9,10 @@
 (def initial-town simulation/initial-town)
 (def time-ms simulation/time-ms)
 (def clock-minute simulation/clock-minute)
+(def civil-time-ms simulation/civil-time-ms)
+(def calendar-day simulation/calendar-day)
 (def peasants simulation/peasants)
+(def inspect-citizen simulation/inspect-citizen)
 (def explored-regions simulation/explored-regions)
 (def discovered-places simulation/discovered-places)
 (def set-well-water simulation/set-well-water)
@@ -19,3 +23,7 @@
 (def remembered-sources memory/remembered-sources)
 (def sleep memory/sleep)
 (def ledger trade/ledger)
+(def market-goods inspection/market-goods)
+(def refresh-market inspection/refresh-market)
+(def market-days inspection/market-days)
+(def dump-town! inspection/dump-town!)

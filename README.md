@@ -2,6 +2,8 @@
 
 Learning Lord is a Clojure desktop game prototype. The Swing town starts at 06:00 with two farmers, two weavers and two tailors. Citizens act on their own observations, tend fields, make clothing and trade for coins. Open **Trade ledger** to inspect a snapshot of purchases and failed negotiations. Select a row to read its offers and replies.
 
+Open **Market** and select a good to see daily unit prices, units sold, and failed deals. Open **Citizens** to inspect a resident’s needs and inventory. **Dump town** overwrites `town-dump.edn` at the repository root with the current database, including citizen memories and the trade ledger.
+
 Use the playback buttons below the map to run the town at 1×, 5× or 10× real time. FF advances one simulated second between yields to the interface. FFF advances in one-second steps for about 10 milliseconds before each yield. Switching speeds preserves the simulation time already elapsed.
 
 ## Run the desktop app

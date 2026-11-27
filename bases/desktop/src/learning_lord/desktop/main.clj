@@ -1,5 +1,6 @@
 (ns learning-lord.desktop.main
   (:require [clojure.string :as str]
+            [learning-lord.desktop.inspection :as inspection]
             [learning-lord.town.interface :as town])
   (:import
     (java.awt BorderLayout Color Dimension Graphics2D Rectangle RenderingHints)
@@ -149,15 +150,7 @@
    :sleeping "sleeping",
    :idle "idle"})
 
-(defn- civil-second [time-ms] (+ 21600 (quot time-ms 1000)))
-
-(defn- clock-text
-  [second]
-  (format "Day %d %02d:%02d:%02d"
-          (inc (quot second 86400))
-          (mod (quot second 3600) 24)
-          (mod (quot second 60) 60)
-          (mod second 60)))
+(defn- civil-second [time-ms] (quot (town/civil-time-ms time-ms) 1000))
 
 (defn- show-activities
   [^JLabel status citizens]
@@ -177,12 +170,11 @@
   [^JFrame frame town]
   (let [entries (vec (reverse (town/ledger town)))
         columns ["Time" "Buyer" "Seller" "Lot" "Outcome" "Coins"]
-        rows (mapv (fn [{:keys [time-ms buyer seller quantity good outcome
-                                coins]}]
-                     [(clock-text (civil-second time-ms)) (name buyer)
-                      (name seller) (str quantity " " (name good))
-                      (name outcome) (or coins "")])
-               entries)
+        rows
+          (mapv (fn [{:keys [time-ms buyer seller quantity good outcome coins]}]
+                  [(inspection/clock-text time-ms) (name buyer) (name seller)
+                   (str quantity " " (name good)) (name outcome) (or coins "")])
+            entries)
         table (proxy [JTable] [(to-array-2d rows) (to-array columns)]
                 (isCellEditable [_ _] false))
         detail (doto (JTextArea. 6 50) (.setEditable false))
@@ -200,7 +192,7 @@
                                   (for [{:keys [time-ms side action coins
                                                 final?]}
                                           (:turns entry)]
-                                    (str (clock-text (civil-second time-ms))
+                                    (str (inspection/clock-text time-ms)
                                          "   "
                                          (name side)
                                          "   "
@@ -242,7 +234,7 @@
         citizens (town/peasants next-town)]
     (vreset! displayed-town next-town)
     (when (not= second previous-second)
-      (.setText clock-label (clock-text second)))
+      (.setText clock-label (inspection/clock-text (town/time-ms next-town))))
     (when (not= (map :activity previous-citizens) (map :activity citizens))
       (show-activities status citizens))
     (when (or (not= (quot second 60) (quot previous-second 60))
@@ -303,13 +295,24 @@
                                         displayed-town
                                         @current-town))))))))
         speeds (ButtonGroup.)]
-    (let [ledger (JButton. "Trade ledger")]
-      (.addActionListener ledger
+    (doseq [[label open]
+              [["Trade ledger" #(show-ledger frame @current-town)]
+               ["Market" #(inspection/show-market frame current-town)]
+               ["Citizens" #(inspection/show-citizens frame current-town)]]
+            :let [button (JButton. label)]]
+      (.addActionListener button
                           (reify
                             ActionListener
-                              (actionPerformed [_ _]
-                                (show-ledger frame @current-town))))
-      (.add controls ledger))
+                              (actionPerformed [_ _] (open))))
+      (.add controls button))
+    (let [button (JButton. "Dump town")]
+      (.addActionListener
+        button
+        (reify
+          ActionListener
+            (actionPerformed [_ _]
+              (inspection/dump-town frame button @current-town))))
+      (.add controls button))
     (doseq [[label rate] [["1×" 1] ["5×" 5] ["10×" 10] ["FF" :ff] ["FFF" :fff]]]
       (let [button (JToggleButton. label (= rate 1))]
         (.addActionListener
@@ -321,16 +324,20 @@
                 (.setDelay timer (if (number? rate) paced-delay 1)))))
         (.add speeds button)
         (.add controls button)))
-    (.setText clock-label
-              (clock-text (civil-second (town/time-ms initial-town))))
+    (.setText clock-label (inspection/clock-text (town/time-ms initial-town)))
     (show-activities status (town/peasants initial-town))
     (doto frame
       (.setDefaultCloseOperation WindowConstants/DISPOSE_ON_CLOSE)
       (.addWindowListener (proxy [WindowAdapter] []
                             (windowClosed [_] (.stop timer))))
       (.setContentPane panel)
-      (.setMinimumSize (Dimension. 420 275))
       (.pack)
+      (.setMinimumSize (Dimension. (+ (.width (.getPreferredSize controls))
+                                      (.left (.getInsets panel))
+                                      (.right (.getInsets panel))
+                                      (.left (.getInsets frame))
+                                      (.right (.getInsets frame)))
+                                   275))
       (.setVisible true))
     (vswap! clock assoc :last-nanos (System/nanoTime))
     (.start timer)))

@@ -20,6 +20,44 @@
 
 (defn- at-time [db ms] (d/db-with db [{:town/id :town, :town/time-ms ms}]))
 
+(deftest market-summary-rolls-over-and-includes-new-trades-for-all-goods
+  (let [day-ms (* 24 60 60 1000)
+        second-day-ms (* 18 60 60 1000)
+        seventh-day-ms (+ second-day-ms (* 5 day-ms))
+        eighth-day-ms (+ seventh-day-ms day-ms)
+        sale (fn [good time-ms quantity coins]
+               {:trade/entry {:good good,
+                              :time-ms time-ms,
+                              :quantity quantity,
+                              :coins coins,
+                              :outcome :accepted}})
+        initial (d/db-with (at-time (town/initial-town) seventh-day-ms)
+                           [(sale :roots 0 100 100)
+                            (sale :roots second-day-ms 2 6)
+                            (sale :berries seventh-day-ms 10 2)])
+        market (town/refresh-market initial nil)
+        updated (d/db-with (at-time initial eighth-day-ms)
+                           [(sale :berries eighth-day-ms 4 1)
+                            (sale :roots (dec eighth-day-ms) 2 1)
+                            (sale :roots eighth-day-ms 8 8)
+                            (sale :roots eighth-day-ms 2 6)
+                            {:trade/entry {:good :roots,
+                                           :time-ms eighth-day-ms,
+                                           :outcome :unaffordable}}])
+        new-market (town/refresh-market updated market)
+        roots (town/market-days new-market :roots)
+        berries (town/market-days new-market :berries)]
+    (is (= 100 (:units (first (town/market-days market :roots)))))
+    (is (= [2 3 4 5 6 7 8] (mapv :day roots)))
+    (is (= [2 0 0 0 0 2 10] (mapv :units roots)))
+    (is (= [0 0 0 0 0 10 4] (mapv :units berries)))
+    (is (= 1 (get-in (peek roots) [:failures :unaffordable])))
+    (is (= 1/2 (:average (nth roots 5))))
+    (is (= {:low 1, :high 3, :average 7/5}
+           (select-keys (peek roots) [:low :high :average])))
+    (is (= 1/4 (:average (peek berries))))
+    (is (= new-market (town/refresh-market updated new-market)))))
+
 (defn- place [db id] (some #(when (= id (:id %)) %) (town/places db)))
 
 (defn- move-to-well

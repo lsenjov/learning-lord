@@ -92,10 +92,14 @@
   [town]
   (or (:town/time-ms (d/entity town [:town/id :town])) 0))
 
+(defn civil-time-ms [elapsed-ms] (+ dawn-ms elapsed-ms))
+
+(defn calendar-day [elapsed-ms] (inc (quot (civil-time-ms elapsed-ms) day-ms)))
+
 (defn clock-minute
   "Return the civil minute of the day."
   [town]
-  (quot (mod (+ dawn-ms (time-ms town)) day-ms) 60000))
+  (quot (mod (civil-time-ms (time-ms town)) day-ms) 60000))
 
 (defn- hydration
   [citizen time]
@@ -204,6 +208,36 @@
   (+ first-bedtime-ms
      (* day-ms (Math/floorDiv (long (- time first-bedtime-ms)) (long day-ms)))))
 
+(defn- sleep-deadline
+  [citizen time]
+  (let [due (bedtime time)]
+    (if (and (>= due first-bedtime-ms)
+             (< (:citizen/last-bedtime-ms citizen -1) due))
+      due
+      (+ due day-ms))))
+
+(defn inspect-citizen
+  [town name]
+  (when-let [citizen (d/entity town [:citizen/id name])]
+    (let [time (time-ms town)
+          thirst (thirst-time citizen time)
+          hunger (energy-deadline town citizen)
+          clothing (:citizen/clothing-until-ms citizen)
+          sleep (sleep-deadline citizen time)
+          wake (:citizen/wake-ms citizen)]
+      {:profession (:citizen/profession citizen),
+       :inventory (:citizen/inventory citizen {}),
+       :needs {:thirst
+                 (if (>= time thirst) {:status :thirsty} {:due-ms thirst}),
+               :hunger (if (>= time hunger) {:status :hungry} {:due-ms hunger}),
+               :clothing (if (goods/clothing-due? clothing time)
+                           {:status :needs-clothes}
+                           {:due-ms clothing}),
+               :sleep (cond (and wake (< time wake)) {:status :sleeping,
+                                                      :wake-ms wake}
+                            (>= time sleep) {:status :needs-sleep}
+                            :else {:due-ms sleep})}})))
+
 (defn- explore-target
   [town citizen position]
   (let [unexplored (remove (:citizen/explored-regions citizen #{})
@@ -264,12 +298,9 @@
 
 (defn- decision
   [town citizen time]
-  (let [{:citizen/keys [position home discovered-places last-bedtime-ms]}
-          citizen
+  (let [{:citizen/keys [position home discovered-places]} citizen
         thirsty? (>= time (thirst-time citizen time))
-        due (bedtime time)
-        sleep-due? (and (>= due first-bedtime-ms)
-                        (< (or last-bedtime-ms -1) due))
+        sleep-due? (>= time (sleep-deadline citizen time))
         home-memory (get discovered-places home)]
     (or (when sleep-due?
           (if (= :home (:kind home-memory))
