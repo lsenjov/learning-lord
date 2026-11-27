@@ -197,3 +197,56 @@
            ((juxt :observation/coins :observation/partner :observation/time-ms)
              remaining)))
     (is (= (trade/ledger result) (trade/ledger awake)))))
+
+(deftest moving-partner-is-sampled-at-fractional-turn-boundary
+  (let [town (d/db-with (fixture)
+                        [{:citizen/id :weaver, :citizen/position [-2 0]}])
+        buyer (citizen town :weaver)
+        action (trade/decision town buyer 500 :flax 1000)
+        [talking _] (trade/step town buyer action 500 1000 (constantly 200))
+        buyer (citizen talking :weaver)
+        action (:citizen/action buyer)
+        advanced (d/db-with talking
+                            [{:citizen/id :farmer, :citizen/position [1.4 0]}])
+        [result time] (trade/step advanced buyer action 10000 11000 nil)]
+    (is (= 10500 time))
+    (is (empty? (trade/ledger result)))
+    (is (= :offer
+           (get-in (:citizen/action (citizen result :weaver))
+                   [:turns 0 :action])))
+    (is (= [-1.3 0.0] (:citizen/position (citizen result :weaver))))))
+
+(deftest moving-partner-samples-each-slice-and-remembers-final-position
+  (let [town (d/db-with (fixture)
+                        [{:citizen/id :weaver, :citizen/position [-2 0]}])
+        buyer (citizen town :weaver)
+        action (trade/decision town buyer 500 :flax 1000)
+        [talking _] (trade/step town buyer action 500 500 (constantly 200))
+        result
+          (reduce
+            (fn [town end]
+              (let [town (d/db-with town
+                                    [{:citizen/id :farmer,
+                                      :citizen/position [(* 0.0014 (- end 500))
+                                                         0]}])]
+                (loop [town town
+                       time (max 500 (- end 1000))]
+                  (let [buyer (citizen town :weaver)]
+                    (if-let [action (:citizen/action buyer)]
+                      (if (< time end)
+                        (let [[town time]
+                                (trade/step town buyer action time end nil)]
+                          (recur town time))
+                        town)
+                      town)))))
+            talking
+            (range 1000 31001 1000))
+        entry (first (trade/ledger result))
+        buyer-position (get-in (:citizen/trade-memory (citizen result :farmer))
+                               [:people :weaver :position])
+        seller-position (get-in (:citizen/trade-memory (citizen result :weaver))
+                                [:people :farmer :position])]
+    (is (= :accepted (:outcome entry)))
+    (is (= 30500 (:time-ms entry)))
+    (is (< (abs (- 42 (first seller-position))) 1e-8))
+    (is (< (abs (- 40 (first buyer-position))) 1e-8))))

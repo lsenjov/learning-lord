@@ -83,13 +83,7 @@
           locations (for [[id place] (:citizen/discovered-places citizen)
                           :when (and (= profession (:profession place))
                                      (not (contains? (or missed #{}) [id good]))
-                                     (not= id (:citizen/home citizen))
-                                     (not-any? (fn [[seller contact]]
-                                                 (and (= id (:home contact))
-                                                      (contains?
-                                                        (or blocked #{})
-                                                        [seller good])))
-                                               people))]
+                                     (not= id (:citizen/home citizen)))]
                       {:workshop id, :position (:position place)})
           strangers (for [[id point] nearby
                           :when (and (not= id (:citizen/id citizen))
@@ -111,8 +105,7 @@
   (assoc-in (:citizen/trade-memory citizen {})
     [:people (:citizen/id other)]
     {:profession (:citizen/profession other),
-     :position (:citizen/position other),
-     :home (:citizen/home other)}))
+     :position (:citizen/position other)}))
 
 (defn- inventory [citizen] (:citizen/inventory citizen {}))
 
@@ -293,7 +286,8 @@
 
 (defn- begin
   [town buyer seller action time ceiling-fn]
-  (let [{:keys [good wanted]} action
+  (let [action (assoc action :observed-position (:citizen/position seller))
+        {:keys [good wanted]} action
         stock (available seller good)
         offered (min wanted stock)
         coins (or (:household/coins (household town buyer)) 0)
@@ -434,12 +428,24 @@
                         :citizen/id))
          first)))
 
+(defn- position-at
+  [before after time stop end]
+  (if (and before (< stop end))
+    (let [fraction (/ (- stop time) (- end time))]
+      (mapv #(+ %1 (* fraction (- %2 %1))) before after))
+    after))
+
 (defn step
   [town buyer action time end ceiling-fn]
   (let [{seller-id :seller, :keys [position next-turn inquiry]} action
         seller (when seller-id (d/entity town [:citizen/id seller-id]))
         buyer-position (:citizen/position buyer)
-        seller-position (:citizen/position seller)
+        stop (when next-turn (min end next-turn))
+        seller-position
+          (when-let [current (:citizen/position seller)]
+            (if next-turn
+              (position-at (:observed-position action) current time stop end)
+              current))
         seen? (and seller-position
                    (<= (distance buyer-position seller-position) 84))]
     (cond
@@ -450,7 +456,7 @@
                                                 time
                                                 :lost-contact) time]
       next-turn
-        (let [stop (min end next-turn)
+        (let [action (assoc action :observed-position seller-position)
               moved (move-towards town
                                   buyer
                                   seller-position
@@ -460,10 +466,17 @@
           [(cond (not (in-talking-range? (:citizen/position buyer)
                                          seller-position))
                    (close-trade moved buyer seller action stop :lost-contact)
-                 (< stop next-turn) moved
-                 (= inquiry :introduction) (introduce moved buyer seller)
-                 inquiry (close-trade moved buyer seller action stop inquiry)
-                 :else (take-turn moved buyer seller action stop)) stop])
+                 (< stop next-turn) (if (= action (:citizen/action buyer))
+                                      moved
+                                      (set-action moved buyer action))
+                 :else
+                   (let [seller (assoc (into {:db/id (:db/id seller)} seller)
+                                  :citizen/position seller-position)]
+                     (case inquiry
+                       :introduction (introduce moved buyer seller)
+                       nil (take-turn moved buyer seller action stop)
+                       (close-trade moved buyer seller action stop inquiry))))
+           stop])
       (and seen? (in-talking-range? buyer-position seller-position))
         [(begin town buyer seller action time ceiling-fn) time]
       :else (if-let [other (when-not (:seller action)
