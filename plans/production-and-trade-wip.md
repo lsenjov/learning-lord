@@ -1,6 +1,6 @@
 # Production and trade
 
-**WIP design checkpoint.** The first economy test is about whether six citizens can find suppliers, make goods and trade using their own knowledge. Coins are deliberately plentiful. The latest decisions cover food shopping and how much food a farmer will sell.
+**Implemented scope for segments 1 through 6.** The first economy test is about whether six citizens can find suppliers, make goods and trade using their own knowledge. Coins are deliberately plentiful. The default town runs all six segments. The farming-only scenario retains the initial rotation for comparison.
 
 ## Test town and citizen decisions
 
@@ -123,7 +123,7 @@ Keep one observer-visible entry per negotiation, including failures. Record part
 4. Hold the lot and seller constant. With expected thread proceeds of 38 coins for an hour's work, the buyer's maximum falls to 18. Check the failed haggle, unchanged inventories and purses, other-seller eligibility and retry after sleep. Also check buying the last known stock and two buyers pursuing the same lot.
 5. Run the six-household chain over several harvest and replacement cycles. Follow partner choice, partial lots, pricing, production ratios, food reserves and foraging through individual observations and ledger outcomes. Total coins should stay at 60,000.
 
-## Where to resume
+## Scope of the first test
 
 The buying, retry and partial-lot pricing rules are settled for the first test. The initial farming rotation is a way to exercise all crops before the economic planner is present.
 

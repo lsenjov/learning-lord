@@ -1,0 +1,179 @@
+(ns learning-lord.town.economy
+  (:require [datascript.core :as d]
+            [learning-lord.town.food :as food]
+            [learning-lord.town.goods :as goods]
+            [learning-lord.town.pricing :as pricing]
+            [learning-lord.town.production :as production]
+            [learning-lord.town.trade :as trade]))
+
+(defn- prices
+  [citizen]
+  (let [profession (:citizen/profession citizen)]
+    (reduce-kv
+      (fn [result good initial]
+        (let [side (if (= profession (:profession (production/recipes good)))
+                     :sell
+                     :buy)]
+          (assoc result
+            good (or (trade/remembered-price citizen side good) initial))))
+      {}
+      pricing/starting-prices)))
+
+(defn crop-order
+  ([citizen time inventory] (crop-order citizen time inventory 0))
+  ([citizen _time inventory extra-hours]
+   (production/ranked-jobs :farmer inventory (prices citizen) extra-hours)))
+
+(defn- balance
+  [town citizen]
+  (:household/coins (d/entity town [:household/id (:citizen/household citizen)])
+                    0))
+
+(defn- personal-limit
+  [citizen good]
+  (let [reference (or (trade/remembered-price citizen :buy good)
+                      (pricing/baseline good))
+        final (trade/failed-final-price citizen good)]
+    (if (and final (> final reference)) (/ (+ reference final) 2) reference)))
+
+(defn- purchase
+  [town citizen time good quantity]
+  (when (pos? (balance town citizen))
+    (trade/decision town citizen time good quantity)))
+
+(defn- food-purchase
+  [town citizen time]
+  (let [needed (- 4800 (food/carried-kcal (:citizen/inventory citizen)))
+        position (:citizen/position citizen)
+        choices (for [good [:potatoes :onions :roots :berries]
+                      :let [kcal (food/kcal-per-unit good)
+                            wanted (long (Math/ceil (double (/ needed kcal))))
+                            action (purchase town citizen time good wanted)]
+                      :when action
+                      :let [[x y] (map - (:position action) position)]]
+                  [[(/ (or (:quote action) (personal-limit citizen good)) kcal)
+                    (Math/hypot x y) good] action])]
+    (second (first (sort-by first choices)))))
+
+(defn- craft-or-shop
+  [town citizen time]
+  (let [profession (:citizen/profession citizen)
+        inventory (:citizen/inventory citizen {})
+        values (prices citizen)
+        ranked (production/ranked-jobs profession inventory values)
+        home (get (:citizen/discovered-places citizen) (:citizen/home citizen))
+        choices
+          (keep (fn [target]
+                  (let [{:keys [good missing]} (production/next-job target
+                                                                    inventory)]
+                    (if (seq missing)
+                      (let [plan (production/material-plan profession
+                                                           inventory
+                                                           values
+                                                           target)
+                            quantities (apply merge-with + (map :missing plan))]
+                        (some (fn [material]
+                                (when-let [action (purchase town
+                                                            citizen
+                                                            time
+                                                            material
+                                                            (get quantities
+                                                                 material
+                                                                 0))]
+                                  (assoc action :plan plan)))
+                              (sort (keys missing))))
+                      (when home
+                        {:kind :craft,
+                         :activity :crafting,
+                         :good good,
+                         :position (:position home)}))))
+                ranked)
+        confirmed? (fn [{:keys [kind seller workshop]}]
+                     (or (= :craft kind)
+                         workshop
+                         (get-in (:citizen/trade-memory citizen)
+                                 [:people seller])))]
+    (or (first (filter confirmed? choices))
+        (first choices)
+        (when (seq ranked) {:activity :explore-commerce, :fallback :forage}))))
+
+(defn decision
+  [town citizen time]
+  (let [inventory (:citizen/inventory citizen {})
+        clothes-due? (goods/clothing-due? (:citizen/clothing-until-ms citizen)
+                                          time)]
+    (if (:citizen/restocking? citizen)
+      (or (food-purchase town citizen time)
+          {:activity :explore-commerce, :fallback :forage})
+      (or (when clothes-due?
+            (if (pos? (get inventory :garment 0))
+              {:kind :dress, :activity :dressing}
+              (purchase town citizen time :garment 1)))
+          (when (#{:weaver :tailor} (:citizen/profession citizen))
+            (craft-or-shop town citizen time))
+          (when clothes-due? {:activity :explore-commerce})))))
+
+(defn- finish-action
+  [town citizen inventory costs extra]
+  (d/db-with town
+             [[:db/retract (:db/id citizen) :citizen/action]
+              (merge {:db/id (:db/id citizen),
+                      :citizen/inventory inventory,
+                      :citizen/costs costs}
+                     extra)]))
+
+(defn- craft-step
+  [town citizen {:keys [good position complete-ms input-cost], :as action} time
+   end move-towards]
+  (let [inventory (:citizen/inventory citizen {})
+        costs (:citizen/costs citizen {})]
+    (cond
+      complete-ms
+        (if (> complete-ms end)
+          [town end]
+          (let [[stock basis]
+                  (production/complete-job inventory costs good input-cost)]
+            [(finish-action town citizen stock basis {}) complete-ms]))
+      (not= position (:citizen/position citizen))
+        (move-towards town citizen position time end)
+      (seq (production/missing-inputs good inventory))
+        [(d/db-with town [[:db/retract (:db/id citizen) :citizen/action]]) time]
+      :else
+        (let [[stock basis cost] (production/commit-inputs inventory costs good)
+              finish (+ time (* (:hours (production/recipes good)) 3600000))]
+          [(d/db-with town
+                      [{:db/id (:db/id citizen),
+                        :citizen/inventory stock,
+                        :citizen/costs basis,
+                        :citizen/action (assoc action
+                                          :input-cost cost
+                                          :complete-ms finish)}]) time]))))
+
+(defn step
+  [town citizen {:keys [kind good plan], :as action} time end move-towards]
+  (case kind
+    :trade (trade/step town
+                       citizen
+                       action
+                       time
+                       end
+                       (fn [quantity]
+                         (if plan
+                           (pricing/bid-limit good
+                                              quantity
+                                              plan
+                                              (prices citizen)
+                                              (balance town citizen))
+                           (min (balance town citizen)
+                                (* quantity (personal-limit citizen good))))))
+    :craft (craft-step town citizen action time end move-towards)
+    :dress (let [[stock basis] (goods/remove-stock (:citizen/inventory citizen)
+                                                   (:citizen/costs citizen {})
+                                                   :garment
+                                                   1)]
+             [(finish-action town
+                             citizen
+                             stock
+                             basis
+                             {:citizen/clothing-until-ms
+                                (+ time goods/garment-life-ms)}) time])))

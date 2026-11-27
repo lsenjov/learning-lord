@@ -1,0 +1,73 @@
+(ns learning-lord.town.economy-test
+  (:require [clojure.test :refer [deftest is]]
+            [datascript.core :as d]
+            [learning-lord.town.goods :as goods]
+            [learning-lord.town.interface :as town]
+            [learning-lord.town.trade :as trade]))
+
+(defn- citizen [db id] (d/entity db [:citizen/id id]))
+
+(defn- household [db id] (d/entity db [:household/id id]))
+
+(defn- workshop-fixture
+  []
+  (let [db (town/initial-town)
+        home (:citizen/position (citizen db :alice))]
+    (d/db-with db
+               (concat (for [id [:hugh :will :edith :robert]]
+                         [:db/retractEntity [:citizen/id id]])
+                       [{:citizen/id :joan,
+                         :citizen/position home,
+                         :citizen/inventory {:flax 1000, :roots 8000},
+                         :citizen/costs {:flax 20, :roots 400},
+                         :citizen/foraging [:forest 0]}
+                        {:citizen/id :alice,
+                         :citizen/hydration [900 0],
+                         :citizen/trade-memory
+                           {:people {:joan {:profession :farmer,
+                                            :position home}}}}]))))
+
+(deftest shopping-to-spinning
+  (let [db (workshop-fixture)
+        result (town/advance db 61000)
+        buyer (citizen result :alice)
+        [deal :as ledger] (town/ledger result)
+        after-work (town/advance result 3600000)]
+    (is (= 1 (count ledger)))
+    (is (= [:accepted :flax 1000] (mapv deal [:outcome :good :quantity])))
+    (is (= [:offer :counteroffer :accept] (mapv :action (:turns deal))))
+    (is (= (+ 10000 (:coins deal)) (:household/coins (household result :joan))))
+    (is (= (- 10000 (:coins deal))
+           (:household/coins (household result :alice))))
+    (is (= (/ (:coins deal) 1000) (trade/remembered-price buyer :buy :flax)))
+    (is (contains? (:blocked (:citizen/trade-memory buyer)) [:joan :flax]))
+    (is (= 800 (:flax (:citizen/inventory buyer))))
+    (is (= :crafting (:citizen/activity buyer)))
+    (is (pos? (:thread (:citizen/inventory (citizen after-work :alice)) 0)))))
+
+(deftest replace-worn-garment
+  (let [db (d/db-with (town/initial-town)
+                      [{:citizen/id :edith,
+                        :citizen/hydration [900 0],
+                        :citizen/inventory {:garment 2, :roots 8000},
+                        :citizen/costs {:garment 80},
+                        :citizen/clothing-until-ms 0}])
+        tailor (citizen (town/advance db 100) :edith)]
+    (is (= goods/garment-life-ms (:citizen/clothing-until-ms tailor)))
+    (is (= 1 (:garment (:citizen/inventory tailor))))
+    (is (= 40 (:garment (:citizen/costs tailor))))))
+
+(deftest food-shopping-thresholds
+  (let [db (workshop-fixture)
+        stocked (fn [qty]
+                  (d/db-with db
+                             [{:citizen/id :alice,
+                               :citizen/inventory {:roots qty}}]))
+        action (fn [qty]
+                 (:citizen/action (citizen (town/advance (stocked qty) 1)
+                                           :alice)))]
+    (is (not (:citizen/restocking? (citizen (town/advance (stocked 2400) 1)
+                                            :alice))))
+    (is (contains? #{:potatoes :onions :roots :berries} (:good (action 2399))))
+    (is (true? (:citizen/restocking? (citizen (town/advance (stocked 2399) 1)
+                                              :alice))))))

@@ -1,0 +1,109 @@
+(ns learning-lord.town.world
+  (:require [datascript.core :as d]
+            [learning-lord.town.farming :as farming]))
+
+(def ^:private schema
+  {:town/id {:db/unique :db.unique/identity},
+   :household/id {:db/unique :db.unique/identity},
+   :citizen/id {:db/unique :db.unique/identity},
+   :place/id {:db/unique :db.unique/identity},
+   :observation/citizen {:db/valueType :db.type/ref},
+   :observation/place {:db/valueType :db.type/ref}})
+
+(def initial-homes [[:joan :joan-home] [:will :will-home]])
+
+(def forest
+  {:place/id :forest, :place/kind :forest, :place/position [275.0 246.0]})
+
+(defn- initial-landmarks
+  [sight thirsty-water-ml]
+  (let [town (d/db-with (d/empty-db schema)
+                        [{:town/id :town,
+                          :town/dimensions [504.0 288.0],
+                          :town/time-ms 0,
+                          :town/food-start-ms 0}
+                         {:place/id :joan-home,
+                          :place/kind :home,
+                          :place/position [90.0 144.0]}
+                         {:place/id :will-home,
+                          :place/kind :home,
+                          :place/position [375.0 144.0]}
+                         {:place/id :chapel-well,
+                          :place/kind :well,
+                          :place/position [274.0 138.0],
+                          :well/has-water? true}
+                         {:place/id :dry-well,
+                          :place/kind :well,
+                          :place/position [180.0 144.0],
+                          :well/has-water? false}
+                         {:place/id :south-tree,
+                          :place/kind :tree,
+                          :place/position [120.0 228.0]}
+                         {:place/id :north-tree,
+                          :place/kind :tree,
+                          :place/position [408.0 36.0]}
+                         {:place/id :west-rock,
+                          :place/kind :rock,
+                          :place/position [48.0 24.0]}
+                         {:place/id :east-rock,
+                          :place/kind :rock,
+                          :place/position [492.0 216.0]} forest])]
+    (d/db-with town
+               (for [[citizen home] initial-homes
+                     :let [position (:place/position
+                                      (d/entity town [:place/id home]))]]
+                 (assoc (sight town position nil)
+                   :citizen/id citizen
+                   :citizen/position position
+                   :citizen/home home
+                   :citizen/hydration [thirsty-water-ml 0]
+                   :citizen/activity :seeking-water)))))
+
+(defn initial-town
+  [scenario sight thirsty-water-ml day-ms]
+  (let [town (initial-landmarks sight thirsty-water-ml)]
+    (if (= scenario :exploration)
+      town
+      (let [residents
+              [[:joan :farmer [90.0 144.0] 2] [:will :farmer [375.0 144.0] 5]
+               [:alice :weaver [228.0 102.0] 8] [:hugh :weaver [330.0 181.0] 12]
+               [:edith :tailor [165.0 208.0] 15]
+               [:robert :tailor [426.0 220.0] 18]]
+            town (d/db-with
+                   town
+                   (cons
+                     {:town/id :town, :town/scenario scenario}
+                     (mapcat (fn [[name profession position _]]
+                               (let [home (keyword (str (clojure.core/name name)
+                                                        "-home"))]
+                                 (concat [{:place/id home,
+                                           :place/kind :home,
+                                           :place/profession profession,
+                                           :place/position position}
+                                          {:household/id name,
+                                           :household/coins 10000}]
+                                         (when (= profession :farmer)
+                                           (farming/sections name position)))))
+                       residents)))]
+        (d/db-with town
+                   (for [[name profession position wear-days] residents
+                         :let [home (keyword (str (clojure.core/name name)
+                                                  "-home"))]]
+                     (assoc (sight town position nil)
+                       :citizen/id name
+                       :citizen/position position
+                       :citizen/home home
+                       :citizen/household name
+                       :citizen/profession profession
+                       :citizen/fields
+                         (into {}
+                               (map (fn [section] [(:place/id section)
+                                                   {:position (:place/position
+                                                                section)}]))
+                               (when (= profession :farmer)
+                                 (farming/sections name position)))
+                       :citizen/inventory {:roots 8000, :berries 8000}
+                       :citizen/costs {:roots (/ 8000 15), :berries (/ 8000 30)}
+                       :citizen/clothing-until-ms (* wear-days day-ms)
+                       :citizen/hydration [thirsty-water-ml 0]
+                       :citizen/activity :seeking-water)))))))

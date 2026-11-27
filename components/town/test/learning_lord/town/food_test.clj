@@ -1,7 +1,8 @@
 (ns learning-lord.town.food-test
   (:require [clojure.test :refer [deftest is]]
             [datascript.core :as d]
-            [learning-lord.town.interface :as town]))
+            [learning-lord.town.interface :as town]
+            [learning-lord.town.simulation :as simulation]))
 
 (def ^:private minute-ms 60000)
 (def ^:private hour-ms (* 60 minute-ms))
@@ -14,7 +15,7 @@
 
 (defn- at-forest
   [start hydration energy-deadline]
-  (let [initial (town/initial-town)
+  (let [initial (town/initial-town :exploration)
         forest (place initial :forest)
         well (dissoc (place initial :chapel-well) :has-water?)
         known (into {}
@@ -32,7 +33,7 @@
                  :citizen/energy-deadline-ms energy-deadline}])))
 
 (deftest discovery-and-first-harvest
-  (let [initial (town/initial-town)
+  (let [initial (town/initial-town :exploration)
         forest (place initial :forest)
         discovered? (fn [db]
                       (some #(= forest %) (town/discovered-places db :joan)))
@@ -115,7 +116,7 @@
         (is (= :sleeping (:activity (joan asleep))))))))
 
 (deftest conservation-from-an-empty-pack
-  (let [initial (town/initial-town)
+  (let [initial (town/initial-town :exploration)
         elapsed (* 18 hour-ms)
         midnight (town/advance initial elapsed)]
     (doseq [citizen (town/peasants midnight)]
@@ -153,9 +154,9 @@
 
 (deftest exhaustive-legacy-snapshot
   (let [start hour-ms
-        initial (town/initial-town)
+        initial (town/initial-town :exploration)
         forest (place initial :forest)
-        regions (into #{} (map :center) (#'town/regions initial))
+        regions (into #{} (map :center) (#'simulation/regions initial))
         legacy (d/db-with initial
                           [[:db/retract [:town/id :town] :town/food-start-ms]
                            [:db/retractEntity [:place/id :forest]]

@@ -7,9 +7,14 @@
     (java.awt.geom Ellipse2D$Double)
     (javax.swing BorderFactory
                  ButtonGroup
+                 JButton
+                 JDialog
                  JFrame
                  JLabel
                  JPanel
+                 JScrollPane
+                 JTable
+                 JTextArea
                  JToggleButton
                  SwingConstants
                  SwingUtilities
@@ -75,13 +80,19 @@
         top (quot (- panel-height map-height) 2)
         project (fn [[x y]] [(+ left (* x scale)) (+ top (* y scale))])
         pixel (fn [position] (mapv #(Math/round (double %)) (project position)))
-        places (for [{:keys [kind has-water? position]} (town/places town)
+        landmarks (town/places town)
+        fields (filter #(= :field (:kind %)) landmarks)
+        places (for [{:keys [kind has-water? position profession]} landmarks
+                     :when (not= :field kind)
                      :let [style (if (and (= kind :well) (not has-water?))
                                    :dry-well
                                    kind)
                            [x y] (pixel position)
                            [label color] (place-styles style)]]
-                 [x y label color])
+                 [x y
+                  (if profession
+                    (str (str/capitalize (name profession)) " home")
+                    label) color])
         peasants (town/peasants town)
         citizens (group-by (comp pixel :position) peasants)]
     (.setRenderingHint graphics
@@ -89,6 +100,16 @@
                        RenderingHints/VALUE_ANTIALIAS_ON)
     (.setColor graphics grass)
     (.fillRect graphics left top map-width map-height)
+    (doseq [{:keys [position crop]} fields
+            :let [[x y] (pixel position)
+                  size (max 3 (int (* 7 scale)))]]
+      (.setColor graphics
+                 (case crop
+                   :potatoes (Color. 171 124 73)
+                   :onions (Color. 126 149 75)
+                   :flax (Color. 107 135 194)
+                   (Color. 199 180 145)))
+      (.fillRect graphics (- x (quot size 2)) (- y (quot size 2)) size size))
     (doseq [[x y _ color] places]
       (.setColor graphics color)
       (.fillRoundRect graphics (- x 12) (- y 12) 24 24 6 6)
@@ -134,12 +155,67 @@
 
 (defn- show-activities
   [^JLabel status citizens]
-  (.setText
-    status
-    (str/join
-      "     "
-      (for [{:keys [activity], :as citizen} citizens]
-        (str (citizen-name citizen) " (" (activity-labels activity) ")")))))
+  (let [labels (for [{:keys [activity], :as citizen} citizens]
+                 (str (citizen-name citizen)
+                      " ("
+                      (or (activity-labels activity) (name activity))
+                      ")"))]
+    (.setText status
+              (str "<html><center>"
+                   (str/join "<br>"
+                             (map #(str/join " &nbsp; " %)
+                               (partition-all 3 labels)))
+                   "</center></html>"))))
+
+(defn- ledger-time
+  [time]
+  (let [minute (+ 360 (quot time 60000))]
+    (format "Day %d %02d:%02d:%02d"
+            (inc (quot minute 1440))
+            (mod (quot minute 60) 24)
+            (mod minute 60)
+            (mod (quot time 1000) 60))))
+
+(defn- show-ledger
+  [^JFrame frame town]
+  (let [entries (vec (reverse (town/ledger town)))
+        columns ["Time" "Buyer" "Seller" "Lot" "Outcome" "Coins"]
+        rows
+          (mapv (fn [{:keys [time-ms buyer seller quantity good outcome coins]}]
+                  [(ledger-time time-ms) (name buyer) (name seller)
+                   (str quantity " " (name good)) (name outcome) (or coins "")])
+            entries)
+        table (proxy [JTable] [(to-array-2d rows) (to-array columns)]
+                (isCellEditable [_ _] false))
+        detail (doto (JTextArea. 6 50) (.setEditable false))
+        panel (doto (JPanel. (BorderLayout.))
+                (.add (JScrollPane. table) BorderLayout/CENTER)
+                (.add (JScrollPane. detail) BorderLayout/SOUTH))]
+    (.addListSelectionListener
+      (.getSelectionModel table)
+      (reify
+        javax.swing.event.ListSelectionListener
+          (valueChanged [_ _]
+            (when-let [entry (get entries (.getSelectedRow table))]
+              (.setText detail
+                        (str/join "\n"
+                                  (for [{:keys [time-ms side action coins
+                                                final?]}
+                                          (:turns entry)]
+                                    (str (ledger-time time-ms)
+                                         "   "
+                                         (name side)
+                                         "   "
+                                         (name action)
+                                         (when coins (str " " coins " coins"))
+                                         (when final? " (final)")))))))))
+    (when (seq rows) (.setRowSelectionInterval table 0 0))
+    (doto (JDialog. frame "Trade ledger" false)
+      (.setDefaultCloseOperation WindowConstants/DISPOSE_ON_CLOSE)
+      (.setContentPane panel)
+      (.pack)
+      (.setLocationRelativeTo frame)
+      (.setVisible true))))
 
 (defn- sample-clock
   [{:keys [rate last-nanos], :as clock}]
@@ -198,10 +274,19 @@
                           (when (not= (map :activity previous-citizens)
                                       (map :activity citizens))
                             (show-activities status citizens))
-                          (when (not= (map :position previous-citizens)
-                                      (map :position citizens))
+                          (when (or (not= minute
+                                          (town/clock-minute previous-town))
+                                    (not= (map :position previous-citizens)
+                                          (map :position citizens)))
                             (.repaint map-panel)))))))))
         speeds (ButtonGroup.)]
+    (let [ledger (JButton. "Trade ledger")]
+      (.addActionListener ledger
+                          (reify
+                            ActionListener
+                              (actionPerformed [_ _]
+                                (show-ledger frame @current-town))))
+      (.add controls ledger))
     (doseq [[label rate] [["1×" 1] ["5×" 5] ["10×" 10] ["FF" nil]]]
       (let [button (JToggleButton. label (= rate 1))]
         (.addActionListener button
