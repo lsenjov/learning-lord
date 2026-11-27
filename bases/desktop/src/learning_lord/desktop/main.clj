@@ -149,14 +149,15 @@
    :sleeping "sleeping",
    :idle "idle"})
 
-(defn- civil-minute [time-ms] (+ 360 (quot time-ms 60000)))
+(defn- civil-second [time-ms] (+ 21600 (quot time-ms 1000)))
 
 (defn- clock-text
-  [minute]
-  (format "Day %d %02d:%02d"
-          (inc (quot minute 1440))
-          (mod (quot minute 60) 24)
-          (mod minute 60)))
+  [second]
+  (format "Day %d %02d:%02d:%02d"
+          (inc (quot second 86400))
+          (mod (quot second 3600) 24)
+          (mod (quot second 60) 60)
+          (mod second 60)))
 
 (defn- show-activities
   [^JLabel status citizens]
@@ -172,20 +173,16 @@
                                (partition-all 3 labels)))
                    "</center></html>"))))
 
-(defn- ledger-time
-  [time]
-  (str (clock-text (civil-minute time))
-       (format ":%02d" (mod (quot time 1000) 60))))
-
 (defn- show-ledger
   [^JFrame frame town]
   (let [entries (vec (reverse (town/ledger town)))
         columns ["Time" "Buyer" "Seller" "Lot" "Outcome" "Coins"]
-        rows
-          (mapv (fn [{:keys [time-ms buyer seller quantity good outcome coins]}]
-                  [(ledger-time time-ms) (name buyer) (name seller)
-                   (str quantity " " (name good)) (name outcome) (or coins "")])
-            entries)
+        rows (mapv (fn [{:keys [time-ms buyer seller quantity good outcome
+                                coins]}]
+                     [(clock-text (civil-second time-ms)) (name buyer)
+                      (name seller) (str quantity " " (name good))
+                      (name outcome) (or coins "")])
+               entries)
         table (proxy [JTable] [(to-array-2d rows) (to-array columns)]
                 (isCellEditable [_ _] false))
         detail (doto (JTextArea. 6 50) (.setEditable false))
@@ -203,7 +200,7 @@
                                   (for [{:keys [time-ms side action coins
                                                 final?]}
                                           (:turns entry)]
-                                    (str (ledger-time time-ms)
+                                    (str (clock-text (civil-second time-ms))
                                          "   "
                                          (name side)
                                          "   "
@@ -239,16 +236,16 @@
   [^JLabel clock-label ^JLabel status ^JPanel map-panel displayed-town
    next-town]
   (let [previous-town @displayed-town
-        minute (civil-minute (town/time-ms next-town))
-        minute-changed? (not= minute
-                              (civil-minute (town/time-ms previous-town)))
+        second (civil-second (town/time-ms next-town))
+        previous-second (civil-second (town/time-ms previous-town))
         previous-citizens (town/peasants previous-town)
         citizens (town/peasants next-town)]
     (vreset! displayed-town next-town)
-    (when minute-changed? (.setText clock-label (clock-text minute)))
+    (when (not= second previous-second)
+      (.setText clock-label (clock-text second)))
     (when (not= (map :activity previous-citizens) (map :activity citizens))
       (show-activities status citizens))
-    (when (or minute-changed?
+    (when (or (not= (quot second 60) (quot previous-second 60))
               (not= (map :position previous-citizens) (map :position citizens)))
       (.repaint map-panel))))
 
@@ -325,7 +322,7 @@
         (.add speeds button)
         (.add controls button)))
     (.setText clock-label
-              (clock-text (civil-minute (town/time-ms initial-town))))
+              (clock-text (civil-second (town/time-ms initial-town))))
     (show-activities status (town/peasants initial-town))
     (doto frame
       (.setDefaultCloseOperation WindowConstants/DISPOSE_ON_CLOSE)
