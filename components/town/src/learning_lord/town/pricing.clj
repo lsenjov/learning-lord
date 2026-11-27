@@ -1,0 +1,77 @@
+(ns learning-lord.town.pricing
+  (:require [learning-lord.town.goods :as goods]
+            [learning-lord.town.production :as production]))
+
+(def ^:private baseline-hourly-return 40)
+
+(defn baseline
+  [good]
+  (if-let [{:keys [inputs quantity hours]} (production/recipes good)]
+    (/ (+ (* baseline-hourly-return hours)
+          (reduce-kv (fn [total input amount]
+                       (+ total (* (baseline input) amount)))
+                     0
+                     inputs))
+       quantity)
+    (get {:roots 2/15, :berries 1/15} good 0)))
+
+(def starting-prices
+  (into {}
+        (map (fn [good] [good (baseline good)]))
+        (concat (keys production/recipes) [:roots :berries])))
+
+(defn seller-floor
+  [inventory costs good quantity]
+  (let [default-unit-cost (/ (baseline good) 2)
+        total (if (contains? costs good)
+                (goods/stock-cost inventory costs good quantity)
+                (* quantity default-unit-cost))]
+    (long (Math/ceil (double total)))))
+
+(defn bid-limit
+  [material quantity plan prices coins]
+  (loop [remaining quantity
+         jobs plan
+         maximum 0]
+    (if (and (pos? remaining) (seq jobs))
+      (let [{:keys [good missing]} (first jobs)
+            {:keys [inputs hours], output-quantity :quantity}
+              (production/recipes good)
+            allocated (min remaining (get missing material 0))
+            other-cost
+              (reduce-kv
+                (fn [total input amount]
+                  (if (= material input)
+                    total
+                    (+ total (* amount (get prices input (baseline input))))))
+                0
+                inputs)
+            margin (- (* output-quantity (get prices good (baseline good)))
+                      other-cost
+                      (* hours production/minimum-hourly-return))
+            value (if (pos? allocated)
+                    (* allocated (/ (max 0 margin) (get inputs material)))
+                    0)]
+        (recur (- remaining allocated) (rest jobs) (+ maximum value)))
+      (long (Math/floor (double (min coins maximum)))))))
+
+(defn starting-ask
+  ([baseline minimum stock-hours] (starting-ask baseline minimum stock-hours 1))
+  ([baseline minimum stock-hours batch-hours]
+   (let [span (- production/stock-target-hours batch-hours)
+         fill (if (pos? span)
+                (max 0 (min 1 (/ (- stock-hours batch-hours) span)))
+                0)]
+     (max minimum (Math/round (double (* baseline (- 11/10 (* 1/5 fill)))))))))
+
+(defn starting-bid
+  [baseline maximum]
+  (min maximum (Math/round (double (* baseline 9/10)))))
+
+(defn offer
+  [opening limit offer-index offer-count]
+  (if (<= offer-count 1)
+    opening
+    (Math/round (double (+ opening
+                           (* (- limit opening)
+                              (/ offer-index (dec offer-count))))))))

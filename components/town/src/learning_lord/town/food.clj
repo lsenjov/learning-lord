@@ -2,7 +2,9 @@
 
 (def ^:private goods
   {:roots {:grams-per-unit 1, :kcal-per-gram 1},
-   :berries {:grams-per-unit 1, :kcal-per-gram 1/2}})
+   :berries {:grams-per-unit 1, :kcal-per-gram 1/2},
+   :potatoes {:grams-per-unit 1, :kcal-per-gram 4/5},
+   :onions {:grams-per-unit 1, :kcal-per-gram 2/5}})
 
 (def harvest {:roots 50, :berries 50})
 (def batch-ms (* 15 60 1000))
@@ -16,10 +18,10 @@
 
 (defn energy-kcal [deadline time] (/ (- deadline time) ms-per-kcal))
 
-(defn- kcal-per-unit
+(defn kcal-per-unit
   [good]
   (let [{:keys [grams-per-unit kcal-per-gram]} (goods good)]
-    (* grams-per-unit kcal-per-gram)))
+    (if grams-per-unit (* grams-per-unit kcal-per-gram) 0)))
 
 (defn carried-kcal
   [inventory]
@@ -39,7 +41,7 @@
                          (assoc inventory good (- available eaten)))
                        (- remaining (* eaten kcal))]))
             [inventory meal-kcal]
-            [:roots :berries])]
+            [:roots :berries :potatoes :onions])]
     [inventory (long (* ms-per-kcal (- meal-kcal remaining)))]))
 
 (defn eat-while-hungry

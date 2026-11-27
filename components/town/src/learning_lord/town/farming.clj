@@ -1,0 +1,164 @@
+(ns learning-lord.town.farming
+  (:require [datascript.core :as d]
+            [learning-lord.town.goods :as goods]))
+
+(def hour-ms 3600000)
+(def load-ms (* 24 hour-ms))
+(def maturity-ms (* 72 hour-ms))
+(def handling-ms 300000)
+(def yields {:potatoes 3000, :onions 6000, :flax 1000})
+
+(defn sections
+  [owner [x y]]
+  (for [row (range 3)
+        column (range 4)
+        :let [index (+ (* row 4) column)]]
+    {:place/id (keyword (str (name owner) "-section-" (inc index))),
+     :place/kind :field,
+     :place/position [(+ x (* 8 (- column 1.5))) (- y 16 (* 8 row))],
+     :field/owner owner,
+     :field/state {:at 0, :growth 0, :water 0, :weeded? false}}))
+
+(defn project
+  [{:keys [crop at growth water weeded?], :as section} time]
+  (let [limit (if weeded? maturity-ms (* 2 load-ms))
+        advance (if crop (max 0 (min (- time at) water (- limit growth))) 0)]
+    (assoc section
+      :at time
+      :growth (+ growth advance)
+      :water (- water advance))))
+
+(defn- candidates
+  [{:keys [crop growth water weeded?]} well]
+  (cond (nil? crop) [[3 :sow]]
+        (= growth maturity-ms) [[2 :harvest]]
+        :else (cond-> []
+                (and (not weeded?) (>= growth load-ms))
+                  (conj [(if (= growth (* 2 load-ms)) 0 4) :weed
+                         (- (* 2 load-ms) growth)])
+                (and well (<= water load-ms) (< water (- maturity-ms growth)))
+                  (conj [(if (zero? water) 0 4) :water water]))))
+
+(defn- maintenance-ms
+  [{:keys [job position well]} from travel-ms]
+  (if (= job :water)
+    (+ (* 2 handling-ms)
+       (travel-ms from (:position well))
+       (travel-ms (:position well) position))
+    (+ hour-ms (travel-ms from position))))
+
+(defn choose
+  [citizen time well travel-ms provision? crop-to-sow]
+  (let [here (:citizen/position citizen)
+        jobs (for [[id {:keys [position state]}] (:citizen/fields citizen)
+                   :let [state (some-> state
+                                       (project time))
+                         walk-ms (travel-ms here position)]
+                   [priority job remaining]
+                     (if state (candidates state well) [[2 :inspect]])
+                   :when (or crop-to-sow (not= :sow job))
+                   :when (or (not provision?)
+                             (and (= job :harvest)
+                                  (#{:potatoes :onions} (:crop state))))]
+               {:kind :farm,
+                :activity :farming,
+                :job job,
+                :section id,
+                :position position,
+                :well well,
+                :crop crop-to-sow,
+                :remaining remaining,
+                :priority
+                  [priority
+                   (if (and (= priority 0) (= job :weed) (= here position)) 0 1)
+                   (or remaining 0) walk-ms id]})
+        ranked (sort-by :priority jobs)
+        ordinary (first (filter #(<= 2 (first (:priority %)) 3) ranked))
+        ordinary-ms (when ordinary
+                      (+ (travel-ms here (:position ordinary))
+                         (if (= :inspect (:job ordinary)) 0 hour-ms)))
+        urgent (when ordinary
+                 (for [job ranked
+                       :when (and (= 4 (first (:priority job)))
+                                  (<= (:remaining job)
+                                      (+ ordinary-ms
+                                         (maintenance-ms job
+                                                         (:position ordinary)
+                                                         travel-ms))))]
+                   (update job
+                           :priority
+                           #(assoc %
+                              0 1
+                              2 (- (:remaining job)
+                                   (maintenance-ms job here travel-ms))))))]
+    (first (sort-by :priority (concat urgent ranked)))))
+
+(defn expected-inventory
+  [citizen]
+  (reduce (fn [inventory {:keys [state]}]
+            (if-let [crop (:crop state)]
+              (update inventory crop (fnil + 0) (yields crop))
+              inventory))
+    (:citizen/inventory citizen {})
+    (vals (:citizen/fields citizen))))
+
+(defn remember
+  [town citizen field time]
+  (let [id (:place/id field)
+        state (project (:field/state field) time)]
+    (d/db-with town
+               [[:db/add (:db/id citizen) :citizen/fields
+                 (assoc (:citizen/fields citizen)
+                   id {:position (:place/position field), :state state})]
+                {:observation/citizen (:db/id citizen),
+                 :observation/activity :field,
+                 :observation/place (:db/id field),
+                 :observation/state state,
+                 :observation/time-ms time}])))
+
+(defn crop-to-sow
+  [citizen]
+  (let [n (:citizen/plantings citizen 0)]
+    (if (= 3 (mod n 4)) :flax (if (even? (- n (quot n 4))) :potatoes :onions))))
+
+(defn finish
+  [town citizen action time]
+  (let [{:keys [section job crop]} action
+        field (d/entity town [:place/id section])
+        state (project (:field/state field) time)
+        inventory (:citizen/inventory citizen {})
+        labour-ms (+ (:labour-ms state 0) (- time (:started-ms action)))
+        changes
+          (case job
+            :sow {:crop crop, :labour-ms labour-ms}
+            :water {:water (min (* 2 load-ms) (+ load-ms (:water state))),
+                    :labour-ms labour-ms}
+            :weed {:weeded? true, :labour-ms labour-ms}
+            :harvest
+              {:crop nil, :growth 0, :water 0, :weeded? false, :labour-ms 0})
+        next-state (merge state changes)
+        next-state (if (= job :harvest) (dissoc next-state :crop) next-state)
+        [inventory costs] (when (= job :harvest)
+                            (goods/add-stock inventory
+                                             (:citizen/costs citizen)
+                                             (:crop state)
+                                             (yields (:crop state))
+                                             (* 20 (/ labour-ms hour-ms))))
+        tx (cond-> [{:db/id (:db/id field), :field/state next-state}
+                    [:db/retract (:db/id citizen) :citizen/action]]
+             (= job :harvest) (conj {:db/id (:db/id citizen),
+                                     :citizen/inventory inventory,
+                                     :citizen/costs costs}))
+        town (d/db-with town tx)]
+    (remember town
+              (d/entity town (:db/id citizen))
+              (d/entity town (:db/id field))
+              time)))
+
+(defn possible?
+  [{:keys [crop growth water weeded?]} job]
+  (case job
+    :sow (nil? crop)
+    :harvest (and crop (= growth maturity-ms))
+    :water (and crop (<= water load-ms) (< water (- maturity-ms growth)))
+    :weed (and crop (not weeded?) (>= growth load-ms))))
