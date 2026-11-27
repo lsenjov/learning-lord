@@ -10,24 +10,7 @@
 - Finish a work block before acting on personal needs. Thirst and bedtime can come due during work. Keep the existing one-hour forage block. Conversation occupies the initiator only. The person approached continues their work or movement.
 - Keep objective world facts and each citizen's observations distinct in DataScript. Farmers plan from remembered field states. Buyers plan from remembered people, places, quotes and trades. The observer's public ledger supplies no knowledge to other citizens.
 
-```mermaid
-flowchart TD
-    A[Finish current block and update memory] --> B{Personal need or food reserve due?}
-    B -->|Yes| C[Attend to needs in priority order]
-    C --> A
-    B -->|No| D{Clothing due?}
-    D -->|Yes| E[Use a spare or seek a seller]
-    D -->|No| F[Choose farm work or a profitable recipe]
-    E -->|Unavailable today| F
-    F -->|Feasible| W[Perform one work block]
-    F -->|Missing materials| M[Make the input or seek a supplier]
-    M -->|Next job now feasible| W
-    M -->|Still short| X[Try another feasible job]
-    X -->|All jobs blocked on materials today| G[Forage for one hour]
-    F -->|Stock targets satisfied and needs met| I[Idle]
-    W --> A
-    G --> A
-```
+[Citizen decisions diagram](../docs/production-and-trade-diagrams.md#citizen-decisions)
 
 ## Fields, hauling and harvests
 
@@ -41,19 +24,7 @@ Each farmer starts knowing which 12 sections they own and where to inspect them.
 | Mature | All three crops take 72 hours of watered growth. Dry or weed-stalled time delays maturity. Yield is preserved. |
 | Harvest | One active hour. Credit goods to carried inventory on completion. One section yields 3,000 g potatoes at 0.8 kcal/g, 6,000 g onions at 0.4 kcal/g, or 1,000 g flax. Either food harvest provides 2,400 kcal. |
 
-```mermaid
-flowchart TD
-    P{Need provisions and remember ripe food?} -->|Yes| H[Harvest food before foraging]
-    P -->|No, choosing farm work| S{Any stalled section?}
-    S -->|Yes| R[Restart growth. Weed first if both stalls apply on site]
-    S -->|No| U{Imminent water or weeding stall?}
-    U -->|Yes| V[Attend to the tightest deadline including travel and work]
-    U -->|No| M{Mature section?}
-    M -->|Yes| H2[Harvest]
-    M -->|No| N{Empty section worth planting?}
-    N -->|Yes| O[Sow]
-    N -->|No| T[Top up eligible growing sections, driest first]
-```
+[Crop maintenance priority diagram](../docs/production-and-trade-diagrams.md#crop-maintenance-priority)
 
 For the initial farming-only run, plant flax every fourth sowing and alternate potatoes and onions otherwise. Count a planting when sowing starts. Once valuation is in use, choose crops by profitability-weighted stock. Count expected yields of remembered sown sections alongside harvested stock. Replace the expected yield with the actual harvest once. The farmer can leave land unused.
 
@@ -69,19 +40,7 @@ For the initial farming-only run, plant flax every fourth sowing and alternate p
 
 Commit materials when a job starts and credit output once on completion. A seller can trade while working, including when the work finishes during the conversation. Committed materials are unavailable for sale.
 
-```mermaid
-flowchart LR
-    F[One section: 3.5 h plus walking and 72 h watered growth]
-    F --> P[Potatoes: 2400 kcal]
-    F --> O[Onions: 2400 kcal]
-    F --> L[Flax: 1000 g]
-    L -->|5 h spinning| T[25 thread]
-    T -->|18 thread and 3 h weaving| C[6 cloth]
-    T -->|6 thread| B[6 clothing blocks]
-    C -->|6 h block making| B
-    T -->|1 thread| G[1 garment]
-    B -->|1 h assembly| G
-```
+[Finished goods and labour diagram](../docs/production-and-trade-diagrams.md#finished-goods-and-labour)
 
 One garment takes one flax harvest, eight weaver hours and seven tailor hours, or **18.5 active person-hours plus walking**. At 40 coins per hour the chain's starting value is **about 740 coins before travel**. Earlier illustrative prices and half-hour or two-hour workshop examples do not set recipe rates.
 
