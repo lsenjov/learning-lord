@@ -1,0 +1,199 @@
+(ns learning-lord.town.trade-test
+  (:require [clojure.test :refer [deftest is]]
+            [datascript.core :as d]
+            [learning-lord.town.trade :as trade]
+            [learning-lord.town.memory :as memory]))
+
+(defn- citizen [town id] (d/entity town [:citizen/id id]))
+
+(defn- coins [town id] (:household/coins (d/entity town [:household/id id])))
+
+(defn- fixture
+  []
+  (d/db-with (d/empty-db {:citizen/id {:db/unique :db.unique/identity},
+                          :household/id {:db/unique :db.unique/identity},
+                          :observation/citizen {:db/valueType :db.type/ref}})
+             [{:household/id :farmer, :household/coins 10000}
+              {:household/id :weaver, :household/coins 10000}
+              {:citizen/id :farmer,
+               :citizen/household :farmer,
+               :citizen/profession :farmer,
+               :citizen/position [0 0],
+               :citizen/inventory {:flax 1000},
+               :citizen/costs {:flax 20}}
+              {:citizen/id :weaver,
+               :citizen/household :weaver,
+               :citizen/profession :weaver,
+               :citizen/position [0 1],
+               :citizen/trade-memory {:people {:farmer {:profession :farmer,
+                                                        :position [0 0]}}}}]))
+
+(defn- haggle
+  [town ceiling]
+  (let [buyer (citizen town :weaver)
+        action (trade/decision town buyer 0 :flax 1000)]
+    (loop [town town
+           action action
+           time 0]
+      (if action
+        (let [[town time] (trade/step town
+                                      (citizen town :weaver)
+                                      action
+                                      time
+                                      60000
+                                      (constantly ceiling))]
+          (recur town (:citizen/action (citizen town :weaver)) time))
+        town))))
+
+(deftest sale-and-sleep
+  (let [result (haggle (fixture) 140)
+        buyer (citizen result :weaver)
+        seller (citizen result :farmer)
+        entry (first (trade/ledger result))
+        amount (:coins entry)]
+    (is (= :accepted (:outcome entry)))
+    (is (= 1000 (get (:citizen/inventory buyer) :flax)))
+    (is (empty? (:citizen/inventory seller)))
+    (is (= (+ 10000 amount) (coins result :farmer)))
+    (is (= (- 10000 amount) (coins result :weaver)))
+    (is (= (/ amount 1000) (trade/remembered-price buyer :buy :flax)))
+    (is (= (/ amount 1000) (trade/remembered-price seller :sell :flax)))
+    (is (nil? (trade/decision result buyer 60000 :flax 1000)))
+    (let [awake (trade/wake result buyer)]
+      (is (trade/decision awake (citizen awake :weaver) 60000 :flax 1000)))))
+
+(deftest failed-haggle
+  (let [result (haggle (fixture) 18)
+        buyer (citizen result :weaver)
+        entry (first (trade/ledger result))]
+    (is (= :rejected (:outcome entry)))
+    (is (= 6 (count (:turns entry))))
+    (is (= :reject (:action (last (:turns entry)))))
+    (is (:final? (nth (:turns entry) 4)))
+    (is (= 60000 (:time-ms entry)))
+    (is (nil? (trade/remembered-price buyer :buy :flax)))
+    (is (= 1/50
+           (trade/failed-final-price (citizen (trade/wake result buyer) :weaver)
+                                     :flax)))
+    (is (= 10000 (coins result :farmer) (coins result :weaver)))
+    (is (= {:flax 1000} (:citizen/inventory (citizen result :farmer))))))
+
+(deftest food-reserve
+  (let [seller {:citizen/profession :farmer,
+                :citizen/inventory {:roots 4800, :potatoes 1250}}]
+    (is (= 1250 (trade/available seller :potatoes)))
+    (is (= 1000 (trade/available seller :roots)))
+    (is (zero? (trade/available
+                 (assoc-in seller [:citizen/inventory :roots] 3800)
+                 :potatoes)))))
+
+(deftest concurrent-acceptance
+  (let [town (d/db-with (fixture)
+                        [{:household/id :other, :household/coins 10000}
+                         {:citizen/id :other,
+                          :citizen/household :other,
+                          :citizen/position [1 0]}])
+        seller :farmer
+        action {:kind :trade,
+                :seller seller,
+                :good :flax,
+                :quantity 1000,
+                :minimum 20,
+                :maximum 140,
+                :ask 100,
+                :bid 126,
+                :next-turn 20000,
+                :turns
+                  [{:side :seller, :action :offer, :coins 100, :time-ms 10000}]}
+        [sold _] (trade/step town (citizen town :weaver) action 19000 20000 nil)
+        [settled _]
+          (trade/step sold (citizen sold :other) action 19000 20000 nil)]
+    (is (= [:accepted :unavailable-at-settlement]
+           (mapv :outcome (trade/ledger settled))))
+    (is (= 1000 (get (:citizen/inventory (citizen settled :weaver)) :flax)))
+    (is (nil? (:citizen/inventory (citizen settled :other))))
+    (is (= 10100 (coins settled :farmer)))
+    (is (= 10000 (coins settled :other)))))
+
+(deftest missing-seller-leaves-failed-ledger-entry
+  (let [town (fixture)
+        buyer (citizen town :weaver)
+        action (trade/decision town buyer 0 :flax 1000)
+        [talking _] (trade/step town buyer action 0 1000 (constantly 200))
+        buyer (citizen talking :weaver)
+        action (:citizen/action buyer)
+        gone (d/db-with talking [[:db/retractEntity [:citizen/id :farmer]]])
+        [result _]
+          (trade/step gone (citizen gone :weaver) action 1000 2000 nil)]
+    (is (= [:lost-contact] (mapv :outcome (trade/ledger result))))
+    (is (= [:farmer] (mapv :seller (trade/ledger result))))))
+
+(deftest inquiry-takes-one-minute
+  (let [town (d/db-with (fixture)
+                        [{:citizen/id :farmer, :citizen/inventory {}}])
+        buyer (citizen town :weaver)
+        action (trade/decision town buyer 0 :flax 1000)
+        [talking _] (trade/step town buyer action 0 1000 (constantly 200))
+        action (:citizen/action (citizen talking :weaver))
+        [almost _]
+          (trade/step talking (citizen talking :weaver) action 0 59999 nil)
+        [result _]
+          (trade/step almost (citizen almost :weaver) action 59999 60000 nil)]
+    (is (empty? (trade/ledger almost)))
+    (is (= [:out-of-stock] (mapv :outcome (trade/ledger result))))))
+
+(deftest moving-partner-must-stay-within-talking-range
+  (let [town (fixture)
+        buyer (citizen town :weaver)
+        action (trade/decision town buyer 0 :flax 1000)
+        [talking _] (trade/step town buyer action 0 1000 (constantly 200))
+        action (:citizen/action (citizen talking :weaver))
+        moved (d/db-with talking
+                         [{:citizen/id :farmer, :citizen/position [4 1]}])
+        [result _] (trade/step moved (citizen moved :weaver) action 0 1000 nil)]
+    (is (= [:lost-contact] (mapv :outcome (trade/ledger result))))
+    (is (empty? (:turns (first (trade/ledger result)))))))
+
+(deftest wallet-limits-lot-before-first-offer
+  (let [town (d/db-with (fixture)
+                        [{:household/id :weaver, :household/coins 10}])
+        result (haggle town 200)
+        entry (first (trade/ledger result))]
+    (is (= :accepted (:outcome entry)))
+    (is (= 500 (:quantity entry)))
+    (is (= 10 (:coins entry)))))
+
+(deftest lost-contact-preserves-last-observed-positions
+  (let [town (fixture)
+        buyer (citizen town :weaver)
+        action (trade/decision town buyer 0 :flax 1000)
+        [talking _] (trade/step town buyer action 0 1000 (constantly 200))
+        action (:citizen/action (citizen talking :weaver))
+        moved (d/db-with talking
+                         [{:citizen/id :farmer,
+                           :citizen/position [4 1],
+                           :citizen/trade-memory
+                             {:people {:weaver {:position [0 0]}}}}])
+        [result _] (trade/step moved (citizen moved :weaver) action 0 1000 nil)]
+    (is (= [0 0]
+           (get-in (:citizen/trade-memory (citizen result :weaver))
+                   [:people :farmer :position])))
+    (is (= [0 0]
+           (get-in (:citizen/trade-memory (citizen result :farmer))
+                   [:people :weaver :position])))))
+
+(deftest sleep-prunes-observed-quotes-without-pruning-the-ledger
+  (let [result (haggle (fixture) 18)
+        awake (memory/sleep result :weaver)
+        observations (fn [town role]
+                       (filter #(= :trade-quote (:observation/activity %))
+                         (:observation/_citizen (citizen town role))))
+        remaining (first (observations awake :weaver))]
+    (is (= 3 (count (observations result :weaver))))
+    (is (= 2 (count (observations result :farmer))))
+    (is (= 1 (count (observations awake :weaver))))
+    (is (= 2 (count (observations awake :farmer))))
+    (is (= [20 :farmer 50000]
+           ((juxt :observation/coins :observation/partner :observation/time-ms)
+             remaining)))
+    (is (= (trade/ledger result) (trade/ledger awake)))))
