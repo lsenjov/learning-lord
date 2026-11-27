@@ -149,9 +149,14 @@
    :sleeping "sleeping",
    :idle "idle"})
 
-(defn- show-clock
-  [^JLabel clock-label minute]
-  (.setText clock-label (format "%02d:%02d" (quot minute 60) (mod minute 60))))
+(defn- civil-minute [time-ms] (+ 360 (quot time-ms 60000)))
+
+(defn- clock-text
+  [minute]
+  (format "Day %d %02d:%02d"
+          (inc (quot minute 1440))
+          (mod (quot minute 60) 24)
+          (mod minute 60)))
 
 (defn- show-activities
   [^JLabel status citizens]
@@ -169,12 +174,8 @@
 
 (defn- ledger-time
   [time]
-  (let [minute (+ 360 (quot time 60000))]
-    (format "Day %d %02d:%02d:%02d"
-            (inc (quot minute 1440))
-            (mod (quot minute 60) 24)
-            (mod minute 60)
-            (mod (quot time 1000) 60))))
+  (str (clock-text (civil-minute time))
+       (format ":%02d" (mod (quot time 1000) 60))))
 
 (defn- show-ledger
   [^JFrame frame town]
@@ -222,15 +223,44 @@
   (let [now (System/nanoTime)]
     (-> clock
         (assoc :last-nanos now)
-        (update :pending-nanos + (* (or rate 0) (- now last-nanos))))))
+        (update :pending-nanos
+                +
+                (* (if (number? rate) rate 0) (- now last-nanos))))))
+
+(defn- advance-fastest
+  [town]
+  (let [started (System/nanoTime)]
+    (loop [next-town (town/advance town 1000)]
+      (if (< (- (System/nanoTime) started) 10000000)
+        (recur (town/advance next-town 1000))
+        next-town))))
+
+(defn- refresh-town
+  [^JLabel clock-label ^JLabel status ^JPanel map-panel displayed-town
+   next-town]
+  (let [previous-town @displayed-town
+        minute (civil-minute (town/time-ms next-town))
+        minute-changed? (not= minute
+                              (civil-minute (town/time-ms previous-town)))
+        previous-citizens (town/peasants previous-town)
+        citizens (town/peasants next-town)]
+    (vreset! displayed-town next-town)
+    (when minute-changed? (.setText clock-label (clock-text minute)))
+    (when (not= (map :activity previous-citizens) (map :activity citizens))
+      (show-activities status citizens))
+    (when (or minute-changed?
+              (not= (map :position previous-citizens) (map :position citizens)))
+      (.repaint map-panel))))
 
 (defn- show-town
   [initial-town]
   (let [current-town (volatile! initial-town)
+        displayed-town (volatile! initial-town)
+        last-refresh (volatile! (System/nanoTime))
         clock (volatile! {:rate 1, :pending-nanos 0})
         frame (JFrame. "Learning Lord")
         clock-label (JLabel. "" SwingConstants/CENTER)
-        map-panel (town-map current-town)
+        map-panel (town-map displayed-town)
         status (JLabel. "" SwingConstants/CENTER)
         controls (JPanel.)
         footer (doto (JPanel. (BorderLayout.))
@@ -251,34 +281,30 @@
                   (when (.isDisplayable frame)
                     (let [{:keys [rate pending-nanos]} (vswap! clock
                                                                sample-clock)
+                          paced? (number? rate)
                           ;; Limit catch-up work so delayed callbacks still
                           ;; leave room for input and painting.
-                          due-ms (min (if rate 2000 1000)
-                                      (quot pending-nanos 1000000))
-                          ;; Settle elapsed paced time before running FF.
-                          elapsed-ms (if (or rate (pos? due-ms)) due-ms 1000)]
-                      (when (pos? elapsed-ms)
-                        (vswap! clock
-                                update
-                                :pending-nanos
-                                -
-                                (* due-ms 1000000))
-                        (let [previous-town @current-town
-                              next-town (town/advance previous-town elapsed-ms)
-                              minute (town/clock-minute next-town)
-                              previous-citizens (town/peasants previous-town)
-                              citizens (town/peasants next-town)]
-                          (vreset! current-town next-town)
-                          (when (not= minute (town/clock-minute previous-town))
-                            (show-clock clock-label minute))
-                          (when (not= (map :activity previous-citizens)
-                                      (map :activity citizens))
-                            (show-activities status citizens))
-                          (when (or (not= minute
-                                          (town/clock-minute previous-town))
-                                    (not= (map :position previous-citizens)
-                                          (map :position citizens)))
-                            (.repaint map-panel)))))))))
+                          due-ms (min (if paced? 2000 1000)
+                                      (quot pending-nanos 1000000))]
+                      (cond (pos? due-ms)
+                              (do (vswap! clock
+                                          update
+                                          :pending-nanos
+                                          -
+                                          (* due-ms 1000000))
+                                  (vswap! current-town town/advance due-ms))
+                            (= rate :ff) (vswap! current-town town/advance 1000)
+                            (= rate :fff) (vswap! current-town advance-fastest))
+                      (let [now (System/nanoTime)]
+                        (when (and (not (identical? @displayed-town
+                                                    @current-town))
+                                   (>= (- now @last-refresh) 16666667))
+                          (vreset! last-refresh now)
+                          (refresh-town clock-label
+                                        status
+                                        map-panel
+                                        displayed-town
+                                        @current-town))))))))
         speeds (ButtonGroup.)]
     (let [ledger (JButton. "Trade ledger")]
       (.addActionListener ledger
@@ -287,18 +313,19 @@
                               (actionPerformed [_ _]
                                 (show-ledger frame @current-town))))
       (.add controls ledger))
-    (doseq [[label rate] [["1×" 1] ["5×" 5] ["10×" 10] ["FF" nil]]]
+    (doseq [[label rate] [["1×" 1] ["5×" 5] ["10×" 10] ["FF" :ff] ["FFF" :fff]]]
       (let [button (JToggleButton. label (= rate 1))]
-        (.addActionListener button
-                            (reify
-                              ActionListener
-                                (actionPerformed [_ _]
-                                  (vswap! clock
-                                          #(assoc (sample-clock %) :rate rate))
-                                  (.setDelay timer (if rate paced-delay 1)))))
+        (.addActionListener
+          button
+          (reify
+            ActionListener
+              (actionPerformed [_ _]
+                (vswap! clock #(assoc (sample-clock %) :rate rate))
+                (.setDelay timer (if (number? rate) paced-delay 1)))))
         (.add speeds button)
         (.add controls button)))
-    (show-clock clock-label (town/clock-minute initial-town))
+    (.setText clock-label
+              (clock-text (civil-minute (town/time-ms initial-town))))
     (show-activities status (town/peasants initial-town))
     (doto frame
       (.setDefaultCloseOperation WindowConstants/DISPOSE_ON_CLOSE)
