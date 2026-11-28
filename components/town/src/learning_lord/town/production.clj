@@ -25,31 +25,50 @@
     (* quantity (/ (:hours recipe) (:quantity recipe)))
     0))
 
-(defn hourly-return
-  [good prices]
+(defn- owned-cost
+  [inventory costs buy-prices good quantity]
+  (if (contains? costs good)
+    (goods/stock-cost inventory costs good quantity)
+    (* quantity (get buy-prices good 0))))
+
+(defn- input-cost
+  [inventory costs buy-prices good quantity]
+  (let [held (min quantity (get inventory good 0))]
+    (+ (owned-cost inventory costs buy-prices good held)
+       (* (- quantity held) (get buy-prices good 0)))))
+
+(defn- hourly-return
+  [good inventory costs buy-prices sell-prices]
   (let [{:keys [inputs quantity hours]} (recipes good)
-        input-value (reduce-kv (fn [total input amount]
-                                 (+ total (* amount (get prices input 0))))
-                               0
-                               inputs)]
-    (/ (- (* quantity (get prices good 0)) input-value) hours)))
+        input-value
+          (reduce-kv (fn [total input amount]
+                       (+ total
+                          (input-cost inventory costs buy-prices input amount)))
+                     0
+                     inputs)]
+    (/ (- (* quantity (get sell-prices good 0)) input-value) hours)))
 
 (defn ranked-jobs
   ([profession inventory prices] (ranked-jobs profession inventory prices 0))
   ([profession inventory prices extra-hours]
-   (->> recipes
-        (keep (fn [[good recipe]]
-                (when (= profession (:profession recipe))
-                  (let [earnings (* (hourly-return good prices)
-                                    (/ (:hours recipe)
-                                       (+ (:hours recipe) extra-hours)))
-                        stock (stock-hours good (get inventory good 0))]
-                    (when (and (>= earnings minimum-hourly-return)
-                               (or (empty? (:inputs recipe))
-                                   (< stock stock-target-hours)))
-                      [good (/ stock earnings) (- earnings)])))))
-        (sort-by (juxt second #(nth % 2) first))
-        (mapv first))))
+   (ranked-jobs profession inventory {} prices prices extra-hours))
+  ([profession inventory costs buy-prices sell-prices extra-hours]
+   (->>
+     recipes
+     (keep
+       (fn [[good recipe]]
+         (when (= profession (:profession recipe))
+           (let [earnings
+                   (*
+                     (hourly-return good inventory costs buy-prices sell-prices)
+                     (/ (:hours recipe) (+ (:hours recipe) extra-hours)))
+                 stock (stock-hours good (get inventory good 0))]
+             (when (and (>= earnings minimum-hourly-return)
+                        (or (empty? (:inputs recipe))
+                            (< stock stock-target-hours)))
+               [good (/ stock earnings) (- earnings)])))))
+     (sort-by (juxt second #(nth % 2) first))
+     (mapv first))))
 
 (defn missing-inputs
   [good inventory]
@@ -70,46 +89,86 @@
       (next-job intermediate inventory)
       {:good good, :missing missing})))
 
+(defn- remove-inputs
+  [inventory costs buy-prices quantities]
+  (reduce-kv (fn [[inventory costs removed] input quantity]
+               (let [cost (owned-cost inventory costs buy-prices input quantity)
+                     [stock basis]
+                       (if (pos? quantity)
+                         (goods/remove-stock inventory costs input quantity)
+                         [inventory costs])]
+                 [stock basis (assoc removed input cost)]))
+             [inventory costs {}]
+             quantities))
+
 (defn commit-inputs
-  [inventory costs good]
-  (reduce-kv (fn [[inventory costs total] input quantity]
-               (let [[inventory costs cost]
-                       (goods/remove-stock inventory costs input quantity)]
-                 [inventory costs (+ total cost)]))
-             [inventory costs 0]
-             (:inputs (recipes good))))
+  ([inventory costs good] (commit-inputs inventory costs {} good))
+  ([inventory costs buy-prices good]
+   (let [[stock basis removed]
+           (remove-inputs inventory costs buy-prices (:inputs (recipes good)))]
+     [stock basis (reduce + (vals removed))])))
 
 (defn complete-job
-  [inventory costs good input-cost]
-  (let [{:keys [hours quantity]} (recipes good)]
-    (goods/add-stock inventory
-                     costs
-                     good
-                     quantity
-                     (+ input-cost (* minimum-hourly-return hours)))))
+  ([inventory costs good input-cost]
+   (complete-job inventory costs {} good input-cost))
+  ([inventory costs buy-prices good input-cost]
+   (let [{:keys [hours quantity]} (recipes good)
+         costs (if (and (not (contains? costs good))
+                        (pos? (get inventory good 0)))
+                 (assoc costs
+                   good (owned-cost inventory
+                                    costs
+                                    buy-prices
+                                    good
+                                    (get inventory good)))
+                 costs)]
+     (goods/add-stock inventory
+                      costs
+                      good
+                      quantity
+                      (+ input-cost (* minimum-hourly-return hours))))))
 
 (defn material-plan
   ([profession inventory prices]
    (material-plan profession inventory prices nil))
   ([profession inventory prices first-target]
+   (material-plan profession inventory {} prices prices first-target))
+  ([profession inventory costs buy-prices sell-prices first-target]
    (loop [inventory inventory
+          costs costs
           hours 0
           plan []]
      (if-let [target (or (when (empty? plan) first-target)
-                         (first (ranked-jobs profession inventory prices)))]
+                         (first (ranked-jobs profession
+                                             inventory
+                                             costs
+                                             buy-prices
+                                             sell-prices
+                                             0)))]
        (let [{:keys [good missing]} (next-job target inventory)
              recipe (recipes good)
              hours (+ hours (:hours recipe))]
          (if (> hours 12)
            plan
-           (let [inventory (reduce-kv (fn [stock input quantity]
-                                        (assoc stock
-                                          input (max 0
-                                                     (- (get stock input 0)
-                                                        quantity))))
-                                      inventory
-                                      (:inputs recipe))]
-             (recur (update inventory good (fnil + 0) (:quantity recipe))
+           (let [owned (merge-with - (:inputs recipe) missing)
+                 [stock basis owned-costs]
+                   (remove-inputs inventory costs buy-prices owned)
+                 expected-purchases
+                   (reduce-kv (fn [total input quantity]
+                                (+ total (* quantity (get buy-prices input 0))))
+                              0
+                              missing)
+                 [stock basis] (complete-job stock
+                                             basis
+                                             buy-prices
+                                             good
+                                             (+ (reduce + (vals owned-costs))
+                                                expected-purchases))]
+             (recur stock
+                    basis
                     hours
-                    (conj plan {:good good, :missing missing})))))
+                    (conj plan
+                          {:good good,
+                           :missing missing,
+                           :owned-costs owned-costs})))))
        plan))))

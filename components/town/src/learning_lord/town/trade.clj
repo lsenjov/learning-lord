@@ -134,6 +134,12 @@
   (* quantity
      (or (remembered-price citizen side good) (pricing/baseline good))))
 
+(defn- stock-hours
+  [good quantity]
+  (if-let [yield (food/harvest good)]
+    (/ quantity (* 4 yield))
+    (production/stock-hours good quantity)))
+
 (defn- trade-observations
   [buyer seller seller-id good quantity turns sale]
   (let [participants {:buyer buyer, :seller seller}
@@ -235,11 +241,13 @@
                                               turns
                                               (when sale? deal)))]
     (if sale?
-      (let [[buyer-stock buyer-costs] (goods/add-stock (inventory buyer)
-                                                       (:citizen/costs buyer {})
-                                                       good
-                                                       quantity
-                                                       amount)
+      (let [held (get (inventory buyer) good 0)
+            costs (:citizen/costs buyer {})
+            costs (if (and (pos? held) (not (contains? costs good)))
+                    (assoc costs good (lot-baseline buyer :buy good held))
+                    costs)
+            [buyer-stock buyer-costs]
+              (goods/add-stock (inventory buyer) costs good quantity amount)
             [seller-stock seller-costs] (goods/remove-stock
                                           (inventory seller)
                                           (:citizen/costs seller {})
@@ -291,10 +299,17 @@
         stock (available seller good)
         offered (min wanted stock)
         coins (or (:household/coins (household town buyer)) 0)
-        minimum-price #(pricing/seller-floor (inventory seller)
-                                             (:citizen/costs seller {})
-                                             good
-                                             %)
+        scarce? (< (stock-hours good (get (inventory seller) good 0)) 4)
+        minimum-price
+          (fn [quantity]
+            (max (pricing/seller-floor (inventory seller)
+                                       (:citizen/costs seller {})
+                                       good
+                                       quantity)
+                 (if scarce?
+                   (long (Math/ceil
+                           (double (lot-baseline seller :sell good quantity))))
+                   0)))
         quantity (affordable-quantity minimum-price offered coins)]
     (cond (not= (supplier-profession good) (:citizen/profession seller))
             (set-action town
@@ -320,16 +335,14 @@
                                                              (or (ceiling-fn
                                                                    quantity)
                                                                  0)))))
+                      sell-baseline (lot-baseline seller :sell good quantity)
+                      buy-baseline (lot-baseline buyer :buy good quantity)
                       ask (pricing/starting-ask
-                            (lot-baseline seller :sell good quantity)
+                            sell-baseline
                             minimum
-                            (if-let [yield (food/harvest good)]
-                              (/ stock (* 4 yield))
-                              (production/stock-hours good stock))
+                            (stock-hours good stock)
                             (:hours (production/recipes good) 1))
-                      bid (pricing/starting-bid
-                            (lot-baseline buyer :buy good quantity)
-                            maximum)]
+                      bid (pricing/starting-bid buy-baseline maximum)]
                   (set-action town
                               buyer
                               (assoc action
@@ -337,18 +350,24 @@
                                 :quantity quantity
                                 :minimum minimum
                                 :maximum maximum
+                                :sell-baseline sell-baseline
+                                :buy-baseline buy-baseline
                                 :ask ask
                                 :bid bid
                                 :next-turn (+ time turn-ms)
                                 :turns []))))))
 
-(defn- take-turn
-  [town buyer seller action time]
-  (let [{:keys [turns minimum maximum ask bid]} action
-        index (count turns)
-        seller? (even? index)
-        side (if seller? :seller :buyer)
-        previous (peek turns)
+(defn- respond
+  [index planned acceptable? reject?]
+  (cond acceptable? {:action :accept, :answers index}
+        reject? {:action :reject, :answers index}
+        :else {:action (if (zero? index) :offer :counteroffer),
+               :coins planned,
+               :final? (= index 4)}))
+
+(defn- legacy-turn
+  [{:keys [turns minimum maximum ask bid]} index seller?]
+  (let [previous (peek turns)
         planned (if seller?
                   (pricing/offer ask minimum (quot index 2) 3)
                   (pricing/offer bid maximum (quot index 2) 3))
@@ -358,13 +377,35 @@
                       (if seller?
                         (>= quoted (if final? limit planned))
                         (<= quoted (if final? limit planned))))
-        negative? (and (not seller?) (neg? maximum))
-        turn (cond (and acceptable? (not negative?)) {:action :accept,
-                                                      :answers index}
-                   (or final? negative?) {:action :reject, :answers index}
-                   :else {:action (if (zero? index) :offer :counteroffer),
-                          :coins planned,
-                          :final? (= 2 (quot index 2))})
+        negative? (and (not seller?) (neg? maximum))]
+    (respond index
+             planned
+             (and acceptable? (not negative?))
+             (or final? negative?))))
+
+(defn- negotiation-turn
+  [{:keys [turns minimum maximum sell-baseline buy-baseline ask bid]} index]
+  (let [quote (:coins (peek turns))
+        seller-counter
+          (min ask (max minimum (long (Math/ceil (double sell-baseline)))))
+        buyer-counter
+          (max bid (min maximum (long (Math/floor (double buy-baseline)))))]
+    (case index
+      0 (respond index ask false false)
+      1 (respond index bid (<= quote buyer-counter) (neg? maximum))
+      2 (respond index seller-counter (>= quote seller-counter) false)
+      3 (respond index buyer-counter (<= quote buyer-counter) (neg? maximum))
+      4 (respond index minimum (>= quote minimum) false)
+      5 (respond index nil (<= quote maximum) true))))
+
+(defn- take-turn
+  [town buyer seller action time]
+  (let [index (count (:turns action))
+        seller? (even? index)
+        side (if seller? :seller :buyer)
+        turn (if (contains? action :sell-baseline)
+               (negotiation-turn action index)
+               (legacy-turn action index seller?))
         action (update action
                        :turns
                        conj

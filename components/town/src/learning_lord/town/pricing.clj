@@ -29,31 +29,45 @@
     (long (Math/ceil (double total)))))
 
 (defn bid-limit
-  [material quantity plan prices coins]
-  (loop [remaining quantity
-         jobs plan
-         maximum 0]
-    (if (and (pos? remaining) (seq jobs))
-      (let [{:keys [good missing]} (first jobs)
-            {:keys [inputs hours], output-quantity :quantity}
-              (production/recipes good)
-            allocated (min remaining (get missing material 0))
-            other-cost
-              (reduce-kv
-                (fn [total input amount]
-                  (if (= material input)
-                    total
-                    (+ total (* amount (get prices input (baseline input))))))
-                0
-                inputs)
-            margin (- (* output-quantity (get prices good (baseline good)))
-                      other-cost
-                      (* hours production/minimum-hourly-return))
-            value (if (pos? allocated)
-                    (* allocated (/ (max 0 margin) (get inputs material)))
-                    0)]
-        (recur (- remaining allocated) (rest jobs) (+ maximum value)))
-      (long (Math/floor (double (min coins maximum)))))))
+  ([material quantity plan prices coins]
+   (bid-limit material quantity plan prices prices coins))
+  ([material quantity plan buy-prices sell-prices coins]
+   (loop [remaining quantity
+          jobs plan
+          maximum 0]
+     (if (and (pos? remaining) (seq jobs))
+       (let [{:keys [good missing owned-costs]} (first jobs)
+             {:keys [inputs hours], output-quantity :quantity}
+               (production/recipes good)
+             shortfall (get missing material 0)
+             allocated (min remaining shortfall)
+             value (if (pos? allocated)
+                     (let [other-cost
+                             (reduce-kv
+                               (fn [total input amount]
+                                 (let [needed (get missing input 0)
+                                       unit-price
+                                         (get buy-prices input (baseline input))
+                                       held-cost (get owned-costs
+                                                      input
+                                                      (* (- amount needed)
+                                                         unit-price))]
+                                   (+ total
+                                      held-cost
+                                      (if (= material input)
+                                        0
+                                        (* needed unit-price)))))
+                               0
+                               inputs)
+                           margin (- (* output-quantity
+                                        (get sell-prices good (baseline good)))
+                                     other-cost
+                                     (* hours
+                                        production/minimum-hourly-return))]
+                       (* allocated (/ (max 0 margin) shortfall)))
+                     0)]
+         (recur (- remaining allocated) (rest jobs) (+ maximum value)))
+       (long (Math/floor (double (min coins maximum))))))))
 
 (defn starting-ask
   ([baseline minimum stock-hours] (starting-ask baseline minimum stock-hours 1))

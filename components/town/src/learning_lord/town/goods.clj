@@ -20,7 +20,7 @@
     (if (= held quantity)
       [(dissoc inventory good) (dissoc costs good) cost]
       [(update inventory good - quantity)
-       (assoc costs good (- (get costs good 0) cost)) cost])))
+       (if (contains? costs good) (update costs good - cost) costs) cost])))
 
 (def garment-life-ms (* 20 24 60 60 1000))
 

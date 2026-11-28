@@ -29,21 +29,23 @@
                                                         :position [0 0]}}}}]))
 
 (defn- haggle
-  [town ceiling]
-  (let [buyer (citizen town :weaver)
-        action (trade/decision town buyer 0 :flax 1000)]
-    (loop [town town
-           action action
-           time 0]
-      (if action
-        (let [[town time] (trade/step town
-                                      (citizen town :weaver)
-                                      action
-                                      time
-                                      60000
-                                      (constantly ceiling))]
-          (recur town (:citizen/action (citizen town :weaver)) time))
-        town))))
+  ([town ceiling]
+   (haggle town
+           (trade/decision town (citizen town :weaver) 0 :flax 1000)
+           ceiling))
+  ([town action ceiling]
+   (loop [town town
+          action action
+          time 0]
+     (if action
+       (let [[town time] (trade/step town
+                                     (citizen town :weaver)
+                                     action
+                                     time
+                                     60000
+                                     (constantly ceiling))]
+         (recur town (:citizen/action (citizen town :weaver)) time))
+       town))))
 
 (deftest sale-and-sleep
   (let [result (haggle (fixture) 140)
@@ -72,7 +74,7 @@
     (is (:final? (nth (:turns entry) 4)))
     (is (= 60000 (:time-ms entry)))
     (is (nil? (trade/remembered-price buyer :buy :flax)))
-    (is (= 1/50
+    (is (= 7/50
            (trade/failed-final-price (citizen (trade/wake result buyer) :weaver)
                                      :flax)))
     (is (= 10000 (coins result :farmer) (coins result :weaver)))
@@ -160,7 +162,7 @@
         result (haggle town 200)
         entry (first (trade/ledger result))]
     (is (= :accepted (:outcome entry)))
-    (is (= 500 (:quantity entry)))
+    (is (= 71 (:quantity entry)))
     (is (= 10 (:coins entry)))))
 
 (deftest lost-contact-preserves-last-observed-positions
@@ -193,7 +195,7 @@
     (is (= 2 (count (observations result :farmer))))
     (is (= 1 (count (observations awake :weaver))))
     (is (= 2 (count (observations awake :farmer))))
-    (is (= [20 :farmer 50000]
+    (is (= [140 :farmer 50000]
            ((juxt :observation/coins :observation/partner :observation/time-ms)
              remaining)))
     (is (= (trade/ledger result) (trade/ledger awake)))))
@@ -240,13 +242,59 @@
                         town)
                       town)))))
             talking
-            (range 1000 31001 1000))
+            (range 1000 41001 1000))
         entry (first (trade/ledger result))
         buyer-position (get-in (:citizen/trade-memory (citizen result :farmer))
                                [:people :weaver :position])
         seller-position (get-in (:citizen/trade-memory (citizen result :weaver))
                                 [:people :farmer :position])]
     (is (= :accepted (:outcome entry)))
-    (is (= 30500 (:time-ms entry)))
-    (is (< (abs (- 42 (first seller-position))) 1e-8))
-    (is (< (abs (- 40 (first buyer-position))) 1e-8))))
+    (is (= 40500 (:time-ms entry)))
+    (is (< (abs (- 56 (first seller-position))) 1e-8))
+    (is (< (abs (- 54 (first buyer-position))) 1e-8))))
+
+(deftest accepts-opening-ask-below-both-buyer-limits
+  (let [town (d/db-with (fixture)
+                        [{:citizen/id :farmer,
+                          :citizen/inventory {:flax 4000}}])
+        [deal] (trade/ledger (haggle town 130))]
+    (is (= [:offer :accept] (mapv :action (:turns deal))))
+    (is (= 126 (:coins deal)))))
+
+(deftest accepts-final-ask-within-hard-limit
+  (let [town (d/db-with (fixture)
+                        [{:citizen/id :farmer, :citizen/costs {:flax 150}}])
+        [deal] (trade/ledger (haggle town 150))]
+    (is (= [154 126 150 140 150 nil] (mapv :coins (:turns deal))))
+    (is (= :accepted (:outcome deal)))
+    (is (= 150 (:coins deal)))))
+
+(deftest scarcity-floor-uses-stock-before-sale
+  (let [haggle-with-stock
+          (fn [stock]
+            (let [town
+                    (d/db-with
+                      (fixture)
+                      [{:citizen/id :farmer,
+                        :citizen/profession :weaver,
+                        :citizen/inventory {:thread stock},
+                        :citizen/costs {},
+                        :citizen/trade-memory
+                          {:prices {:sell {:thread {:coins 12, :quantity 1}}}}}
+                       {:citizen/id :weaver,
+                        :citizen/inventory {:thread 2},
+                        :citizen/trade-memory
+                          {:prices {:buy {:thread {:coins 6, :quantity 1}}}}}])
+                  action {:seller :farmer, :good :thread, :wanted 5}
+                  result (haggle town action 55)]
+              [result (first (trade/ledger result))]))
+        [_ below] (haggle-with-stock 19)
+        [result at] (haggle-with-stock 20)]
+    (is (= :rejected (:outcome below)))
+    (is (= 60 (get-in below [:turns 4 :coins])))
+    (is (= :accepted (:outcome at)))
+    (is (= 34 (:coins at)))
+    (is (= {:thread 15} (:citizen/inventory (citizen result :farmer))))
+    (is (= {} (:citizen/costs (citizen result :farmer))))
+    (is (= {:thread 7} (:citizen/inventory (citizen result :weaver))))
+    (is (= {:thread 46} (:citizen/costs (citizen result :weaver))))))

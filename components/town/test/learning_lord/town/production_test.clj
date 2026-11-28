@@ -37,7 +37,7 @@
     (is (= [:clothing-block :garment] (mapv :good (take 2 plan))))
     (is (= [{:cloth 1, :thread 1} {:thread 1}] (mapv :missing (take 2 plan))))
     (is (= 10 (pricing/bid-limit :thread 1 plan prices 1000)))
-    (is (= 40 (pricing/bid-limit :thread 2 plan prices 1000)))
+    (is (= 36 (pricing/bid-limit :thread 2 plan prices 1000)))
     (is (= 30 (pricing/bid-limit :thread 2 plan prices 30))))
   (is (= 740 (pricing/baseline :garment))))
 
@@ -46,3 +46,46 @@
   (is (= [44 32 20] (mapv #(pricing/offer 44 20 % 3) (range 3))))
   (is (= 44 (pricing/starting-ask 40 20 7/2 7/2)))
   (is (= 36 (pricing/starting-ask 40 20 8 7/2))))
+
+(deftest carried-input-costs
+  (let [buy-prices {:flax 1/5, :thread 10}
+        sell-prices {:thread 14}
+        stock {:flax 300}
+        [remaining basis cost]
+          (production/commit-inputs stock {} buy-prices :thread)]
+    (is (= [{:flax 100} {} 40] [remaining basis cost]))
+    (is (= [{:flax 100, :thread 10} {:thread 110}]
+           (production/complete-job (assoc remaining :thread 5)
+                                    basis
+                                    buy-prices
+                                    :thread
+                                    cost)))
+    (is (empty? (production/ranked-jobs :weaver
+                                        stock
+                                        {:flax 90}
+                                        buy-prices
+                                        sell-prices
+                                        0)))
+    (is (= [:thread]
+           (production/ranked-jobs :weaver
+                                   stock
+                                   {:flax 60}
+                                   buy-prices
+                                   sell-prices
+                                   0)))))
+
+(deftest bid-limit-accounts-for-partially-owned-material
+  (let [buy-prices {:flax 1/5}
+        sell-prices {:thread 14}
+        plan (production/material-plan :weaver
+                                       {:flax 100}
+                                       {:flax 10}
+                                       buy-prices
+                                       sell-prices
+                                       :thread)]
+    (is (= {:good :thread, :missing {:flax 100}, :owned-costs {:flax 10}}
+           (first plan)))
+    (is (= {:good :thread, :missing {:flax 200}, :owned-costs {:flax 0}}
+           (second plan)))
+    (is (= 20 (pricing/bid-limit :flax 50 plan buy-prices sell-prices 1000)))
+    (is (= 65 (pricing/bid-limit :flax 200 plan buy-prices sell-prices 1000)))))

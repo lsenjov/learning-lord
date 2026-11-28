@@ -35,7 +35,8 @@
         after-work (town/advance result 3600000)]
     (is (= 1 (count ledger)))
     (is (= [:accepted :flax 1000] (mapv deal [:outcome :good :quantity])))
-    (is (= [:offer :counteroffer :accept] (mapv :action (:turns deal))))
+    (is (= [:offer :counteroffer :counteroffer :accept]
+           (mapv :action (:turns deal))))
     (is (= (+ 10000 (:coins deal)) (:household/coins (household result :joan))))
     (is (= (- 10000 (:coins deal))
            (:household/coins (household result :alice))))

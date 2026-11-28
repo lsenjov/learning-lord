@@ -7,22 +7,20 @@
             [learning-lord.town.trade :as trade]))
 
 (defn- prices
-  [citizen]
-  (let [profession (:citizen/profession citizen)]
-    (reduce-kv
-      (fn [result good initial]
-        (let [side (if (= profession (:profession (production/recipes good)))
-                     :sell
-                     :buy)]
-          (assoc result
-            good (or (trade/remembered-price citizen side good) initial))))
-      {}
-      pricing/starting-prices)))
+  [citizen side]
+  (reduce-kv (fn [result good initial]
+               (assoc result
+                 good (or (trade/remembered-price citizen side good) initial)))
+             {}
+             pricing/starting-prices))
 
 (defn crop-order
   ([citizen time inventory] (crop-order citizen time inventory 0))
   ([citizen _time inventory extra-hours]
-   (production/ranked-jobs :farmer inventory (prices citizen) extra-hours)))
+   (production/ranked-jobs :farmer
+                           inventory
+                           (prices citizen :sell)
+                           extra-hours)))
 
 (defn- balance
   [town citizen]
@@ -59,8 +57,15 @@
   [town citizen time]
   (let [profession (:citizen/profession citizen)
         inventory (:citizen/inventory citizen {})
-        values (prices citizen)
-        ranked (production/ranked-jobs profession inventory values)
+        costs (:citizen/costs citizen {})
+        buy-prices (prices citizen :buy)
+        sell-prices (prices citizen :sell)
+        ranked (production/ranked-jobs profession
+                                       inventory
+                                       costs
+                                       buy-prices
+                                       sell-prices
+                                       0)
         home (get (:citizen/discovered-places citizen) (:citizen/home citizen))
         choices
           (keep (fn [target]
@@ -69,7 +74,9 @@
                     (if (seq missing)
                       (let [plan (production/material-plan profession
                                                            inventory
-                                                           values
+                                                           costs
+                                                           buy-prices
+                                                           sell-prices
                                                            target)
                             quantities (apply merge-with + (map :missing plan))]
                         (some (fn [material]
@@ -131,15 +138,21 @@
       complete-ms
         (if (> complete-ms end)
           [town end]
-          (let [[stock basis]
-                  (production/complete-job inventory costs good input-cost)]
+          (let [[stock basis] (production/complete-job inventory
+                                                       costs
+                                                       (prices citizen :buy)
+                                                       good
+                                                       input-cost)]
             [(finish-action town citizen stock basis {}) complete-ms]))
       (not= position (:citizen/position citizen))
         (move-towards town citizen position time end)
       (seq (production/missing-inputs good inventory))
         [(d/db-with town [[:db/retract (:db/id citizen) :citizen/action]]) time]
       :else
-        (let [[stock basis cost] (production/commit-inputs inventory costs good)
+        (let [[stock basis cost] (production/commit-inputs inventory
+                                                           costs
+                                                           (prices citizen :buy)
+                                                           good)
               finish (+ time (* (:hours (production/recipes good)) 3600000))]
           [(d/db-with town
                       [{:db/id (:db/id citizen),
@@ -162,7 +175,8 @@
                            (pricing/bid-limit good
                                               quantity
                                               plan
-                                              (prices citizen)
+                                              (prices citizen :buy)
+                                              (prices citizen :sell)
                                               (balance town citizen))
                            (min (balance town citizen)
                                 (* quantity (personal-limit citizen good))))))
