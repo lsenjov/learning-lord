@@ -23,36 +23,41 @@
 (deftest market-summary-rolls-over-and-includes-new-trades-for-all-goods
   (let [day-ms (* 24 60 60 1000)
         second-day-ms (* 18 60 60 1000)
-        seventh-day-ms (+ second-day-ms (* 5 day-ms))
-        eighth-day-ms (+ seventh-day-ms day-ms)
+        ninetieth-day-ms (+ second-day-ms (* 88 day-ms))
+        next-day-ms (+ ninetieth-day-ms day-ms)
         sale (fn [good time-ms quantity coins]
                {:trade/entry {:good good,
                               :time-ms time-ms,
                               :quantity quantity,
                               :coins coins,
                               :outcome :accepted}})
-        initial (d/db-with (at-time (town/initial-town) seventh-day-ms)
+        initial (d/db-with (at-time (town/initial-town) ninetieth-day-ms)
                            [(sale :roots 0 100 100)
                             (sale :roots second-day-ms 2 6)
-                            (sale :berries seventh-day-ms 10 2)])
+                            (sale :berries ninetieth-day-ms 10 2)])
         market (town/refresh-market initial nil)
-        updated (d/db-with (at-time initial eighth-day-ms)
-                           [(sale :berries eighth-day-ms 4 1)
-                            (sale :roots (dec eighth-day-ms) 2 1)
-                            (sale :roots eighth-day-ms 8 8)
-                            (sale :roots eighth-day-ms 2 6)
-                            {:trade/entry {:good :roots,
-                                           :time-ms eighth-day-ms,
-                                           :outcome :unaffordable}}])
+        updated
+          (d/db-with
+            (at-time initial next-day-ms)
+            [(sale :berries next-day-ms 4 1) (sale :roots (dec next-day-ms) 2 1)
+             (sale :roots next-day-ms 8 8) (sale :roots next-day-ms 2 6)
+             {:trade/entry
+                {:good :roots, :time-ms next-day-ms, :outcome :unaffordable}}])
         new-market (town/refresh-market updated market)
         roots (town/market-days new-market :roots)
         berries (town/market-days new-market :berries)]
+    (is (= [1]
+           (mapv :day
+             (town/market-days (town/refresh-market (town/initial-town) nil)
+                               :roots))))
+    (is (= (vec (range 1 91)) (mapv :day (town/market-days market :roots))))
     (is (= 100 (:units (first (town/market-days market :roots)))))
-    (is (= [2 3 4 5 6 7 8] (mapv :day roots)))
-    (is (= [2 0 0 0 0 2 10] (mapv :units roots)))
-    (is (= [0 0 0 0 0 10 4] (mapv :units berries)))
+    (is (= (vec (range 2 92)) (mapv :day roots)))
+    (is (= [2 2 10] (filterv pos? (mapv :units roots))))
+    (is (= [10 4] (filterv pos? (mapv :units berries))))
+    (is (= (mapv :day roots) (mapv :day berries)))
     (is (= 1 (get-in (peek roots) [:failures :unaffordable])))
-    (is (= 1/2 (:average (nth roots 5))))
+    (is (= 1/2 (:average (nth roots 88))))
     (is (= {:low 1, :high 3, :average 7/5}
            (select-keys (peek roots) [:low :high :average])))
     (is (= 1/4 (:average (peek berries))))

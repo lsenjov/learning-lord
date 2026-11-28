@@ -76,77 +76,121 @@
 
 (defn- day-label [day today?] (str "Day " day (when today? " (today)")))
 
-(defn- slot-width [width] (/ (- width plot-left plot-right) 7.0))
+(defn- slot-width
+  [width days]
+  (/ (- width plot-left plot-right) (double (count days))))
+
+(defn- slot-center [slot index] (+ plot-left (* (+ index 0.5) slot)))
+
+(defn- y-position
+  [top base minimum maximum value]
+  (if (= minimum maximum)
+    (+ top (quot (- base top) 2))
+    (- base
+       (Math/round (* (- base top)
+                      (double (/ (- value minimum) (- maximum minimum))))))))
+
+(defn- draw-grid-line
+  [^Graphics2D g x-end y value]
+  (let [text (str value)]
+    (.setColor g Color/LIGHT_GRAY)
+    (.drawLine g plot-left y x-end y)
+    (.setColor g Color/DARK_GRAY)
+    (.drawString g
+                 text
+                 (- plot-left (.stringWidth (.getFontMetrics g) text) 7)
+                 (+ y 4))))
+
+(defn- draw-day-labels
+  [^Graphics2D g days width slot base]
+  (let [metrics (.getFontMetrics g)
+        today-index (dec (count days))]
+    (loop [index today-index
+           next-left width]
+      (when (>= index 0)
+        (let [text (day-label (:day (days index)) (= index today-index))
+              text-width (.stringWidth metrics text)
+              x (int (slot-center slot index))
+              left (int (max 0
+                             (min (- width text-width)
+                                  (- x (quot text-width 2)))))]
+          (if (<= (+ left text-width) next-left)
+            (do (.drawLine g x base x (+ base 4))
+                (.drawString g text left (+ base 17))
+                (recur (dec index) (- left 8)))
+            (recur (dec index) next-left)))))))
 
 (defn- draw-market
   [^Graphics2D g days width height]
-  (let [slot (slot-width width)
-        x-end (- width plot-right)
-        price-top 54
-        price-base (int (* height 0.56))
-        units-top (+ price-base 34)
-        units-base (- height 28)
-        max-price (reduce max 0 (keep :high days))
-        max-units (reduce max 0 (keep :units days))
-        y-value (fn [top base value maximum]
-                  (- base
-                     (Math/round (if (pos? maximum)
-                                   (* (- base top) (double (/ value maximum)))
-                                   0.0))))]
-    (.setRenderingHint g
-                       RenderingHints/KEY_ANTIALIASING
-                       RenderingHints/VALUE_ANTIALIAS_ON)
-    (.setColor g Color/DARK_GRAY)
-    (.drawString g "Price (coins per unit)" plot-left 20)
-    (.setColor g range-color)
-    (.drawString g "Min to max" plot-left 40)
-    (.setColor g average-color)
-    (.drawString g "Weighted average" (+ plot-left 91) 40)
-    (.setColor g Color/DARK_GRAY)
-    (.drawString g "Units sold" plot-left (- units-top 12))
-    (doseq [[top base maximum] [[price-top price-base max-price]
-                                [units-top units-base max-units]]]
+  (when (seq days)
+    (let [slot (slot-width width days)
+          x-end (- width plot-right)
+          price-top 54
+          price-base (int (* height 0.56))
+          units-top (+ price-base 34)
+          units-base (- height 28)
+          lows (keep :low days)
+          min-price (when (seq lows) (reduce min lows))
+          max-price (when min-price (reduce max (keep :high days)))
+          max-units (reduce max 0 (map :units days))
+          cap (int (min 6 (max 1 (* slot 0.25))))
+          dot-radius (int (min 3 (max 1 (* slot 0.20))))
+          bar-width (int (max 1 (* slot 0.45)))]
+      (.setRenderingHint g
+                         RenderingHints/KEY_ANTIALIASING
+                         RenderingHints/VALUE_ANTIALIAS_ON)
+      (.setColor g Color/DARK_GRAY)
+      (.drawString g "Price (coins per unit)" plot-left 20)
+      (.setColor g range-color)
+      (.drawString g "Min to max" plot-left 40)
+      (.setColor g average-color)
+      (.drawString g "Weighted average" (+ plot-left 91) 40)
+      (.setColor g Color/DARK_GRAY)
+      (.drawString g "Units sold" plot-left (- units-top 12))
+      (when min-price
+        (if (= min-price max-price)
+          (draw-grid-line
+            g
+            x-end
+            (y-position price-top price-base min-price max-price min-price)
+            min-price)
+          (do (.setColor g Color/LIGHT_GRAY)
+              (.drawLine g plot-left price-top plot-left price-base)
+              (draw-grid-line g x-end price-top max-price)
+              (draw-grid-line g x-end price-base min-price))))
       (.setColor g Color/LIGHT_GRAY)
-      (.drawLine g plot-left base x-end base)
-      (.drawLine g plot-left top plot-left base)
+      (.drawLine g plot-left units-top plot-left units-base)
+      (draw-grid-line g x-end units-base 0)
+      (when (pos? max-units) (draw-grid-line g x-end units-top max-units))
+      (doseq [[index {:keys [low high average units]}] (map-indexed vector days)
+              :let [x (int (slot-center slot index))]]
+        (when average
+          (let [price-y
+                  (partial y-position price-top price-base min-price max-price)
+                y-low (price-y low)
+                y-high (price-y high)
+                y-avg (price-y average)
+                dot-size (inc (* 2 dot-radius))]
+            (.setColor g range-color)
+            (.drawLine g x y-low x y-high)
+            (.drawLine g (- x cap) y-low (+ x cap) y-low)
+            (.drawLine g (- x cap) y-high (+ x cap) y-high)
+            (.setColor g average-color)
+            (.fillOval g
+                       (- x dot-radius)
+                       (- y-avg dot-radius)
+                       dot-size
+                       dot-size)))
+        (when (pos? units)
+          (let [y (y-position units-top units-base 0 max-units units)]
+            (.setColor g volume-color)
+            (.fillRect g
+                       (- x (quot bar-width 2))
+                       y
+                       bar-width
+                       (- units-base y)))))
       (.setColor g Color/DARK_GRAY)
-      (.drawString g "0" (- plot-left 17) base)
-      (when (pos? maximum)
-        (.setColor g Color/LIGHT_GRAY)
-        (.drawLine g plot-left top x-end top)
-        (.setColor g Color/DARK_GRAY)
-        (let [text (if (= top price-top)
-                     (format "%.3g" (double maximum))
-                     (str maximum))]
-          (.drawString g
-                       text
-                       (- plot-left (.stringWidth (.getFontMetrics g) text) 7)
-                       (+ top 4)))))
-    (doseq [[index {:keys [day low high average units]}] (map-indexed vector
-                                                                      days)
-            :when day
-            :let [x (int (+ plot-left (* (+ index 0.5) slot)))
-                  text (day-label day (= index 6))]]
-      (when average
-        (let [y-low (y-value price-top price-base low max-price)
-              y-high (y-value price-top price-base high max-price)
-              y-avg (y-value price-top price-base average max-price)]
-          (.setColor g range-color)
-          (.drawLine g x y-low x y-high)
-          (.drawLine g (- x 6) y-low (+ x 6) y-low)
-          (.drawLine g (- x 6) y-high (+ x 6) y-high)
-          (.setColor g average-color)
-          (.fillOval g (- x 3) (- y-avg 3) 7 7)))
-      (when (pos? units)
-        (let [y (y-value units-top units-base units max-units)
-              bar-width (int (* slot 0.45))]
-          (.setColor g volume-color)
-          (.fillRect g (- x (quot bar-width 2)) y bar-width (- units-base y))))
-      (.setColor g Color/DARK_GRAY)
-      (.drawString g
-                   text
-                   (- x (quot (.stringWidth (.getFontMetrics g) text) 2))
-                   (+ units-base 17)))))
+      (draw-day-labels g days width slot units-base))))
 
 (defn- market-chart
   [days]
@@ -159,22 +203,24 @@
           (getToolTipText
             ([] (proxy-super getToolTipText))
             ([event]
-             (let [index (int (Math/floor (/ (- (.getX event) plot-left)
-                                             (slot-width (.getWidth this)))))
-                   {:keys [day low high average units]} (get @days index)]
-               (when day
-                 (str (day-label day (= index 6))
-                      " | Units sold: "
-                      units
-                      (if average
-                        (str " | Min: "
-                             low
-                             " | Max: "
-                             high
-                             " | Weighted average: "
-                             average
-                             " coins per unit")
-                        " | No sales")))))))
+             (when (seq @days)
+               (let [index (int (Math/floor (/ (- (.getX event) plot-left)
+                                               (slot-width (.getWidth this)
+                                                           @days))))
+                     {:keys [day low high average units]} (get @days index)]
+                 (when day
+                   (str (day-label day (= index (dec (count @days))))
+                        " | Units sold: "
+                        units
+                        (if average
+                          (str " | Min: "
+                               low
+                               " | Max: "
+                               high
+                               " | Weighted average: "
+                               average
+                               " coins per unit")
+                          " | No sales"))))))))
     (.setToolTipText "")
     (.setBackground Color/WHITE)
     (.setPreferredSize (Dimension. 850 324))))
@@ -204,17 +250,12 @@
               (when (not= @days next-days)
                 (vreset! days next-days)
                 (vreset! rows
-                         (into []
-                               (keep-indexed
-                                 (fn [index
-                                      {:keys [day units],
-                                       counts :failures,
-                                       :as summary}]
-                                   (when summary
-                                     (into [(day-label day (= index 6)) units]
-                                           (map #(get counts (first %) 0))
-                                           failures))))
-                               next-days))
+                         (mapv (fn [{:keys [day units], counts :failures}]
+                                 (into [(day-label day (= day (:today summary)))
+                                        units]
+                                       (map #(get counts (first %) 0))
+                                       failures))
+                           next-days))
                 (.fireTableDataChanged model)
                 (.repaint chart))))]
     (.setPreferredWidth (.getColumn (.getColumnModel table) 2) 148)

@@ -11,6 +11,8 @@
 
 (def ^:private empty-day {:units 0, :coins 0, :failures {}})
 
+(defn- market-window [today] (range (max 1 (- today 89)) (inc today)))
+
 (defn- record-trade
   [day {:keys [quantity coins outcome]}]
   (let [day (or day empty-day)]
@@ -24,10 +26,10 @@
       (update-in day [:failures outcome] (fnil inc 0)))))
 
 (defn refresh-market
-  "Update the seven-day market summary from later snapshots of the same town."
+  "Update the 90-day market summary from later snapshots of the same town."
   [town {:keys [last-eid totals], :or {last-eid 0}}]
   (let [today (sim/calendar-day (sim/time-ms town))
-        first-day (max 1 (- today 6))
+        days (market-window today)
         ;; Trade entries are appended as new entities. Their timestamps can
         ;; arrive out of order within a simulation step.
         entries (take-while
@@ -36,23 +38,20 @@
     (reduce (fn [market {:keys [e v]}]
               (let [day (sim/calendar-day (:time-ms v))]
                 (cond-> (assoc market :last-eid e)
-                  (<= first-day day today)
+                  (<= (first days) day today)
                     (update-in [:totals day (:good v)] record-trade v))))
-      {:last-eid last-eid,
-       :today today,
-       :totals (select-keys totals (range first-day (inc today)))}
+      {:last-eid last-eid, :today today, :totals (select-keys totals days)}
       entries)))
 
 (defn market-days
-  "Return seven daily summaries, oldest first. Day numbers start at 1."
+  "Return up to 90 daily summaries, oldest first, including today."
   [{:keys [today totals]} good]
   (mapv (fn [day]
-          (when (pos? day)
-            (let [{:keys [units coins], :as summary}
-                    (get-in totals [day good] empty-day)]
-              (cond-> (assoc summary :day day)
-                (pos? units) (assoc :average (/ coins units))))))
-    (range (- today 6) (inc today))))
+          (let [{:keys [units coins], :as summary}
+                  (get-in totals [day good] empty-day)]
+            (cond-> (assoc summary :day day)
+              (pos? units) (assoc :average (/ coins units)))))
+    (market-window today)))
 
 (defn- dump-path
   []
