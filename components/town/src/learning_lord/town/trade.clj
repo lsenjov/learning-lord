@@ -2,6 +2,8 @@
   (:require [datascript.core :as d]
             [learning-lord.town.food :as food]
             [learning-lord.town.goods :as goods]
+            [learning-lord.town.household :as homes]
+            [learning-lord.town.navigation :as navigation]
             [learning-lord.town.pricing :as pricing]
             [learning-lord.town.production :as production]))
 
@@ -38,9 +40,10 @@
 
 (defn ledger [town] (mapv :v (d/datoms town :aevt :trade/entry)))
 
-(defn- distance
-  [[x y] [other-x other-y]]
-  (Math/hypot (- other-x x) (- other-y y)))
+(defn- same-household?
+  [buyer seller]
+  (when-let [household (:citizen/household buyer)]
+    (= household (:citizen/household seller))))
 
 (defn- citizens
   [town]
@@ -62,14 +65,22 @@
     (let [{:keys [people blocked missed]} (:citizen/trade-memory citizen)
           position (:citizen/position citizen)
           profession (supplier-profession good)
+          room (homes/room-geometry town)
+          eligible (remove #(or (= (:citizen/id citizen) (:citizen/id %))
+                                (same-household? citizen %))
+                     (citizens town))
+          eligible-ids (into #{} (map :citizen/id) eligible)
           nearby (into {}
-                       (keep (fn [other]
-                               (let [point (:citizen/position other)]
-                                 (when (<= (distance position point) 84)
-                                   [(:citizen/id other) point]))))
-                       (citizens town))
+                       (keep
+                         (fn [other]
+                           (let [point (:citizen/position other)]
+                             (when
+                               (and (<= (navigation/distance position point) 84)
+                                    (navigation/direct? room position point))
+                               [(:citizen/id other) point]))))
+                       eligible)
           contacts (for [[id contact] people
-                         :when (and (not= id (:citizen/id citizen))
+                         :when (and (eligible-ids id)
                                     (= profession (:profession contact))
                                     (not (contains? (or blocked #{}) [id good]))
                                     (or (nearby id)
@@ -86,13 +97,14 @@
                                      (not= id (:citizen/home citizen)))]
                       {:workshop id, :position (:position place)})
           strangers (for [[id point] nearby
-                          :when (and (not= id (:citizen/id citizen))
-                                     (not (contains? people id))
+                          :when (and (not (contains? people id))
                                      (not (contains? (or missed #{})
                                                      [id good])))]
                       {:seller id, :position point})
           target (first (sort-by (juxt #(or (:quote %) ##Inf)
-                                       #(distance position (:position %))
+                                       #(navigation/path-distance room
+                                                                  position
+                                                                  (:position %))
                                        #(str (or (:seller %) (:workshop %))))
                                  (concat contacts locations strangers)))]
       (when target
@@ -184,6 +196,7 @@
         sale? (and (= :accepted outcome)
                    buyer-purse
                    seller-purse
+                   (not (same-household? buyer seller))
                    (<= amount (:household/coins buyer-purse))
                    (<= quantity (available seller good)))
         final-quote (last (filter #(and (= :seller (:side %)) (:coins %))
@@ -418,18 +431,14 @@
       (set-action town buyer (update action :next-turn + turn-ms)))))
 
 (defn- move-towards
-  [town citizen target elapsed stop-distance]
-  (let [[x y :as current] (:citizen/position citizen)
-        [tx ty] target
-        remaining (distance current target)
-        travel (min (* speed-per-ms elapsed)
-                    (max 0 (- remaining stop-distance)))]
+  [town citizen route remaining elapsed]
+  (let [travel (min (* speed-per-ms elapsed) remaining)]
     (if (pos? travel)
-      (let [fraction (/ travel remaining)]
-        (d/db-with town
-                   [{:db/id (:db/id citizen),
-                     :citizen/position [(+ x (* (- tx x) fraction))
-                                        (+ y (* (- ty y) fraction))]}]))
+      (d/db-with
+        town
+        [{:db/id (:db/id citizen),
+          :citizen/position
+            (navigation/walk (:citizen/position citizen) route travel)}])
       town)))
 
 (defn- miss
@@ -445,12 +454,13 @@
                                                [(or workshop seller) good])}])))
 
 (defn- in-talking-range?
-  [first-position second-position]
-  (<= (distance first-position second-position)
-      (+ talking-distance arrival-tolerance)))
+  [room first-position second-position]
+  (and (<= (navigation/distance first-position second-position)
+           (+ talking-distance arrival-tolerance))
+       (navigation/direct? room first-position second-position)))
 
 (defn- nearby-contact
-  [town buyer {:keys [good]}]
+  [town room buyer {:keys [good]}]
   (let [position (:citizen/position buyer)
         {:keys [blocked people]} (:citizen/trade-memory buyer)
         profession (supplier-profession good)]
@@ -459,21 +469,26 @@
                    (let [id (:citizen/id other)
                          known-profession (get-in people [id :profession])]
                      (and (not= (:db/id other) (:db/id buyer))
+                          (not (same-household? buyer other))
                           (or (not (contains? people id))
                               (= profession known-profession))
                           (not (contains? (or blocked #{}) [id good]))
-                          (in-talking-range? position
+                          (in-talking-range? room
+                                             position
                                              (:citizen/position other))))))
          (sort-by (juxt #(if (contains? people (:citizen/id %)) 0 1)
-                        #(distance position (:citizen/position %))
+                        #(navigation/distance position (:citizen/position %))
                         :citizen/id))
          first)))
 
 (defn- position-at
-  [before after time stop end]
+  [room before after time stop end]
   (if (and before (< stop end))
-    (let [fraction (/ (- stop time) (- end time))]
-      (mapv #(+ %1 (* fraction (- %2 %1))) before after))
+    (let [route (navigation/route room before after)
+          fraction (/ (- stop time) (- end time))]
+      (navigation/walk before
+                       route
+                       (* fraction (navigation/route-length before route))))
     after))
 
 (defn step
@@ -481,15 +496,22 @@
   (let [{seller-id :seller, :keys [position next-turn inquiry]} action
         seller (when seller-id (d/entity town [:citizen/id seller-id]))
         buyer-position (:citizen/position buyer)
+        room (homes/room-geometry town)
         stop (when next-turn (min end next-turn))
-        seller-position
-          (when-let [current (:citizen/position seller)]
-            (if next-turn
-              (position-at (:observed-position action) current time stop end)
-              current))
+        seller-position (when-let [current (:citizen/position seller)]
+                          (if next-turn
+                            (position-at room
+                                         (:observed-position action)
+                                         current
+                                         time
+                                         stop
+                                         end)
+                            current))
         seen? (and seller-position
-                   (<= (distance buyer-position seller-position) 84))]
+                   (<= (navigation/distance buyer-position seller-position) 84)
+                   (navigation/direct? room buyer-position seller-position))]
     (cond
+      (same-household? buyer seller) [(miss town buyer action) time]
       (and next-turn (not seen?)) [(close-trade town
                                                 buyer
                                                 (when seller-position seller)
@@ -498,13 +520,15 @@
                                                 :lost-contact) time]
       next-turn
         (let [action (assoc action :observed-position seller-position)
-              moved (move-towards town
-                                  buyer
-                                  seller-position
-                                  (- stop time)
-                                  talking-distance)
+              route [seller-position]
+              remaining (max 0
+                             (- (navigation/distance buyer-position
+                                                     seller-position)
+                                talking-distance))
+              moved (move-towards town buyer route remaining (- stop time))
               buyer (d/entity moved (:db/id buyer))]
-          [(cond (not (in-talking-range? (:citizen/position buyer)
+          [(cond (not (in-talking-range? room
+                                         (:citizen/position buyer)
                                          seller-position))
                    (close-trade moved buyer seller action stop :lost-contact)
                  (< stop next-turn) (if (= action (:citizen/action buyer))
@@ -518,23 +542,22 @@
                        nil (take-turn moved buyer seller action stop)
                        (close-trade moved buyer seller action stop inquiry))))
            stop])
-      (and seen? (in-talking-range? buyer-position seller-position))
+      (and seen? (in-talking-range? room buyer-position seller-position))
         [(begin town buyer seller action time ceiling-fn) time]
       :else (if-let [other (when-not (:seller action)
-                             (nearby-contact town buyer action))]
+                             (nearby-contact town room buyer action))]
               [(begin town buyer other action time ceiling-fn) time]
               (let [destination (if seen? seller-position position)
                     stop-distance (if seen? talking-distance 0)
+                    route (navigation/route room buyer-position destination)
                     remaining (max 0
-                                   (- (distance buyer-position destination)
+                                   (- (navigation/route-length buyer-position
+                                                               route)
                                       stop-distance))]
                 (if (< remaining arrival-tolerance)
                   [(miss town buyer action) time]
                   (let [arrival
                           (+ time (long (Math/ceil (/ remaining speed-per-ms))))
                         stop (min end arrival)]
-                    [(move-towards town
-                                   buyer
-                                   destination
-                                   (- stop time)
-                                   stop-distance) stop])))))))
+                    [(move-towards town buyer route remaining (- stop time))
+                     stop])))))))

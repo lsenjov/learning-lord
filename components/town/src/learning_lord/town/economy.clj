@@ -2,6 +2,8 @@
   (:require [datascript.core :as d]
             [learning-lord.town.food :as food]
             [learning-lord.town.goods :as goods]
+            [learning-lord.town.household :as household]
+            [learning-lord.town.navigation :as navigation]
             [learning-lord.town.pricing :as pricing]
             [learning-lord.town.production :as production]
             [learning-lord.town.trade :as trade]))
@@ -41,16 +43,17 @@
 
 (defn- food-purchase
   [town citizen time]
-  (let [needed (- 4800 (food/carried-kcal (:citizen/inventory citizen)))
+  (let [needed (household/food-needed town citizen)
         position (:citizen/position citizen)
+        room (household/room-geometry town)
         choices (for [good [:potatoes :onions :roots :berries]
                       :let [kcal (food/kcal-per-unit good)
                             wanted (long (Math/ceil (double (/ needed kcal))))
                             action (purchase town citizen time good wanted)]
-                      :when action
-                      :let [[x y] (map - (:position action) position)]]
+                      :when action]
                   [[(/ (or (:quote action) (personal-limit citizen good)) kcal)
-                    (Math/hypot x y) good] action])]
+                    (navigation/path-distance room position (:position action))
+                    good] action])]
     (second (first (sort-by first choices)))))
 
 (defn- craft-or-shop
@@ -105,11 +108,11 @@
         (when (seq ranked) {:activity :explore-commerce, :fallback :forage}))))
 
 (defn decision
-  [town citizen time]
+  [town citizen time provision?]
   (let [inventory (:citizen/inventory citizen {})
         clothes-due? (goods/clothing-due? (:citizen/clothing-until-ms citizen)
                                           time)]
-    (if (:citizen/restocking? citizen)
+    (if provision?
       (or (food-purchase town citizen time)
           {:activity :explore-commerce, :fallback :forage})
       (or (when clothes-due?

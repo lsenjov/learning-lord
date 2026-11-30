@@ -1,17 +1,20 @@
 (ns learning-lord.town.interface
-  (:require [learning-lord.town.inspection :as inspection]
+  (:require [learning-lord.town.household :as household]
+            [learning-lord.town.inspection :as inspection]
             [learning-lord.town.memory :as memory]
             [learning-lord.town.simulation :as simulation]
             [learning-lord.town.trade :as trade]))
 
 (def dimensions simulation/dimensions)
 (def places simulation/places)
+(def room-layout household/room-layout)
 (def initial-town simulation/initial-town)
 (def time-ms simulation/time-ms)
 (def clock-minute simulation/clock-minute)
 (def civil-time-ms simulation/civil-time-ms)
 (def calendar-day simulation/calendar-day)
 (def peasants simulation/peasants)
+(def household-balances simulation/household-balances)
 (def inspect-citizen simulation/inspect-citizen)
 (def explored-regions simulation/explored-regions)
 (def discovered-places simulation/discovered-places)

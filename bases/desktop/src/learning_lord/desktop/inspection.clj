@@ -276,13 +276,39 @@
     :sleeping (str "Sleeping until " (clock-text wake-ms))
     (str "Due " (clock-text due-ms))))
 
+(defn- citizen-details
+  [{:keys [profession needs household sleep-outcome floor-sleep-nights]}]
+  (let [{:keys [coins members]} household
+        {:keys [night-ms surface reason]} sleep-outcome]
+    (str/join
+      "\n"
+      (concat
+        [(str "Profession: " (if profession (label profession) "None"))]
+        (for [[need text] need-labels] (str text ": " (need-text (needs need))))
+        (when (seq members)
+          [(str "Household: " (str/join ", " (map label members)))
+           (str "Household purse: " coins " coins")])
+        (when surface
+          [(str "Last sleep: "
+                (label surface)
+                (when reason (str " (" (str/lower-case (label reason)) ")"))
+                ", "
+                (clock-text night-ms))])
+        (when (some? floor-sleep-nights)
+          [(str "Floor nights: " floor-sleep-nights)])))))
+
 (defn show-citizens
   [frame current-town]
   (let [names (mapv :name (sort-by :name (town/peasants @current-town)))
         selector (JComboBox. (into-array String (map label names)))
-        details (doto (JTextArea. 6 35) (.setEditable false))
+        shared-home? (some? (town/room-layout @current-town))
+        details (doto (JTextArea. (if shared-home? 9 6) 35)
+                  (.setEditable false))
         stock (volatile! [])
-        model (table-model ["Good" "On hand"] stock)
+        model (table-model (if shared-home?
+                             ["Good" "Carried" "In chest"]
+                             ["Good" "On hand"])
+                           stock)
         inventory (doto (JTable. model)
                     (.setPreferredScrollableViewportSize (Dimension. 360 136)))
         inventory-panel (doto (JPanel. (BorderLayout.))
@@ -295,24 +321,21 @@
                 (.add details BorderLayout/CENTER)
                 (.add inventory-panel BorderLayout/SOUTH))
         previous (volatile! nil)
-        refresh
-          (fn []
-            (let [name (get names (.getSelectedIndex selector))
-                  {:keys [profession needs inventory], :as citizen}
-                    (when name (town/inspect-citizen @current-town name))]
-              (when (and citizen (not= @previous citizen))
-                (vreset! previous citizen)
-                (.setText
-                  details
-                  (str "Profession: " (if profession (label profession) "None")
-                       "\n" (str/join
-                              "\n"
-                              (for [[need text] need-labels]
-                                (str text ": " (need-text (needs need)))))))
-                (vreset! stock
-                         (mapv (fn [[good units]] [(label good) units])
-                           (sort-by key inventory)))
-                (.fireTableDataChanged model))))]
+        refresh (fn []
+                  (let [name (get names (.getSelectedIndex selector))
+                        {:keys [inventory household], :as citizen}
+                          (when name (town/inspect-citizen @current-town name))
+                        chest (:inventory household)]
+                    (when (and citizen (not= @previous citizen))
+                      (vreset! previous citizen)
+                      (.setText details (citizen-details citizen))
+                      (vreset! stock
+                               (mapv (fn [good] [(label good)
+                                                 (get inventory good 0)
+                                                 (get chest good)])
+                                 (into (sorted-set)
+                                       (concat (keys inventory) (keys chest)))))
+                      (.fireTableDataChanged model))))]
     (live-dialog frame "Citizen inspector" panel selector refresh)))
 
 (defn dump-town

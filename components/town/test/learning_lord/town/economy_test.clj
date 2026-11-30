@@ -11,7 +11,7 @@
 
 (defn- workshop-fixture
   []
-  (let [db (town/initial-town)
+  (let [db (town/initial-town :economy)
         home (:citizen/position (citizen db :alice))]
     (d/db-with db
                (concat (for [id [:hugh :will :edith :robert]]
@@ -47,7 +47,7 @@
     (is (pos? (:thread (:citizen/inventory (citizen after-work :alice)) 0)))))
 
 (deftest replace-worn-garment
-  (let [db (d/db-with (town/initial-town)
+  (let [db (d/db-with (town/initial-town :economy)
                       [{:citizen/id :edith,
                         :citizen/hydration [900 0],
                         :citizen/inventory {:garment 2, :roots 8000},

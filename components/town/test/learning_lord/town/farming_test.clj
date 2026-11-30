@@ -26,7 +26,7 @@
     (is (= 12 (count joans-fields) (count wills-fields)))
     (is (every? #(nil? (:state %)) (vals joans-fields)))
     (is (not-any? (set (keys joans-fields)) (keys wills-fields)))
-    (is (= 60000 (reduce + (map :coins (town/peasants db)))))))
+    (is (= 60000 (reduce + (vals (town/household-balances db)))))))
 
 (deftest grower-replans-after-inspecting-a-section
   (let [db (town/initial-town :farming)

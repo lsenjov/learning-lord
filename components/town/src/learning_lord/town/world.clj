@@ -1,6 +1,7 @@
 (ns learning-lord.town.world
   (:require [datascript.core :as d]
-            [learning-lord.town.farming :as farming]))
+            [learning-lord.town.farming :as farming]
+            [learning-lord.town.household :as household]))
 
 (def ^:private schema
   {:town/id {:db/unique :db.unique/identity},
@@ -85,25 +86,36 @@
                                          (when (= profession :farmer)
                                            (farming/sections name position)))))
                        residents)))]
-        (d/db-with town
-                   (for [[name profession position wear-days] residents
-                         :let [home (keyword (str (clojure.core/name name)
-                                                  "-home"))]]
-                     (assoc (sight town position nil)
-                       :citizen/id name
-                       :citizen/position position
-                       :citizen/home home
-                       :citizen/household name
-                       :citizen/profession profession
-                       :citizen/fields
-                         (into {}
-                               (map (fn [section] [(:place/id section)
-                                                   {:position (:place/position
-                                                                section)}]))
-                               (when (= profession :farmer)
-                                 (farming/sections name position)))
-                       :citizen/inventory {:roots 8000, :berries 8000}
-                       :citizen/costs {:roots (/ 8000 15), :berries (/ 8000 30)}
-                       :citizen/clothing-until-ms (* wear-days day-ms)
-                       :citizen/hydration [thirsty-water-ml 0]
-                       :citizen/activity :seeking-water)))))))
+        (let [town (d/db-with
+                     town
+                     (for [[name profession position wear-days] residents
+                           :let [home (keyword (str (clojure.core/name name)
+                                                    "-home"))]]
+                       (assoc (sight town position nil)
+                         :citizen/id name
+                         :citizen/position position
+                         :citizen/home home
+                         :citizen/household name
+                         :citizen/profession profession
+                         :citizen/fields
+                           (into {}
+                                 (map (fn [section] [(:place/id section)
+                                                     {:position (:place/position
+                                                                  section)}]))
+                                 (when (= profession :farmer)
+                                   (farming/sections name position)))
+                         :citizen/inventory {:roots 8000, :berries 8000}
+                         :citizen/costs {:roots (/ 8000 15),
+                                         :berries (/ 8000 30)}
+                         :citizen/clothing-until-ms (* wear-days day-ms)
+                         :citizen/hydration [thirsty-water-ml 0]
+                         :citizen/activity :seeking-water)))]
+          (if (= scenario :households)
+            (let [town (household/install town)]
+              (d/db-with town
+                         (for
+                           [[name] residents
+                            :let [citizen (d/entity town [:citizen/id name])]]
+                           (assoc (sight town (:citizen/position citizen) nil)
+                             :db/id (:db/id citizen)))))
+            town))))))

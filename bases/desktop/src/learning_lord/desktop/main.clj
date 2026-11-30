@@ -34,6 +34,10 @@
 
 (defn- citizen-name [citizen] (str/capitalize (name (:name citizen))))
 
+(defn- place-name
+  [label profession]
+  (if profession (str (str/capitalize (name profession)) " home") label))
+
 (defn- draw-label
   [^Graphics2D graphics ^String label x baseline]
   (let [width (.stringWidth (.getFontMetrics graphics) label)]
@@ -68,6 +72,41 @@
       markers
       labels)))
 
+(defn- draw-fixture
+  [^Graphics2D graphics [x y] kind]
+  (case kind
+    :bed (do (.setColor graphics (Color. 111 151 180))
+             (.fillRect graphics (- x 4) (- y 6) 9 13)
+             (.setColor graphics Color/WHITE)
+             (.fillRect graphics (- x 2) (- y 4) 5 3)
+             (.setColor graphics Color/DARK_GRAY)
+             (.drawRect graphics (- x 4) (- y 6) 8 12))
+    :chest (do (.setColor graphics (Color. 177 123 71))
+               (.fillRect graphics (- x 5) (- y 4) 11 9)
+               (.setColor graphics Color/DARK_GRAY)
+               (.drawRect graphics (- x 5) (- y 4) 10 8)
+               (.drawLine graphics (- x 5) y (+ x 5) y)
+               (.setColor graphics (Color. 250 221 110))
+               (.fillRect graphics (dec x) y 3 2))))
+
+(defn- draw-room
+  [^Graphics2D graphics pixel {:keys [bounds door fixtures]}]
+  (let [[left top right bottom] bounds
+        [x y] (pixel [left top])
+        [right-x bottom-y] (pixel [right bottom])
+        [door-x] (pixel door)]
+    (.setColor graphics (second (place-styles :home)))
+    (.fillRect graphics x y (- right-x x) (- bottom-y y))
+    (.setColor graphics Color/DARK_GRAY)
+    (.drawLine graphics x y right-x y)
+    (.drawLine graphics x y x bottom-y)
+    (.drawLine graphics right-x y right-x bottom-y)
+    (.drawLine graphics x bottom-y (- door-x 4) bottom-y)
+    (.drawLine graphics (+ door-x 4) bottom-y right-x bottom-y)
+    (doseq [{:keys [kind position]} fixtures]
+      (draw-fixture graphics (pixel position) kind))
+    (Rectangle. x y (inc (- right-x x)) (inc (- bottom-y y)))))
+
 (defn- draw-town
   [^Graphics2D graphics town panel-width panel-height]
   (let [[width height] (town/dimensions town)
@@ -82,18 +121,17 @@
         project (fn [[x y]] [(+ left (* x scale)) (+ top (* y scale))])
         pixel (fn [position] (mapv #(Math/round (double %)) (project position)))
         landmarks (town/places town)
+        room (town/room-layout town)
+        room-home (some #(when (= (:home room) (:id %)) %) landmarks)
         fields (filter #(= :field (:kind %)) landmarks)
-        places (for [{:keys [kind has-water? position profession]} landmarks
-                     :when (not= :field kind)
+        places (for [{:keys [id kind has-water? position profession]} landmarks
+                     :when (and (place-styles kind) (not= (:home room) id))
                      :let [style (if (and (= kind :well) (not has-water?))
                                    :dry-well
                                    kind)
                            [x y] (pixel position)
                            [label color] (place-styles style)]]
-                 [x y
-                  (if profession
-                    (str (str/capitalize (name profession)) " home")
-                    label) color])
+                 [x y (place-name label profession) color])
         peasants (town/peasants town)
         citizens (group-by (comp pixel :position) peasants)]
     (.setRenderingHint graphics
@@ -116,18 +154,24 @@
       (.fillRoundRect graphics (- x 12) (- y 12) 24 24 6 6)
       (.setColor graphics Color/DARK_GRAY)
       (.drawRoundRect graphics (- x 12) (- y 12) 24 24 6 6))
-    (.setColor graphics Color/DARK_GRAY)
-    (doseq [[x y] (into #{} (map (comp project :position)) peasants)]
-      (.fill graphics (Ellipse2D$Double. (- x 4) (- y 4) 8 8)))
-    (draw-labels
-      graphics
-      (Rectangle. (int panel-width) (int panel-height))
-      (into (mapv (fn [[x y]] (Rectangle. (- x 12) (- y 12) 25 25)) places)
-            (map (fn [[x y]] (Rectangle. (- x 4) (- y 4) 8 8)))
-            (keys citizens))
-      (concat (for [[x y label] places] [label x (- y 17)])
-              (for [[[x y] occupants] citizens]
-                [(str/join ", " (map citizen-name occupants)) x (+ y 25)])))))
+    (let [^Rectangle room-marker (when room (draw-room graphics pixel room))]
+      (.setColor graphics Color/DARK_GRAY)
+      (doseq [[x y] (into #{} (map (comp project :position)) peasants)]
+        (.fill graphics (Ellipse2D$Double. (- x 4) (- y 4) 8 8)))
+      (draw-labels
+        graphics
+        (Rectangle. (int panel-width) (int panel-height))
+        (concat (for [[x y] places] (Rectangle. (- x 12) (- y 12) 25 25))
+                (when room-marker [room-marker])
+                (for [[x y] (keys citizens)] (Rectangle. (- x 4) (- y 4) 8 8)))
+        (concat (for [[x y label] places] [label x (- y 17)])
+                (when room-marker
+                  [[(place-name "Home" (:profession room-home))
+                    (+ (.-x room-marker) (quot (.-width room-marker) 2))
+                    (- (.-y room-marker) 5)]])
+                (for [[[x y] occupants] citizens]
+                  [(str/join ", " (map citizen-name occupants)) x
+                   (+ y 25)]))))))
 
 (defn- town-map
   ^JPanel [current-town]
@@ -146,6 +190,8 @@
   {:seeking-water "seeking water",
    :seeking-food "seeking food",
    :foraging "foraging",
+   :shopping-for-home "shopping for home",
+   :stocking-home "using the chest",
    :going-home "going home",
    :sleeping "sleeping",
    :idle "idle"})

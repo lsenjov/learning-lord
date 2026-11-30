@@ -12,6 +12,7 @@
   []
   (d/db-with (d/empty-db {:citizen/id {:db/unique :db.unique/identity},
                           :household/id {:db/unique :db.unique/identity},
+                          :place/id {:db/unique :db.unique/identity},
                           :observation/citizen {:db/valueType :db.type/ref}})
              [{:household/id :farmer, :household/coins 10000}
               {:household/id :weaver, :household/coins 10000}
@@ -298,3 +299,75 @@
     (is (= {} (:citizen/costs (citizen result :farmer))))
     (is (= {:thread 7} (:citizen/inventory (citizen result :weaver))))
     (is (= {:thread 46} (:citizen/costs (citizen result :weaver))))))
+
+(deftest trades-exclude-members-of-the-same-household
+  (let [town (d/db-with (fixture)
+                        [{:citizen/id :farmer, :citizen/household :weaver}])
+        buyer (citizen town :weaver)
+        stale-action {:kind :trade,
+                      :seller :farmer,
+                      :position [0 0],
+                      :good :flax,
+                      :wanted 1000}
+        [result _] (trade/step town buyer stale-action 0 1000 (constantly 200))
+        [other-result _] (trade/step town
+                                     buyer
+                                     (dissoc stale-action :seller)
+                                     0
+                                     1000
+                                     (constantly 200))]
+    (is (nil? (trade/decision town buyer 0 :flax 1000)))
+    (is (empty? (trade/ledger result)))
+    (is (nil? (:citizen/action (citizen result :weaver))))
+    (is (nil? (:citizen/action (citizen other-result :weaver))))
+    (is (= {:flax 1000} (:citizen/inventory (citizen result :farmer))))))
+
+(defn- with-room
+  [town buyer-position seller-position]
+  (d/db-with town
+             [{:town/room-home :room}
+              {:place/id :room, :home/room {:bounds [0 0 10 10], :door [5 10]}}
+              {:citizen/id :weaver, :citizen/position buyer-position}
+              {:citizen/id :farmer, :citizen/position seller-position}]))
+
+(deftest a-wall-blocks-conversation-but-the-door-allows-a-visit
+  (let [town (with-room (fixture) [4 -1] [4 0.5])
+        buyer (citizen town :weaver)
+        action {:kind :trade,
+                :seller :farmer,
+                :position [4 0.5],
+                :good :flax,
+                :wanted 1000}
+        ceiling (constantly 200)
+        [walking time] (trade/step town buyer action 0 1000 ceiling)
+        [arrived time] (trade/step walking
+                                   (citizen walking :weaver)
+                                   action
+                                   time
+                                   60000
+                                   ceiling)
+        [talking _] (trade/step arrived
+                                (citizen arrived :weaver)
+                                action
+                                time
+                                60000
+                                ceiling)]
+    (is (nil? (:citizen/action (citizen walking :weaver))))
+    (is (neg? (second (:citizen/position (citizen walking :weaver)))))
+    (is (nil? (:citizen/action (citizen arrived :weaver))))
+    (is (= [4 0.5] (:citizen/position (citizen arrived :weaver))))
+    (is (= :farmer (:seller (:citizen/action (citizen talking :weaver)))))))
+
+(deftest a-wall-ends-an-active-conversation
+  (let [town (with-room (fixture) [4 10.5] [5 10.1])
+        buyer (citizen town :weaver)
+        ceiling (constantly 200)
+        action (trade/decision town buyer 0 :flax 1000)
+        [talking _] (trade/step town buyer action 0 1000 ceiling)
+        moved (d/db-with talking
+                         [{:citizen/id :farmer, :citizen/position [5 9.9]}])
+        buyer (citizen moved :weaver)
+        [result _]
+          (trade/step moved buyer (:citizen/action buyer) 1000 2000 ceiling)]
+    (is (= [:lost-contact] (mapv :outcome (trade/ledger result))))
+    (is (= [4 10.5] (:citizen/position (citizen result :weaver))))))
