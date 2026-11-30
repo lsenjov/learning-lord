@@ -1,0 +1,100 @@
+#!/usr/bin/env python3
+import signal
+import socket
+import sys
+
+
+def read_bencode(stream):
+    prefix = stream.read(1)
+    if prefix in (b"d", b"l"):
+        items = []
+        while stream.peek(1)[:1] != b"e":
+            items.append(read_bencode(stream))
+        stream.read(1)
+        if prefix == b"d":
+            return dict(zip(items[::2], items[1::2]))
+        return items
+
+    if not prefix:
+        raise EOFError("nREPL closed the connection before reporting done")
+
+    number = bytearray() if prefix == b"i" else bytearray(prefix)
+    delimiter = b"e" if prefix == b"i" else b":"
+    while (byte := stream.read(1)) != delimiter:
+        if not byte:
+            raise EOFError("incomplete nREPL response")
+        number.extend(byte)
+    size = int(number)
+    if prefix == b"i":
+        return size
+    if size < 0:
+        raise ValueError("invalid nREPL string length")
+    value = stream.read(size)
+    if len(value) != size:
+        raise EOFError("incomplete nREPL response")
+    return value
+
+
+def send_request(connection, **fields):
+    parts = []
+    for key, value in sorted(fields.items()):
+        for item in (key.encode("ascii"), value):
+            parts.extend((str(len(item)).encode("ascii"), b":", item))
+    connection.sendall(b"d" + b"".join(parts) + b"e")
+
+
+def evaluate(code):
+    with socket.create_connection(("127.0.0.1", 7000), timeout=5) as connection:
+        connection.settimeout(None)
+        with connection.makefile("rb") as responses:
+            send_request(connection, op=b"clone")
+            session = read_bencode(responses).get(b"new-session")
+            if not session:
+                raise ValueError("could not open nREPL session")
+            try:
+                send_request(connection, op=b"eval", code=code.encode("utf-8"), session=session)
+                return read_result(responses)
+            finally:
+                send_request(connection, op=b"close", session=session)
+
+
+def read_result(responses):
+    failed = False
+    while True:
+        response = read_bencode(responses)
+        for field, output in ((b"out", sys.stdout), (b"err", sys.stderr),
+                              (b"value", sys.stdout)):
+            if field in response:
+                output.write(response[field].decode("utf-8", errors="replace"))
+                if field == b"value":
+                    output.write("\n")
+                output.flush()
+        status = set(response.get(b"status", []))
+        errors = status & {b"error", b"eval-error", b"namespace-not-found",
+                           b"unknown-op", b"interrupted", b"need-input"}
+        if errors:
+            detail = response.get(b"ex") or b", ".join(sorted(errors))
+            print(f"repl: {detail.decode('utf-8', errors='replace')}", file=sys.stderr)
+            failed = True
+        if b"need-input" in status or b"done" in status:
+            return int(failed)
+
+
+def main():
+    if len(sys.argv) > 2:
+        print("Usage: bin/repl [CODE]", file=sys.stderr)
+        return 2
+    try:
+        return evaluate(sys.argv[1] if len(sys.argv) == 2 else sys.stdin.read())
+    except (OSError, EOFError, ValueError) as error:
+        print(f"repl: nREPL at 127.0.0.1:7000: {error}", file=sys.stderr)
+        return 1
+
+
+def terminate(signum, _frame):
+    raise SystemExit(128 + signum)
+
+
+if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, terminate)
+    sys.exit(main())
