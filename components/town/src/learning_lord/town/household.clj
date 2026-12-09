@@ -86,6 +86,48 @@
 
 (defn managed? [town citizen] (boolean (:household/home (purse town citizen))))
 
+(defn record-bed-shortage
+  [town citizen night]
+  (let [purse (purse town citizen)
+        nights (:household/bed-shortage-nights purse [])]
+    (if (and (:household/home purse) (not= night (peek nights)))
+      (let [nights (conj nights night)
+            reset-count (:household/bed-shortage-reset-count purse 0)
+            recent-shortage?
+              (and (>= (- (count nights) reset-count) 2)
+                   (<= (- night (nth nights (- (count nights) 2))) 2))]
+        (d/db-with town
+                   [(cond-> {:db/id (:db/id purse),
+                             :household/bed-shortage-nights nights}
+                      recent-shortage? (assoc :household/needs-bed? true))]))
+      town)))
+
+(defn add-bed
+  "Add a usable bed to a household's room."
+  [town household-id bed-id [x y :as position]]
+  (let [purse (d/entity town [:household/id household-id])
+        home-id (:household/home purse)
+        room (:home/room (when home-id (d/entity town [:place/id home-id])))
+        [left top right bottom] (:bounds room)
+        bed {:place/id bed-id,
+             :place/kind :bed,
+             :place/position position,
+             :place/owner household-id,
+             :fixture/home home-id}]
+    (when-not (and room (< left x right) (< top y bottom))
+      (throw (ex-info "The bed must be inside the household's room"
+                      {:household household-id, :position position})))
+    (if-let [existing (d/entity town [:place/id bed-id])]
+      (if (every? (fn [[attribute value]] (= value (get existing attribute)))
+                  bed)
+        town
+        (throw (ex-info "The bed ID is already in use" {:id bed-id})))
+      (d/db-with town
+                 [bed
+                  [:db/add (:db/id purse) :household/bed-shortage-reset-count
+                   (count (:household/bed-shortage-nights purse))]
+                  [:db/retract (:db/id purse) :household/needs-bed?]]))))
+
 (defn inspect
   [town citizen]
   (when-let [home (:household/home (purse town citizen))]
@@ -96,6 +138,7 @@
        :home home,
        :members (mapv :citizen/id (members town id)),
        :coins (:household/coins purse),
+       :needs-bed? (:household/needs-bed? purse false),
        :inventory (:chest/inventory chest {}),
        :costs (:chest/costs chest {})})))
 

@@ -278,7 +278,7 @@
 
 (defn- citizen-details
   [{:keys [profession needs household sleep-outcome floor-sleep-nights]}]
-  (let [{:keys [coins members]} household
+  (let [{:keys [coins members needs-bed?]} household
         {:keys [night-ms surface reason]} sleep-outcome]
     (str/join
       "\n"
@@ -288,6 +288,8 @@
         (when (seq members)
           [(str "Household: " (str/join ", " (map label members)))
            (str "Household purse: " coins " coins")])
+        (when needs-bed?
+          ["Needs another bed. Someone slept on the floor on two of three nights."])
         (when surface
           [(str "Last sleep: "
                 (label surface)
@@ -302,7 +304,9 @@
   (let [names (mapv :name (sort-by :name (town/peasants @current-town)))
         selector (JComboBox. (into-array String (map label names)))
         shared-home? (some? (town/room-layout @current-town))
-        details (doto (JTextArea. (if shared-home? 9 6) 35)
+        details (doto (JTextArea. (if shared-home? 11 6) 35)
+                  (.setLineWrap true)
+                  (.setWrapStyleWord true)
                   (.setEditable false))
         stock (volatile! [])
         model (table-model (if shared-home?

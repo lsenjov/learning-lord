@@ -7,6 +7,9 @@
 (defn- citizen [db id] (d/entity db [:citizen/id id]))
 (defn- chest [db] (d/entity db [:place/id :alice-chest]))
 (defn- outcome [db id] (:sleep-outcome (town/inspect-citizen db id)))
+(defn- bed-needed?
+  [db id]
+  (get-in (town/inspect-citizen db id) [:household :needs-bed?]))
 (def ^:private hour-ms 3600000)
 
 (deftest one-home-and-one-purse
@@ -83,6 +86,64 @@
            (set (map #(get (outcome both-in-bed %) :fixture) [:alice :hugh]))))
     (is (= :bed (:surface (outcome later floor))))
     (is (= 1 (:floor-sleep-nights (town/inspect-citizen later floor))))))
+
+(defn- sleep-on-night
+  [db night bed-winner]
+  (let [time (* (+ 16 (* 24 (dec night))) hour-ms)
+        ready (d/db-with db
+                         (into [{:town/id :town, :town/time-ms time}]
+                               (for [id [:alice :hugh]]
+                                 {:citizen/id id,
+                                  :citizen/position (if (= id bed-winner)
+                                                      [215.0 89.0]
+                                                      [224.0 102.0]),
+                                  :citizen/hydration [900 time]})))]
+    (town/advance ready 30000)))
+
+(deftest completed-bed-clears-the-households-need
+  (let [first-night (sleep-on-night (town/initial-town) 1 :alice)
+        second-night (sleep-on-night first-night 2 :hugh)
+        with-bed (town/add-bed second-night :alice :second-bed [220.0 106.0])
+        third-night (sleep-on-night with-bed 3 :alice)
+        back-to-one-bed
+          (d/db-with third-night [[:db/retractEntity [:place/id :second-bed]]])
+        fourth-night (sleep-on-night back-to-one-bed 4 :alice)
+        fifth-night (sleep-on-night fourth-night 5 :alice)]
+    (is (= :floor (:surface (outcome first-night :hugh))))
+    (is (= :floor (:surface (outcome second-night :alice))))
+    (is (false? (bed-needed? first-night :hugh)))
+    (is (every? #(bed-needed? second-night %) [:alice :hugh]))
+    (is (not-any? #(bed-needed? with-bed %) [:alice :hugh]))
+    (is (= 1 (:floor-sleep-nights (town/inspect-citizen with-bed :alice))))
+    (is (= :bed (:surface (outcome third-night :hugh))))
+    (is (= :floor (:surface (outcome fourth-night :hugh))))
+    (is (false? (bed-needed? fourth-night :hugh)))
+    (is (every? #(bed-needed? fifth-night %) [:alice :hugh]))
+    (is (bed-needed? (town/add-bed fifth-night :alice :alice-bed [215.0 89.0])
+                     :alice))
+    (is (thrown-with-msg?
+          clojure.lang.ExceptionInfo
+          #"already in use"
+          (town/add-bed fifth-night :alice :alice-chest [220.0 106.0])))
+    (is (= [1 2 4 5]
+           (:household/bed-shortage-nights
+             (d/entity fifth-night [:household/id :alice]))))))
+
+(deftest shortage-evidence-uses-distinct-nights-in-a-three-night-window
+  (let [db (town/initial-town)
+        record (fn [db id night]
+                 (household/record-bed-shortage db (citizen db id) night))
+        same-night (-> db
+                       (record :alice 1)
+                       (record :hugh 1))
+        outside-window (record same-night :hugh 4)
+        recognized (record outside-window :alice 6)
+        after-gap (d/db-with recognized
+                             [{:town/id :town, :town/time-ms (* 240 hour-ms)}])]
+    (is (false? (bed-needed? same-night :alice)))
+    (is (false? (bed-needed? outside-window :alice)))
+    (is (bed-needed? recognized :alice))
+    (is (bed-needed? after-gap :hugh))))
 
 (deftest the-first-citizen-to-reach-the-bed-gets-it
   (let [bedtime (* 16 hour-ms)

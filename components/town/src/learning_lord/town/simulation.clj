@@ -476,19 +476,23 @@
                               citizen
                               {:citizen/activity :foraging,
                                :citizen/foraging [(:id target) time]})
-      :home (-> town
-                (update-citizen
-                  citizen
-                  (cond-> {:citizen/activity :sleeping,
-                           :citizen/last-bedtime-ms (bedtime time),
-                           :citizen/wake-ms (+ time sleep-ms)}
-                    (:outcome target) (assoc :citizen/sleep-outcome
-                                        (assoc (:outcome target)
-                                          :night-ms (bedtime time)))
-                    (= :floor (get-in target [:outcome :surface]))
-                      (assoc :citizen/floor-sleep-nights
-                        (inc (:citizen/floor-sleep-nights citizen 0)))))
-                (memory/sleep id))
+      :home (let [night (bedtime time)
+                  outcome (:outcome target)
+                  floor? (= :floor (:surface outcome))]
+              (cond-> (-> town
+                          (update-citizen
+                            citizen
+                            (cond-> {:citizen/activity :sleeping,
+                                     :citizen/last-bedtime-ms night,
+                                     :citizen/wake-ms (+ time sleep-ms)}
+                              outcome (assoc :citizen/sleep-outcome
+                                        (assoc outcome :night-ms night))
+                              floor? (assoc :citizen/floor-sleep-nights
+                                       (inc (:citizen/floor-sleep-nights citizen
+                                                                         0)))))
+                          (memory/sleep id))
+                (and floor? (= :no-free-bed (:reason outcome)))
+                  (household/record-bed-shortage citizen (calendar-day night))))
       (update-citizen town citizen (sight town position citizen)))))
 
 (defn- next-decision
