@@ -1,8 +1,8 @@
 # Learning Lord
 
-Learning Lord is a Clojure desktop game prototype. The Swing town starts at 06:00 with two farmers, two weavers and two tailors. Citizens act on their own observations, tend fields, make clothing and trade for coins. Open **Trade ledger** to inspect a snapshot of purchases and failed negotiations. Select a row to read its offers and replies.
+Learning Lord is a Clojure desktop game prototype. The Swing town starts at 06:00 with two farmers, two weavers, two tailors and a carpenter. Citizens act on their own observations, tend fields, make clothing and trade for coins. Open **Trade ledger** to inspect a snapshot of purchases and failed negotiations. Select a row to read its offers and replies.
 
-Alice and Hugh share a home, a purse, a food chest and one bed. They shop for the household and carry food away from home. At bedtime, the first resident to reach the free bed can use it. The other can sleep on the floor. Open **Citizens** to inspect a resident's needs and inventory. Select Alice or Hugh to see the shared purse, chest contents, last sleeping arrangement and number of nights spent on the floor.
+Alice and Hugh share a home, a purse, a food chest and one bed. They shop for the household and carry food away from home. At bedtime, the first resident to reach the free bed can use it. The other can sleep on the floor. After a recurring shortage, the household can commission Thomas to build another bed. Open **Citizens** to inspect a resident's needs and inventory. Select Alice or Hugh to see the shared purse, chest contents, sleeping arrangements and any open bed order.
 
 Open **Market** and select a good to see daily unit prices, units sold, and failed deals for up to 90 simulation days, including today. **Dump town** overwrites `town-dump.edn` at the repository root with the current database, including citizen memories and the trade ledger.
 

@@ -278,7 +278,7 @@
 
 (defn- citizen-details
   [{:keys [profession needs household sleep-outcome floor-sleep-nights]}]
-  (let [{:keys [coins members needs-bed? bed-site]} household
+  (let [{:keys [coins members needs-bed? bed-site bed-order]} household
         {:keys [night-ms surface reason]} sleep-outcome]
     (str/join
       "\n"
@@ -292,6 +292,12 @@
           [(str "Needs another bed."
                 (when-not bed-site " No room for it.")
                 " Someone slept on the floor on two of three nights.")])
+        (when bed-order
+          [(str "Bed ordered from "
+                (label (:carpenter bed-order))
+                " for "
+                (:coins bed-order)
+                " coins.")])
         (when surface
           [(str "Last sleep: "
                 (label surface)

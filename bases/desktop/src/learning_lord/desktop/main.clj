@@ -192,6 +192,7 @@
    :foraging "foraging",
    :shopping-for-home "shopping for home",
    :stocking-home "using the chest",
+   :building-bed "building a bed",
    :going-home "going home",
    :sleeping "sleeping",
    :idle "idle"})

@@ -1,5 +1,6 @@
 (ns learning-lord.town.simulation
   (:require [datascript.core :as d]
+            [learning-lord.town.construction :as construction]
             [learning-lord.town.food :as food]
             [learning-lord.town.memory :as memory]
             [learning-lord.town.navigation :as navigation]
@@ -356,6 +357,9 @@
                   (when (farming-only? town)
                     (when-let [target (food-target town citizen position)]
                       [:seeking-food target]))))
+              (when-let [job (when-not provision?
+                               (construction/decision town citizen))]
+                [(:activity job) job])
               (when-let [{:keys [activity], :as action}
                            (when-not (farming-only? town)
                              (economy/decision town citizen time provision?))]
@@ -597,6 +601,12 @@
           (let [[next-town next-time]
                   (case (:kind action)
                     :farm (farm-step town citizen action time end)
+                    :build-bed (construction/step town
+                                                  citizen
+                                                  action
+                                                  time
+                                                  end
+                                                  move-towards)
                     :household-stock
                       (if (= position (:position action))
                         [(household/transfer town citizen action) time]
@@ -632,13 +642,19 @@
                        (water-target town citizen position))
                 town (if well town (eat town citizen time))
                 town (update-restocking town (d/entity town entity-id))
+                town (if well
+                       town
+                       (construction/commission-bed town
+                                                    (d/entity town entity-id)
+                                                    time))
                 citizen (d/entity town entity-id)
                 [activity target]
                   (if well [:seeking-water well] (decision town citizen time))
                 deadline (next-decision town citizen time end)
                 destination (:position target)]
             (cond
-              (#{:farm :trade :dress :craft :household-stock} (:kind target))
+              (#{:farm :trade :dress :craft :household-stock :build-bed}
+               (:kind target))
                 (recur (update-citizen town
                                        citizen
                                        {:citizen/action (assoc target

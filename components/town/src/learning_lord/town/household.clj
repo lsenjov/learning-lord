@@ -143,6 +143,14 @@
                       recent-shortage? (assoc :household/needs-bed? true))]))
       town)))
 
+(defn installation-blocker
+  [town room]
+  (some (fn [{:keys [e v]}]
+          (when (and (room/interior? (:bounds room) v)
+                     (not (navigation/route room v (room/outer-door room))))
+            (:citizen/id (d/entity town e))))
+        (d/datoms town :aevt :citizen/position)))
+
 (defn add-bed
   "Add a usable bed to a household's room."
   [town household-id bed-id position]
@@ -165,15 +173,7 @@
                        (room/bed-fits? room position))
           (throw (ex-info "The bed needs a usable site in the household's room"
                           {:household household-id, :position position})))
-        (when-let [blocked (some (fn [{:keys [e v]}]
-                                   (when (and (room/interior? (:bounds room) v)
-                                              (not (navigation/route
-                                                     furnished
-                                                     v
-                                                     (room/outer-door
-                                                       furnished))))
-                                     (:citizen/id (d/entity town e))))
-                                 (d/datoms town :aevt :citizen/position))]
+        (when-let [blocked (installation-blocker town furnished)]
           (throw (ex-info "The bed would block a citizen in the room"
                           {:citizen blocked, :position position})))
         (d/db-with town
@@ -195,6 +195,8 @@
                :needs-bed? (:household/needs-bed? purse false),
                :inventory (:chest/inventory chest {}),
                :costs (:chest/costs chest {})}
+        (:household/bed-order purse) (assoc :bed-order
+                                       (:household/bed-order purse))
         (:household/needs-bed? purse)
           (assoc :bed-site (room/bed-site (room-geometry town)))))))
 
