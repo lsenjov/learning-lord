@@ -70,6 +70,8 @@
                                        sell-prices
                                        0)
         home (get (:citizen/discovered-places citizen) (:citizen/home citizen))
+        work-position
+          (household/workshop-position (household/room-geometry town) home)
         choices
           (keep (fn [target]
                   (let [{:keys [good missing]} (production/next-job target
@@ -92,11 +94,11 @@
                                                                  0))]
                                   (assoc action :plan plan)))
                               (sort (keys missing))))
-                      (when home
+                      (when work-position
                         {:kind :craft,
                          :activity :crafting,
                          :good good,
-                         :position (:position home)}))))
+                         :position work-position}))))
                 ranked)
         confirmed? (fn [{:keys [kind seller workshop]}]
                      (or (= :craft kind)
@@ -148,7 +150,13 @@
                                                        input-cost)]
             [(finish-action town citizen stock basis {}) complete-ms]))
       (not= position (:citizen/position citizen))
-        (move-towards town citizen position time end)
+        (let [[moved next-time] (move-towards town citizen position time end)]
+          (if (and (< time end)
+                   (= (:citizen/position citizen)
+                      (:citizen/position (d/entity moved (:db/id citizen)))))
+            [(d/db-with moved [[:db/retract (:db/id citizen) :citizen/action]])
+             next-time]
+            [moved next-time]))
       (seq (production/missing-inputs good inventory))
         [(d/db-with town [[:db/retract (:db/id citizen) :citizen/action]]) time]
       :else

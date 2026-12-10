@@ -359,15 +359,15 @@
     (is (= :farmer (:seller (:citizen/action (citizen talking :weaver)))))))
 
 (deftest a-wall-ends-an-active-conversation
-  (let [town (with-room (fixture) [4 10.5] [5 10.1])
+  (let [town (with-room (fixture) [3.2 10.5] [5 10.1])
         buyer (citizen town :weaver)
         ceiling (constantly 200)
         action (trade/decision town buyer 0 :flax 1000)
         [talking _] (trade/step town buyer action 0 1000 ceiling)
         moved (d/db-with talking
-                         [{:citizen/id :farmer, :citizen/position [5 9.9]}])
+                         [{:citizen/id :farmer, :citizen/position [5 9.5]}])
         buyer (citizen moved :weaver)
         [result _]
           (trade/step moved buyer (:citizen/action buyer) 1000 2000 ceiling)]
     (is (= [:lost-contact] (mapv :outcome (trade/ledger result))))
-    (is (= [4 10.5] (:citizen/position (citizen result :weaver))))))
+    (is (= [3.2 10.5] (:citizen/position (citizen result :weaver))))))

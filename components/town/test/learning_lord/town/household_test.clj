@@ -2,7 +2,8 @@
   (:require [clojure.test :refer [deftest is testing]]
             [datascript.core :as d]
             [learning-lord.town.household :as household]
-            [learning-lord.town.interface :as town]))
+            [learning-lord.town.interface :as town]
+            [learning-lord.town.room :as room]))
 
 (defn- citizen [db id] (d/entity db [:citizen/id id]))
 (defn- chest [db] (d/entity db [:place/id :alice-chest]))
@@ -44,7 +45,7 @@
                         (town/discovered-places (town/advance ready 100)
                                                 :joan)))))]
     (is (not (contains? (seen [215.0 73.0]) :alice-bed)))
-    (is (contains? (seen [215.0 88.0]) :alice-bed))))
+    (is (contains? (seen [216.0 89.0]) :alice-bed))))
 
 (deftest one-bed-causes-one-floor-sleep
   (let [bedtime (* 16 hour-ms)
@@ -95,7 +96,7 @@
                                (for [id [:alice :hugh]]
                                  {:citizen/id id,
                                   :citizen/position (if (= id bed-winner)
-                                                      [215.0 89.0]
+                                                      [216.0 89.0]
                                                       [224.0 102.0]),
                                   :citizen/hydration [900 time]})))]
     (town/advance ready 30000)))
@@ -145,16 +146,82 @@
     (is (bed-needed? recognized :alice))
     (is (bed-needed? after-gap :hugh))))
 
+(deftest bed-need-reports-a-site-only-when-furniture-stays-accessible
+  (let [db (d/db-with (town/initial-town)
+                      [{:household/id :alice, :household/needs-bed? true}])
+        inspect #(-> (town/inspect-citizen % :alice)
+                     :household)
+        site (:bed-site (inspect db))
+        small-room (d/db-with
+                     db
+                     [{:place/id :alice-home,
+                       :home/room {:bounds [0.0 0.0 2.0 4.0], :door [1.0 4.0]}}
+                      {:place/id :alice-bed, :place/position [0.5 1.0]}
+                      {:place/id :alice-chest, :place/position [1.5 0.5]}])
+        small-layout (household/room-geometry small-room)]
+    (is (some? site))
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo
+                          #"would block a citizen"
+                          (town/add-bed db :alice :second-bed [224.0 102.0])))
+    (is (room/bed-fits? (household/room-geometry db) site))
+    (is (false? (bed-needed? (town/add-bed db :alice :second-bed site) :alice)))
+    (is (every? #(some (partial room/route
+                                small-layout
+                                (room/inner-door small-layout))
+                       (room/access-points small-layout %))
+                (:fixtures small-layout)))
+    (is (nil? (:bed-site (inspect small-room))))
+    (is (:needs-bed? (inspect small-room)))
+    (is (thrown-with-msg?
+          clojure.lang.ExceptionInfo
+          #"needs a usable site"
+          (town/add-bed small-room :alice :second-bed [0.5 3.0])))))
+
+(deftest floor-sleep-remains-indoors-when-a-bed-covers-the-home-marker
+  (let [db (town/add-bed (town/initial-town) :alice :second-bed [228.0 102.0])
+        outside [228.0 124.0]
+        db (d/db-with
+             db
+             [{:citizen/id :alice, :citizen/position outside}
+              {:citizen/id :hugh,
+               :citizen/wake-ms 1000,
+               :citizen/sleep-outcome {:surface :bed, :fixture :alice-bed}}
+              {:citizen/id :joan,
+               :citizen/wake-ms 1000,
+               :citizen/sleep-outcome {:surface :bed, :fixture :second-bed}}])
+        alice (citizen db :alice)
+        home (get (:citizen/discovered-places alice) :alice-home)
+        target (household/sleep-target db alice 0 home)]
+    (is (= :floor (get-in target [:outcome :surface])))
+    (is (room/walkable? (household/room-geometry db) (:position target)))))
+
+(deftest old-positions-and-chest-actions-migrate-to-the-furnished-room
+  (let [old (d/db-with (town/initial-town)
+                       [[:db/retract [:town/id :town] :town/furniture-grid?]
+                        {:citizen/id :alice,
+                         :citizen/position [241.0 89.0],
+                         :citizen/action {:kind :household-stock,
+                                          :position [241.0 89.0]},
+                         :citizen/wake-ms 1000}
+                        {:citizen/id :joan,
+                         :citizen/position [215.0 76.9],
+                         :citizen/wake-ms 1000}])
+        migrated (town/advance old 100)
+        room (household/room-geometry migrated)]
+    (is (room/walkable? room (:citizen/position (citizen migrated :alice))))
+    (is (nil? (:citizen/action (citizen migrated :alice))))
+    (is (= [215.0 76.5] (:citizen/position (citizen migrated :joan))))))
+
 (deftest the-first-citizen-to-reach-the-bed-gets-it
   (let [bedtime (* 16 hour-ms)
         ready (d/db-with (town/initial-town)
                          [{:town/id :town, :town/time-ms bedtime}
                           {:citizen/id :alice,
                            :citizen/hydration [900 bedtime],
-                           :citizen/position [216.0 89.0]}
+                           :citizen/position [217.0 89.0]}
                           {:citizen/id :hugh,
                            :citizen/hydration [900 bedtime]}])]
-    (doseq [[x arrival-ms] [[215.0 0] [215.3 215]]]
+    (doseq [[x arrival-ms] [[216.0 0] [216.3 215]]]
       (let [ready (d/db-with ready
                              [{:citizen/id :hugh, :citizen/position [x 89.0]}])
             coarse (town/advance ready 20000)

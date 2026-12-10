@@ -94,8 +94,10 @@
           locations (for [[id place] (:citizen/discovered-places citizen)
                           :when (and (= profession (:profession place))
                                      (not (contains? (or missed #{}) [id good]))
-                                     (not= id (:citizen/home citizen)))]
-                      {:workshop id, :position (:position place)})
+                                     (not= id (:citizen/home citizen)))
+                          :let [position (homes/workshop-position room place)]
+                          :when position]
+                      {:workshop id, :position position})
           strangers (for [[id point] nearby
                           :when (and (not (contains? people id))
                                      (not (contains? (or missed #{})
@@ -520,12 +522,17 @@
                                                 :lost-contact) time]
       next-turn
         (let [action (assoc action :observed-position seller-position)
-              route [seller-position]
-              remaining (max 0
-                             (- (navigation/distance buyer-position
-                                                     seller-position)
-                                talking-distance))
-              moved (move-towards town buyer route remaining (- stop time))
+              route (navigation/route room buyer-position seller-position)
+              moved (if route
+                      (move-towards town
+                                    buyer
+                                    route
+                                    (navigation/approach-distance
+                                      buyer-position
+                                      route
+                                      talking-distance)
+                                    (- stop time))
+                      town)
               buyer (d/entity moved (:db/id buyer))]
           [(cond (not (in-talking-range? room
                                          (:citizen/position buyer)
@@ -550,11 +557,11 @@
               (let [destination (if seen? seller-position position)
                     stop-distance (if seen? talking-distance 0)
                     route (navigation/route room buyer-position destination)
-                    remaining (max 0
-                                   (- (navigation/route-length buyer-position
-                                                               route)
-                                      stop-distance))]
-                (if (< remaining arrival-tolerance)
+                    remaining (when route
+                                (navigation/approach-distance buyer-position
+                                                              route
+                                                              stop-distance))]
+                (if (or (nil? remaining) (< remaining arrival-tolerance))
                   [(miss town buyer action) time]
                   (let [arrival
                           (+ time (long (Math/ceil (/ remaining speed-per-ms))))

@@ -505,23 +505,25 @@
 
 (defn move-towards
   [town citizen destination time end]
-  (let [position (:citizen/position citizen)
-        route
-          (navigation/route (household/room-geometry town) position destination)
-        distance (navigation/route-length position route)
-        arrival (+ time
-                   (long (Math/ceil (* 1000.0 (/ distance walking-speed)))))
-        next-time (min end arrival)
-        next-position (if (<= arrival end)
-                        destination
-                        (navigation/walk position
-                                         route
-                                         (* walking-speed
-                                            (/ (- next-time time) 1000.0))))]
-    [(update-citizen town
-                     citizen
-                     (assoc (sight town next-position citizen)
-                       :citizen/position next-position)) next-time]))
+  (let [position (:citizen/position citizen)]
+    (if-let [route (navigation/route (household/room-geometry town)
+                                     position
+                                     destination)]
+      (let [distance (navigation/route-length position route)
+            arrival (+ time
+                       (long (Math/ceil (* 1000.0 (/ distance walking-speed)))))
+            next-time (min end arrival)
+            next-position (if (<= arrival end)
+                            destination
+                            (navigation/walk
+                              position
+                              route
+                              (* walking-speed (/ (- next-time time) 1000.0))))]
+        [(update-citizen town
+                         citizen
+                         (assoc (sight town next-position citizen)
+                           :citizen/position next-position)) next-time])
+      [town end])))
 
 (defn- farm-step
   [town citizen
@@ -755,7 +757,11 @@
     (let [start (time-ms town)
           end (+ start elapsed-ms)
           citizens (mapv :db/id (entities town :citizen/id))]
-      (loop [town (migrate-food (migrate-citizens town citizens start)
+      (loop [town (migrate-food (migrate-citizens
+                                  (household/migrate-furniture-grid town
+                                                                    citizens)
+                                  citizens
+                                  start)
                                 citizens
                                 start)
              time start]
