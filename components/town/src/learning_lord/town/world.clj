@@ -4,7 +4,7 @@
             [learning-lord.town.household :as household]
             [learning-lord.town.pricing :as pricing]))
 
-(def ^:private starting-planks 12)
+(def ^:private starting-logs 6)
 
 (def ^:private schema
   {:town/id {:db/unique :db.unique/identity},
@@ -79,20 +79,27 @@
                                 [:agnes :woodcutter [335.0 69.0] 22]))
             town (d/db-with
                    town
-                   (cons
-                     {:town/id :town, :town/scenario scenario}
-                     (mapcat (fn [[name profession position _]]
-                               (let [home (keyword (str (clojure.core/name name)
-                                                        "-home"))]
-                                 (concat [{:place/id home,
-                                           :place/kind :home,
-                                           :place/profession profession,
-                                           :place/position position}
-                                          {:household/id name,
-                                           :household/coins 10000}]
-                                         (when (= profession :farmer)
-                                           (farming/sections name position)))))
-                       residents)))]
+                   (cons {:town/id :town, :town/scenario scenario}
+                         (mapcat
+                           (fn [[name profession position _]]
+                             (let [home (keyword (str (clojure.core/name name)
+                                                      "-home"))]
+                               (concat
+                                 [{:place/id home,
+                                   :place/kind :home,
+                                   :place/profession profession,
+                                   :place/position position}
+                                  {:household/id name, :household/coins 10000}]
+                                 (when (= profession :woodcutter)
+                                   [{:place/id (keyword (str (clojure.core/name
+                                                               name)
+                                                             "-sawbench")),
+                                     :place/kind :sawbench,
+                                     :place/position (update position 0 + 32.0),
+                                     :place/owner name}])
+                                 (when (= profession :farmer)
+                                   (farming/sections name position)))))
+                           residents)))]
         (let [town (d/db-with
                      town
                      (for [[name profession position wear-days] residents
@@ -113,13 +120,13 @@
                                    (farming/sections name position)))
                          :citizen/inventory (cond-> {:roots 8000, :berries 8000}
                                               (= :woodcutter profession)
-                                                (assoc :planks starting-planks))
+                                                (assoc :logs starting-logs))
                          :citizen/costs
                            (cond-> {:roots (/ 8000 15), :berries (/ 8000 30)}
                              (= :woodcutter profession)
-                               (assoc :planks
-                                 (* starting-planks
-                                    (/ (pricing/baseline :planks) 2))))
+                               (assoc :logs
+                                 (* starting-logs
+                                    (/ (pricing/baseline :logs) 2))))
                          :citizen/clothing-until-ms (* wear-days day-ms)
                          :citizen/hydration [thirsty-water-ml 0]
                          :citizen/activity :seeking-water)))]

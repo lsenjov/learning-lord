@@ -83,10 +83,19 @@
     (is (= 10000 (:household/coins (purse cancelled :thomas))))
     (is (= 2 (planks cancelled)))))
 
+(defn- ready-market
+  []
+  (let [time 1800000
+        ready (d/db-with
+                (town/initial-town)
+                (for [name [:alice :hugh :thomas :agnes]]
+                  (cond-> {:citizen/id name, :citizen/hydration [900 0]}
+                    (not= :agnes name) (assoc :citizen/wake-ms (inc time)))))]
+    (d/db-with (town/advance ready time)
+               [{:household/id :alice, :household/needs-bed? true}])))
+
 (deftest an-affordable-bed-need-triggers-a-plank-purchase
-  (let [ready (d/db-with (needs-bed)
-                         (for [name [:alice :hugh :thomas :agnes]]
-                           {:citizen/id name, :citizen/hydration [900 0]}))
+  (let [ready (ready-market)
         buy (fn [db]
               (construction/plank-purchase db (citizen db :thomas) 0 10000))
         unaffordable (d/db-with ready
@@ -106,6 +115,7 @@
                                   (= :accepted (:outcome %)))
                       (town/ledger db)))]
     (is (zero? (planks ready)))
+    (is (= 2 (get (:citizen/inventory (citizen ready :agnes)) :planks)))
     (is (nil? (buy (town/initial-town))))
     (is (nil? (buy unaffordable)))
     (is (nil? (buy no-site)))
@@ -124,9 +134,7 @@
     (is (nil? (order completed)))))
 
 (deftest an-in-flight-plank-purchase-stops-if-the-bed-need-is-filled
-  (let [ready (d/db-with (needs-bed)
-                         (for [name [:alice :hugh :thomas :agnes]]
-                           {:citizen/id name, :citizen/hydration [900 0]}))
+  (let [ready (ready-market)
         shopping (town/advance ready 1)
         helped (town/add-bed shopping :alice :gift [220.0 106.0])
         later (town/advance helped 600000)]

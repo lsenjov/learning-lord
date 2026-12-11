@@ -26,6 +26,7 @@
 
 (def ^:private place-styles
   {:home ["Home" (Color. 248 225 183)],
+   :sawbench ["Sawbench" (Color. 216 181 139)],
    :well ["Well" (Color. 201 228 250)],
    :dry-well ["Dry well" (Color. 223 213 193)],
    :tree ["Tree" (Color. 187 219 170)],
@@ -194,6 +195,7 @@
    :stocking-home "using the chest",
    :building-bed "building a bed",
    :buying-planks "buying planks",
+   :sawing-planks "sawing planks",
    :going-home "going home",
    :sleeping "sleeping",
    :idle "idle"})

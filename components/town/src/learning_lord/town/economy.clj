@@ -10,12 +10,14 @@
             [learning-lord.town.trade :as trade]))
 
 (defn- prices
-  [citizen side]
-  (reduce-kv (fn [result good initial]
-               (assoc result
-                 good (or (trade/remembered-price citizen side good) initial)))
-             {}
-             pricing/starting-prices))
+  ([citizen side] (prices citizen side (keys pricing/starting-prices)))
+  ([citizen side goods]
+   (into {}
+         (map (fn [good] [good
+                          (or (trade/remembered-price citizen side good)
+                              (pricing/starting-prices good)
+                              (pricing/baseline good))]))
+         goods)))
 
 (defn crop-order
   ([citizen time inventory] (crop-order citizen time inventory 0))
@@ -110,6 +112,37 @@
         (first choices)
         (when (seq ranked) {:activity :explore-commerce, :fallback :forage}))))
 
+(defn- usable-workstation?
+  [citizen fixture kind]
+  (and (= kind (:place/kind fixture))
+       (household/usable? citizen {:owner (:place/owner fixture)})))
+
+(defn- plank-job
+  [town citizen]
+  (let [inventory (:citizen/inventory citizen {})
+        {:keys [quantity workstation]} (production/recipes :planks)]
+    (when (and (< (get inventory :planks 0) quantity)
+               (empty? (production/missing-inputs :planks inventory)))
+      (let [room (household/room-geometry town)
+            from (:citizen/position citizen)
+            sites
+              (for [[id {:keys [kind position]}] (:citizen/discovered-places
+                                                   citizen)
+                    :when (= workstation kind)
+                    :let [fixture (d/entity town [:place/id id])]
+                    :when (and (usable-workstation? citizen fixture workstation)
+                               (= position (:place/position fixture)))
+                    :let [distance
+                            (navigation/path-distance room from position)]
+                    :when (< distance ##Inf)]
+                [distance id position])]
+        (when-let [[_ id position] (first (sort sites))]
+          {:kind :craft,
+           :activity :sawing-planks,
+           :good :planks,
+           :workstation id,
+           :position position})))))
+
 (defn decision
   [town citizen time provision?]
   (let [inventory (:citizen/inventory citizen {})
@@ -129,6 +162,8 @@
                                          (balance town citizen)))
           (when (#{:weaver :tailor} (:citizen/profession citizen))
             (craft-or-shop town citizen time))
+          (when (= :woodcutter (:citizen/profession citizen))
+            (plank-job town citizen))
           (when clothes-due? {:activity :explore-commerce})))))
 
 (defn- finish-action
@@ -141,7 +176,8 @@
                      extra)]))
 
 (defn- craft-step
-  [town citizen {:keys [good position complete-ms input-cost], :as action} time
+  [town citizen
+   {:keys [good position complete-ms input-cost workstation], :as action} time
    end move-towards]
   (let [inventory (:citizen/inventory citizen {})
         costs (:citizen/costs citizen {})]
@@ -163,21 +199,27 @@
             [(d/db-with moved [[:db/retract (:db/id citizen) :citizen/action]])
              next-time]
             [moved next-time]))
-      (seq (production/missing-inputs good inventory))
+      (or (seq (production/missing-inputs good inventory))
+          (when-let [kind (:workstation (production/recipes good))]
+            (let [fixture (when workstation
+                            (d/entity town [:place/id workstation]))]
+              (not (and (usable-workstation? citizen fixture kind)
+                        (= position (:place/position fixture)))))))
         [(d/db-with town [[:db/retract (:db/id citizen) :citizen/action]]) time]
-      :else
-        (let [[stock basis cost] (production/commit-inputs inventory
-                                                           costs
-                                                           (prices citizen :buy)
-                                                           good)
-              finish (+ time (* (:hours (production/recipes good)) 3600000))]
-          [(d/db-with town
-                      [{:db/id (:db/id citizen),
-                        :citizen/inventory stock,
-                        :citizen/costs basis,
-                        :citizen/action (assoc action
-                                          :input-cost cost
-                                          :complete-ms finish)}]) time]))))
+      :else (let [{:keys [inputs hours]} (production/recipes good)
+                  [stock basis cost] (production/commit-inputs
+                                       inventory
+                                       costs
+                                       (prices citizen :buy (keys inputs))
+                                       good)
+                  finish (+ time (* hours 3600000))]
+              [(d/db-with town
+                          [{:db/id (:db/id citizen),
+                            :citizen/inventory stock,
+                            :citizen/costs basis,
+                            :citizen/action (assoc action
+                                              :input-cost cost
+                                              :complete-ms finish)}]) time]))))
 
 (defn step
   [town citizen {:keys [kind good plan unit-price-limit activity], :as action}
