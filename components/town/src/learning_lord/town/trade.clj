@@ -56,12 +56,14 @@
 
 (defn- supplier-profession
   [good]
-  (or (:profession (production/recipes good))
-      (when (pos? (food/kcal-per-unit good)) :farmer)))
+  (let [recipe (production/recipes good)]
+    (when (:tradable? recipe true)
+      (or (:profession recipe)
+          (when (pos? (food/kcal-per-unit good)) :farmer)))))
 
 (defn decision
   [town citizen _time good quantity]
-  (when (pos? quantity)
+  (when (and (pos? quantity) (supplier-profession good))
     (let [{:keys [people blocked missed]} (:citizen/trade-memory citizen)
           position (:citizen/position citizen)
           profession (supplier-profession good)

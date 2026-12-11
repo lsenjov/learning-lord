@@ -85,7 +85,7 @@
 
 (defn- ready-market
   []
-  (let [time 1800000
+  (let [time 3600000
         ready (d/db-with
                 (town/initial-town)
                 (for [name [:alice :hugh :thomas :agnes]]

@@ -196,6 +196,7 @@
    :building-bed "building a bed",
    :buying-planks "buying planks",
    :sawing-planks "sawing planks",
+   :cutting-logs "cutting logs",
    :going-home "going home",
    :sleeping "sleeping",
    :idle "idle"})

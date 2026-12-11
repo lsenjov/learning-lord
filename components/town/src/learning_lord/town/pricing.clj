@@ -13,12 +13,15 @@
                      0
                      inputs))
        quantity)
-    (get {:roots 2/15, :berries 1/15, :logs 10} good 0)))
+    (get {:roots 2/15, :berries 1/15} good 0)))
 
 (def starting-prices
   (into {}
         (map (fn [good] [good (baseline good)]))
-        (concat (keys production/recipes) [:roots :berries])))
+        (concat (for [[good recipe] production/recipes
+                      :when (:tradable? recipe true)]
+                  good)
+                [:roots :berries])))
 
 (defn seller-floor
   [inventory costs good quantity]

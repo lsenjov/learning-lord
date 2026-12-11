@@ -117,16 +117,12 @@
   (and (= kind (:place/kind fixture))
        (household/usable? citizen {:owner (:place/owner fixture)})))
 
-(defn- plank-job
-  [town citizen]
-  (let [inventory (:citizen/inventory citizen {})
-        {:keys [quantity workstation]} (production/recipes :planks)]
-    (when (and (< (get inventory :planks 0) quantity)
-               (empty? (production/missing-inputs :planks inventory)))
-      (let [room (household/room-geometry town)
-            from (:citizen/position citizen)
-            sites
-              (for [[id {:keys [kind position]}] (:citizen/discovered-places
+(defn- workstation-job
+  [town citizen good activity]
+  (let [{:keys [workstation]} (production/recipes good)
+        room (household/room-geometry town)
+        from (:citizen/position citizen)
+        sites (for [[id {:keys [kind position]}] (:citizen/discovered-places
                                                    citizen)
                     :when (= workstation kind)
                     :let [fixture (d/entity town [:place/id id])]
@@ -136,12 +132,22 @@
                             (navigation/path-distance room from position)]
                     :when (< distance ##Inf)]
                 [distance id position])]
-        (when-let [[_ id position] (first (sort sites))]
-          {:kind :craft,
-           :activity :sawing-planks,
-           :good :planks,
-           :workstation id,
-           :position position})))))
+    (when-let [[_ id position] (first (sort sites))]
+      {:kind :craft,
+       :activity activity,
+       :good good,
+       :workstation id,
+       :position position})))
+
+(defn- woodcutter-job
+  [town citizen]
+  (let [inventory (:citizen/inventory citizen {})
+        {:keys [quantity]} (production/recipes :planks)]
+    (when (< (get inventory :planks 0) quantity)
+      (if (contains? (production/missing-inputs :planks inventory) :logs)
+        (or (workstation-job town citizen :logs :cutting-logs)
+            {:activity :explore-forest})
+        (workstation-job town citizen :planks :sawing-planks)))))
 
 (defn decision
   [town citizen time provision?]
@@ -163,7 +169,7 @@
           (when (#{:weaver :tailor} (:citizen/profession citizen))
             (craft-or-shop town citizen time))
           (when (= :woodcutter (:citizen/profession citizen))
-            (plank-job town citizen))
+            (woodcutter-job town citizen))
           (when clothes-due? {:activity :explore-commerce})))))
 
 (defn- finish-action
@@ -212,7 +218,7 @@
                                        costs
                                        (prices citizen :buy (keys inputs))
                                        good)
-                  finish (+ time (* hours 3600000))]
+                  finish (+ time (long (* hours 3600000)))]
               [(d/db-with town
                           [{:db/id (:db/id citizen),
                             :citizen/inventory stock,

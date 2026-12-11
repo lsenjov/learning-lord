@@ -1,10 +1,7 @@
 (ns learning-lord.town.world
   (:require [datascript.core :as d]
             [learning-lord.town.farming :as farming]
-            [learning-lord.town.household :as household]
-            [learning-lord.town.pricing :as pricing]))
-
-(def ^:private starting-logs 6)
+            [learning-lord.town.household :as household]))
 
 (def ^:private schema
   {:town/id {:db/unique :db.unique/identity},
@@ -118,15 +115,9 @@
                                                                   section)}]))
                                  (when (= profession :farmer)
                                    (farming/sections name position)))
-                         :citizen/inventory (cond-> {:roots 8000, :berries 8000}
-                                              (= :woodcutter profession)
-                                                (assoc :logs starting-logs))
-                         :citizen/costs
-                           (cond-> {:roots (/ 8000 15), :berries (/ 8000 30)}
-                             (= :woodcutter profession)
-                               (assoc :logs
-                                 (* starting-logs
-                                    (/ (pricing/baseline :logs) 2))))
+                         :citizen/inventory {:roots 8000, :berries 8000}
+                         :citizen/costs {:roots (/ 8000 15),
+                                         :berries (/ 8000 30)}
                          :citizen/clothing-until-ms (* wear-days day-ms)
                          :citizen/hydration [thirsty-water-ml 0]
                          :citizen/activity :seeking-water)))]

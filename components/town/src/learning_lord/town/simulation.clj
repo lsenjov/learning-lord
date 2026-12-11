@@ -364,6 +364,9 @@
                            (when-not (farming-only? town)
                              (economy/decision town citizen time provision?))]
                 (case activity
+                  :explore-forest
+                    (when-let [target (explore-target town citizen position)]
+                      [:exploring target])
                   :explore-commerce
                     (if-let [target (explore-target town citizen position)]
                       [:exploring target]
