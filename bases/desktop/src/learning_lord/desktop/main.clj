@@ -193,6 +193,7 @@
    :shopping-for-home "shopping for home",
    :stocking-home "using the chest",
    :building-bed "building a bed",
+   :buying-planks "buying planks",
    :going-home "going home",
    :sleeping "sleeping",
    :idle "idle"})

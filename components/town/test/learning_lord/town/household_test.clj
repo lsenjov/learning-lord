@@ -25,7 +25,7 @@
     (is (= (:household alice) (:household hugh)))
     (is (= #{:alice :hugh} (set (get-in alice [:household :members]))))
     (is (= 20000 (get-in alice [:household :coins])))
-    (is (= 70000 (reduce + (vals (town/household-balances db)))))
+    (is (= 80000 (reduce + (vals (town/household-balances db)))))
     (is (= #{:alice :hugh}
            (set (map :name
                   (filter #(= :alice (:household %)) (town/peasants db))))))

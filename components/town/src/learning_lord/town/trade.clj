@@ -57,6 +57,7 @@
 (defn- supplier-profession
   [good]
   (or (:profession (production/recipes good))
+      (when (= :planks good) :woodcutter)
       (when (pos? (food/kcal-per-unit good)) :farmer)))
 
 (defn decision

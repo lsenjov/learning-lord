@@ -1,8 +1,10 @@
 (ns learning-lord.town.world
   (:require [datascript.core :as d]
-            [learning-lord.town.construction :as construction]
             [learning-lord.town.farming :as farming]
-            [learning-lord.town.household :as household]))
+            [learning-lord.town.household :as household]
+            [learning-lord.town.pricing :as pricing]))
+
+(def ^:private starting-planks 12)
 
 (def ^:private schema
   {:town/id {:db/unique :db.unique/identity},
@@ -72,8 +74,9 @@
                                [:hugh :weaver [330.0 181.0] 12]
                                [:edith :tailor [165.0 208.0] 15]
                                [:robert :tailor [426.0 220.0] 18]]
-                        (= scenario :households) (conj [:thomas :carpenter
-                                                        [313.0 62.0] 20]))
+                        (= scenario :households)
+                          (conj [:thomas :carpenter [313.0 62.0] 20]
+                                [:agnes :woodcutter [335.0 69.0] 22]))
             town (d/db-with
                    town
                    (cons
@@ -109,15 +112,14 @@
                                  (when (= profession :farmer)
                                    (farming/sections name position)))
                          :citizen/inventory (cond-> {:roots 8000, :berries 8000}
-                                              (= :carpenter profession)
-                                                (assoc :planks
-                                                  construction/planks-per-bed))
-                         :citizen/costs (cond-> {:roots (/ 8000 15),
-                                                 :berries (/ 8000 30)}
-                                          (= :carpenter profession)
-                                            (assoc :planks
-                                              (* construction/plank-cost
-                                                 construction/planks-per-bed)))
+                                              (= :woodcutter profession)
+                                                (assoc :planks starting-planks))
+                         :citizen/costs
+                           (cond-> {:roots (/ 8000 15), :berries (/ 8000 30)}
+                             (= :woodcutter profession)
+                               (assoc :planks
+                                 (* starting-planks
+                                    (/ (pricing/baseline :planks) 2))))
                          :citizen/clothing-until-ms (* wear-days day-ms)
                          :citizen/hydration [thirsty-water-ml 0]
                          :citizen/activity :seeking-water)))]

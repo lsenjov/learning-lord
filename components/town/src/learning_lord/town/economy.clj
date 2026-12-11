@@ -1,5 +1,6 @@
 (ns learning-lord.town.economy
   (:require [datascript.core :as d]
+            [learning-lord.town.construction :as construction]
             [learning-lord.town.food :as food]
             [learning-lord.town.goods :as goods]
             [learning-lord.town.household :as household]
@@ -121,6 +122,11 @@
             (if (pos? (get inventory :garment 0))
               {:kind :dress, :activity :dressing}
               (purchase town citizen time :garment 1)))
+          (when (= :carpenter (:citizen/profession citizen))
+            (construction/plank-purchase town
+                                         citizen
+                                         time
+                                         (balance town citizen)))
           (when (#{:weaver :tailor} (:citizen/profession citizen))
             (craft-or-shop town citizen time))
           (when clothes-due? {:activity :explore-commerce})))))
@@ -174,23 +180,30 @@
                                           :complete-ms finish)}]) time]))))
 
 (defn step
-  [town citizen {:keys [kind good plan], :as action} time end move-towards]
+  [town citizen {:keys [kind good plan unit-price-limit activity], :as action}
+   time end move-towards]
   (case kind
-    :trade (trade/step town
-                       citizen
-                       action
-                       time
-                       end
-                       (fn [quantity]
-                         (if plan
-                           (pricing/bid-limit good
-                                              quantity
-                                              plan
-                                              (prices citizen :buy)
-                                              (prices citizen :sell)
-                                              (balance town citizen))
-                           (min (balance town citizen)
-                                (* quantity (personal-limit citizen good))))))
+    :trade (if (and (= :buying-planks activity)
+                    (not (construction/bed-demand? town citizen)))
+             [(d/db-with town [[:db/retract (:db/id citizen) :citizen/action]])
+              time]
+             (trade/step town
+                         citizen
+                         action
+                         time
+                         end
+                         (fn [quantity]
+                           (if plan
+                             (pricing/bid-limit good
+                                                quantity
+                                                plan
+                                                (prices citizen :buy)
+                                                (prices citizen :sell)
+                                                (balance town citizen))
+                             (min (balance town citizen)
+                                  (* quantity
+                                     (or unit-price-limit
+                                         (personal-limit citizen good))))))))
     :craft (craft-step town citizen action time end move-towards)
     :dress (let [[stock basis] (goods/remove-stock (:citizen/inventory citizen)
                                                    (:citizen/costs citizen {})

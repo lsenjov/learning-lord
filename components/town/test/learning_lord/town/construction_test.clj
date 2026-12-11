@@ -14,8 +14,17 @@
   (d/db-with (town/initial-town)
              [{:household/id :alice, :household/needs-bed? true}]))
 
+(defn- stocked-carpenter
+  [db]
+  (let [thomas (citizen db :thomas)]
+    (d/db-with db
+               [{:citizen/id :thomas,
+                 :citizen/inventory (assoc (:citizen/inventory thomas)
+                                      :planks 2),
+                 :citizen/costs (assoc (:citizen/costs thomas) :planks 20)}])))
+
 (deftest the-order-reserves-money-for-food-and-is-shared
-  (let [short (d/db-with (needs-bed)
+  (let [short (d/db-with (stocked-carpenter (needs-bed))
                          [{:citizen/id :alice, :citizen/inventory {}}
                           {:citizen/id :hugh, :citizen/inventory {}}
                           {:household/id :alice, :household/coins 1379}])
@@ -35,7 +44,7 @@
 
 (deftest a-bed-commission-installs-and-settles-once
   (let [ready (d/db-with
-                (needs-bed)
+                (stocked-carpenter (needs-bed))
                 (concat [{:citizen/id :thomas, :citizen/position [228.0 124.0]}]
                         (for [name [:alice :hugh :thomas]]
                           {:citizen/id name, :citizen/hydration [900 0]})))
@@ -73,3 +82,56 @@
     (is (= 20000 (:household/coins (purse cancelled :alice))))
     (is (= 10000 (:household/coins (purse cancelled :thomas))))
     (is (= 2 (planks cancelled)))))
+
+(deftest an-affordable-bed-need-triggers-a-plank-purchase
+  (let [ready (d/db-with (needs-bed)
+                         (for [name [:alice :hugh :thomas :agnes]]
+                           {:citizen/id name, :citizen/hydration [900 0]}))
+        buy (fn [db]
+              (construction/plank-purchase db (citizen db :thomas) 0 10000))
+        unaffordable (d/db-with ready
+                                [{:household/id :alice, :household/coins 99}])
+        no-site (d/db-with ready
+                           [{:place/id :alice-home,
+                             :home/room (assoc (:home/room (d/entity
+                                                             ready
+                                                             [:place/id
+                                                              :alice-home]))
+                                          :door-width 0.5)}])
+        ordered (town/advance ready 600000)
+        bed (:bed (order ordered))
+        completed (town/advance ordered 7200000)
+        purchases (fn [db]
+                    (filter #(and (= :planks (:good %))
+                                  (= :accepted (:outcome %)))
+                      (town/ledger db)))]
+    (is (zero? (planks ready)))
+    (is (nil? (buy (town/initial-town))))
+    (is (nil? (buy unaffordable)))
+    (is (nil? (buy no-site)))
+    (is (= 20000 (:household/coins (purse ready :alice))))
+    (is (nil? (order ready)))
+    (is (= [[:thomas :agnes 2 20]]
+           (mapv (juxt :buyer :seller :quantity :coins) (purchases ordered))))
+    (is (= 2 (planks ordered)))
+    (is (some? bed))
+    (is (= 19900 (:household/coins (purse ordered :alice))))
+    (is (= :bed (:place/kind (d/entity completed [:place/id bed]))))
+    (is (zero? (planks completed)))
+    (is (= 10080 (:household/coins (purse completed :thomas))))
+    (is (= 10020 (:household/coins (purse completed :agnes))))
+    (is (= (purchases ordered) (purchases completed)))
+    (is (nil? (order completed)))))
+
+(deftest an-in-flight-plank-purchase-stops-if-the-bed-need-is-filled
+  (let [ready (d/db-with (needs-bed)
+                         (for [name [:alice :hugh :thomas :agnes]]
+                           {:citizen/id name, :citizen/hydration [900 0]}))
+        shopping (town/advance ready 1)
+        helped (town/add-bed shopping :alice :gift [220.0 106.0])
+        later (town/advance helped 600000)]
+    (is (= :buying-planks
+           (:activity (:citizen/action (citizen shopping :thomas)))))
+    (is (zero? (planks later)))
+    (is (= 10000 (:household/coins (purse later :thomas))))
+    (is (not-any? #(= :planks (:good %)) (town/ledger later)))))

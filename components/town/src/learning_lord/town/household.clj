@@ -115,7 +115,7 @@
 
 (defn- chest [town citizen] (first (usable-fixtures town citizen :chest)))
 
-(defn- members
+(defn members
   [town household-id]
   (->> (d/datoms town :aevt :citizen/household)
        (keep #(when (= household-id (:v %)) (d/entity town (:e %))))))
