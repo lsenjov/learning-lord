@@ -517,7 +517,7 @@
         seller (when seller-id (d/entity town [:citizen/id seller-id]))
         buyer-position (:citizen/position buyer)
         room (homes/room-geometry town)
-        stop (when next-turn (min end next-turn))
+        stop (when next-turn (max time (min end next-turn)))
         seller-position (when-let [current (:citizen/position seller)]
                           (if next-turn
                             (position-at room

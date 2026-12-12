@@ -78,12 +78,13 @@
       (is (= [nil (+ dawn-ms hour-ms)] (field awake :citizen/wake-ms))))))
 
 (deftest breakfast-starts-on-arrival-and-lasts-fifteen-minutes
-  (let [db (unfurnished (ready {:roots 1200} {} {}))
-        ;; Hugh starts seven meters from the meeting point and walks at 1.4
+  (let [db (d/db-with (unfurnished (ready {:roots 1200} {} {}))
+                      [{:citizen/id :hugh, :citizen/position [232.5 102.0]}])
+        ;; Hugh starts 4.5 meters from the meeting point and walks at 1.4
         ;; m/s.
-        walking (town/advance db 5000)
+        walking (town/advance db 3215)
         served (town/advance walking 1)
-        fine (town/advance (nth (iterate town/tick db) 50) 1)
+        fine (town/advance (nth (iterate town/tick db) 32) 16)
         last-ms (town/advance served (dec (* 15 minute-ms)))
         finished (town/advance last-ms 1)]
     (is (= [{:roots 1200} {}] (field walking :citizen/inventory)))
@@ -149,7 +150,7 @@
 
 (deftest breakfast-can-draw-from-two-reachable-stores
   (let [db (-> (ready {} {} {:roots 400})
-               (town/add-object :alice :wardrobe :wardrobe [249.0 100.0])
+               (town/add-object :alice :wardrobe :wardrobe [227.0 100.0])
                (d/db-with [{:place/id :wardrobe,
                             :chest/inventory {:roots 800},
                             :chest/costs {:roots 800}}]))

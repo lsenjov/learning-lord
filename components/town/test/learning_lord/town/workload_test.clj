@@ -126,7 +126,10 @@
   (doseq [[buyer carpenter] [[:alice :thomas] [:thomas :alice]]]
     (let [start (- midnight-ms 500)
           db (d/db-with
-               (town/initial-town)
+               (d/db-with (town/initial-town)
+                          (for [id [:joan :will :robert :edith :agnes]]
+                            {:citizen/id id,
+                             :citizen/wake-ms (+ midnight-ms hour-ms)}))
                [{:town/id :town, :town/time-ms start}
                 {:citizen/id :hugh, :citizen/wake-ms (+ midnight-ms hour-ms)}
                 {:citizen/id buyer,

@@ -110,9 +110,16 @@
                 :next-turn 20000,
                 :turns
                   [{:side :seller, :action :offer, :coins 100, :time-ms 10000}]}
+        [late t] (trade/step town
+                             (citizen town :weaver)
+                             (assoc action :observed-position [0 0])
+                             21000
+                             21000
+                             nil)
         [sold _] (trade/step town (citizen town :weaver) action 19000 20000 nil)
         [settled _]
           (trade/step sold (citizen sold :other) action 19000 20000 nil)]
+    (is (= 21000 t (:time-ms (last (trade/ledger late)))))
     (is (= [:accepted :unavailable-at-settlement]
            (mapv :outcome (trade/ledger settled))))
     (is (= 1000 (get (:citizen/inventory (citizen settled :weaver)) :flax)))

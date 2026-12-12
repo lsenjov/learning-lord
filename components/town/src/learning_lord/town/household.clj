@@ -6,58 +6,51 @@
             [learning-lord.town.navigation :as navigation]
             [learning-lord.town.room :as room]))
 
-(def ^:private home-id :alice-home)
-(def ^:private owner :alice)
+(defn- furnish
+  [town owner]
+  (let [home (:citizen/home (d/entity town [:citizen/id owner]))
+        [x y] (:place/position (d/entity town [:place/id home]))
+        shared? (= owner :alice)
+        [w h] (if shared? [6 4] [4 3])
+        furniture (if shared?
+                    [[:bed -4 -2] [:chest -4 1.5] [:loom 3 -2] [:table 1 1]
+                     [:chair -0.5 1] [:chair 2.5 1 :hugh]]
+                    [[:bed -2.5 -1] [:chest -2.5 1.5] [:table 2 -1]
+                     [:chair 0.5 -1]])]
+    (into [{:place/id home,
+            :place/owner owner,
+            :home/room {:bounds [(- x w) (- y h) (+ x w) (+ y h)],
+                        :door [x (+ y h)]}}
+           {:household/id owner, :household/home home}]
+          (for [[kind dx dy resident] furniture]
+            (cond-> {:place/id (keyword (str (name (or resident owner))
+                                             "-"
+                                             (name kind))),
+                     :place/kind kind,
+                     :place/position [(+ x dx) (+ y dy)],
+                     :place/owner owner,
+                     :fixture/home home}
+              (= kind :chest) (assoc :chest/inventory
+                                {} :chest/costs
+                                {}))))))
 
 (defn install
   [town]
-  (d/db-with
-    town
-    [[:db/retractEntity [:place/id :hugh-home]]
-     [:db/retractEntity [:household/id :hugh]]
-     {:town/id :town, :town/room-home home-id, :town/furniture-grid? true}
-     {:place/id home-id,
-      :place/position [228.0 102.0],
-      :place/owner owner,
-      :home/room {:bounds [202.0 77.0 254.0 118.0], :door [228.0 118.0]}}
-     {:household/id owner, :household/home home-id, :household/coins 20000}
-     {:citizen/id :alice, :citizen/position [224.0 102.0]}
-     {:citizen/id :hugh,
-      :citizen/position [235.0 102.0],
-      :citizen/home home-id,
-      :citizen/household owner}
-     {:place/id :alice-loom,
-      :place/kind :loom,
-      :place/position [246.0 83.0],
-      :place/owner owner,
-      :fixture/home home-id}
-     {:place/id :alice-table,
-      :place/kind :table,
-      :place/position [232.0 95.0],
-      :place/owner owner,
-      :fixture/home home-id}
-     {:place/id :alice-chair,
-      :place/kind :chair,
-      :place/position [230.5 95.0],
-      :place/owner owner,
-      :fixture/home home-id}
-     {:place/id :hugh-chair,
-      :place/kind :chair,
-      :place/position [233.5 95.0],
-      :place/owner owner,
-      :fixture/home home-id}
-     {:place/id :alice-chest,
-      :place/kind :chest,
-      :place/position [241.0 89.0],
-      :place/owner owner,
-      :fixture/home home-id,
-      :chest/inventory {},
-      :chest/costs {}}
-     {:place/id :alice-bed,
-      :place/kind :bed,
-      :place/position [215.0 89.0],
-      :place/owner owner,
-      :fixture/home home-id}]))
+  (let [shared (d/db-with town
+                          [[:db/retractEntity [:place/id :hugh-home]]
+                           [:db/retractEntity [:household/id :hugh]]
+                           {:town/id :town,
+                            :town/room-home :alice-home,
+                            :town/furniture-grid? true}
+                           {:household/id :alice, :household/coins 20000}
+                           {:citizen/id :alice, :citizen/position [226.0 101.5]}
+                           {:citizen/id :hugh,
+                            :citizen/position [232.5 104.5],
+                            :citizen/home :alice-home,
+                            :citizen/household :alice}])]
+    (d/db-with shared
+               (mapcat #(furnish shared (:v %))
+                 (d/datoms shared :aevt :household/id)))))
 
 (defn- fixtures
   [town home]
@@ -522,17 +515,22 @@
   [town citizen chest]
   (let [pack (pack-kcal citizen)
         stored (food/carried-kcal (:chest/inventory chest))
+        residents (members town (:citizen/household citizen))
         hungry-member? (some #(and (not= (:db/id citizen) (:db/id %))
                                    (< (pack-kcal %) 2400))
-                             (members town (:citizen/household citizen)))
+                             residents)
         minimum (if (and hungry-member? (< stored 2400)) 2400 4800)]
     (cond (and (< pack 2400) (pos? stored)) [:withdraw (- 4800 pack)]
-          (>= (- pack minimum) 1) [:deposit (- pack minimum)])))
+          ;; Only shared meals need deposits. Traders sell surplus from
+          ;; their packs.
+          (and (next residents) (>= (- pack minimum) 1)) [:deposit
+                                                          (- pack minimum)])))
 
 (defn missing-storage?
   [town citizen]
   (and (managed? town citizen)
        (>= (pack-kcal citizen) 4801)
+       (next (members town (:citizen/household citizen)))
        (not-any? #(workstation-position town citizen %) (stores town citizen))))
 
 (defn stock-target

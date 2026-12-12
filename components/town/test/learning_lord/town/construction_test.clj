@@ -67,10 +67,10 @@
         waiting (town/advance blocked (- finish (town/time-ms blocked)))
         cleared (d/db-with waiting
                            [{:citizen/id :hugh,
-                             :citizen/position [235.0 102.0]}])
+                             :citizen/position [232.5 104.5]}])
         completed (town/advance cleared 60000)
         later (town/advance completed 60000)
-        other-bed (town/add-bed working :alice :gift [220.0 106.0])
+        other-bed (town/add-bed working :alice :gift [227.0 100.0])
         cancelled (town/advance other-bed 1000)]
     (is (= :build-bed (:kind (:citizen/action (citizen working :thomas)))))
     (is (= 19900 (:household/coins (purse working :alice))))
@@ -156,7 +156,7 @@
 (deftest an-in-flight-plank-purchase-stops-if-the-bed-need-is-filled
   (let [ready (ready-market)
         shopping (town/advance ready 1)
-        helped (town/add-bed shopping :alice :gift [220.0 106.0])
+        helped (town/add-bed shopping :alice :gift [227.0 100.0])
         later (town/advance helped 600000)]
     (is (= :buying-planks
            (:activity (:citizen/action (citizen shopping :thomas)))))
@@ -288,6 +288,6 @@
         ready (reduce #(household/record-shortage %1 :alice :chair %2)
                 db
                 [1 2 2 3 3])
-        resolved (town/add-object ready :alice :new-chair :chair [233.5 95.0])]
+        resolved (town/add-object ready :alice :new-chair :chair [230.5 103.0])]
     (is (= 3 (household/shortage-days (purse ready :alice) :chair)))
     (is (zero? (household/shortage-days (purse resolved :alice) :chair)))))
