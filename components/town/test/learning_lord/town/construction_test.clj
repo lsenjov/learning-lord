@@ -132,7 +132,7 @@
                                   (= :accepted (:outcome %)))
                       (town/ledger db)))]
     (is (zero? (planks ready)))
-    (is (= 2 (get (:citizen/inventory (citizen ready :agnes)) :planks)))
+    (is (= 2 (get (household/stock ready (citizen ready :agnes)) :planks)))
     (is (nil? (buy (town/initial-town))))
     (is (nil? (buy ready)))
     (is (nil? (order (book unaffordable))))

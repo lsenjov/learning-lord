@@ -147,6 +147,7 @@
         tx (cond-> [{:db/id (:db/id field), :field/state next-state}
                     [:db/retract (:db/id citizen) :citizen/action]]
              (= job :harvest) (conj {:db/id (:db/id citizen),
+                                     :citizen/deposit (:crop state),
                                      :citizen/inventory inventory,
                                      :citizen/costs costs}))
         town (d/db-with town tx)]

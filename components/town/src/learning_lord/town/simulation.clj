@@ -290,13 +290,14 @@
 
 (defn- food-target
   [town citizen position]
-  (let [room (household/room-geometry town)]
-    (or (first (sort-by
-                 (juxt #(navigation/path-distance room position (:position %))
-                       :id)
-                 (filter #(= :forest (:kind %))
-                   (vals (:citizen/discovered-places citizen)))))
-        (explore-target town citizen position))))
+  (when (>= (goods/pack-space citizen :roots) (goods/weight food/harvest))
+    (let [room (household/room-geometry town)]
+      (or (first (sort-by
+                   (juxt #(navigation/path-distance room position (:position %))
+                         :id)
+                   (filter #(= :forest (:kind %))
+                     (vals (:citizen/discovered-places citizen)))))
+          (explore-target town citizen position)))))
 
 (defn- walking-ms
   [distance]
@@ -332,9 +333,26 @@
                    (first (economy/crop-order
                             citizen
                             time
-                            (farming/expected-inventory citizen)
+                            (merge-with +
+                                        (farming/expected-inventory citizen)
+                                        (household/storage-total
+                                          town
+                                          citizen
+                                          :chest/inventory))
                             (expected-hauling-hours citizen well travel-ms)))))]
-      (let [job (farming/choose citizen time well travel-ms provision? crop)
+      (let [citizen
+              (assoc (into {} citizen)
+                :citizen/fields
+                  (into {}
+                        (remove
+                          (fn [[_ {:keys [state]}]]
+                            (and (:crop state)
+                                 (= farming/maturity-ms
+                                    (:growth (farming/project state time)))
+                                 (> (farming/yields (:crop state))
+                                    (goods/pack-space citizen (:crop state))))))
+                        (:citizen/fields citizen)))
+            job (farming/choose citizen time well travel-ms provision? crop)
             dry-field (when (and (not well) (not provision?))
                         (farming/choose citizen
                                         time
@@ -812,6 +830,10 @@
                        time
                        next-time
                        (cond (< time (:ordered-ms action time)) :idle
+                             (or (and (= :collect (:kind action))
+                                      (= :planks (:good action)))
+                                 (= :planks (:fetch action)))
+                               :buying-planks
                              (= :trade (:kind action)) (:activity action)
                              :else (:kind action)))
                      next-time)))
@@ -824,12 +846,17 @@
                                              (min end next-time)
                                              :foraging)]
                    (if (<= next-time end)
-                     (recur (harvest town
-                                     citizen
-                                     forest-id
-                                     next-time
-                                     (= batch 1)
-                                     (= next-time (+ started food/block-ms)))
+                     (recur (if (< (goods/pack-space citizen :roots)
+                                   (goods/weight food/harvest))
+                              (d/db-with town
+                                         [[:db/retract entity-id
+                                           :citizen/foraging]])
+                              (harvest town
+                                       citizen
+                                       forest-id
+                                       next-time
+                                       (= batch 1)
+                                       (= next-time (+ started food/block-ms))))
                             next-time)
                      town))
         ;; Publish every carpenter's rate together before any midnight

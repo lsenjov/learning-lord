@@ -56,8 +56,8 @@
 (defn- craft-or-shop
   [town citizen time]
   (let [profession (:citizen/profession citizen)
-        inventory (:citizen/inventory citizen {})
-        costs (:citizen/costs citizen {})
+        inventory (household/stock town citizen)
+        costs (household/stock-costs town citizen)
         buy-prices (prices citizen :buy)
         sell-prices (prices citizen :sell)
         ranked (production/ranked-jobs profession
@@ -92,20 +92,26 @@
                                                 (get quantities material 0))]
                               (assoc action :plan plan)))
                           (sort (keys missing))))
-                  (if (:workstation (production/recipes good))
-                    (workstation-job
-                      town
-                      citizen
-                      good
-                      (if (= good :cloth) :weaving-cloth :crafting))
-                    (when work-position
-                      {:kind :craft,
-                       :activity :crafting,
-                       :good good,
-                       :position work-position})))))
+                  (if-let [needed (seq (production/missing-inputs
+                                         good
+                                         (:citizen/inventory citizen {})))]
+                    (some (fn [[input n]]
+                            (household/fetch town citizen input n))
+                          needed)
+                    (if (:workstation (production/recipes good))
+                      (workstation-job
+                        town
+                        citizen
+                        good
+                        (if (= good :cloth) :weaving-cloth :crafting))
+                      (when work-position
+                        {:kind :craft,
+                         :activity :crafting,
+                         :good good,
+                         :position work-position}))))))
             ranked)
         confirmed? (fn [{:keys [kind seller workshop]}]
-                     (or (= :craft kind)
+                     (or (#{:craft :household-stock} kind)
                          workshop
                          (get-in (:citizen/trade-memory citizen)
                                  [:people seller])))]
@@ -168,16 +174,18 @@
 
 (defn- woodcutter-job
   [town citizen]
-  (let [inventory (:citizen/inventory citizen {})]
+  (let [inventory (household/stock town citizen)]
     (when (needs-planks? inventory)
-      (if (contains? (production/missing-inputs :planks inventory) :logs)
-        (or (workstation-job town citizen :logs :cutting-logs)
-            {:activity :explore-forest})
-        (workstation-job town citizen :planks :sawing-planks)))))
+      (cond (pos? (:logs (:citizen/inventory citizen) 0))
+              (workstation-job town citizen :planks :sawing-planks)
+            (pos? (:logs inventory 0)) (household/fetch town citizen :logs 1)
+            (pos? (goods/pack-space citizen :logs))
+              (or (workstation-job town citizen :logs :cutting-logs)
+                  {:activity :explore-forest})))))
 
 (defn missing-workstation
   [town citizen]
-  (let [inventory (:citizen/inventory citizen {})]
+  (let [inventory (household/stock town citizen)]
     (cond (and (= :weaver (:citizen/profession citizen))
                (>= (:thread inventory 0)
                    (get-in production/recipes [:cloth :inputs :thread]))
@@ -209,7 +217,8 @@
       (or (when clothes-due?
             (if (pos? (get inventory :garment 0))
               {:kind :dress, :activity :dressing}
-              (purchase town citizen time :garment 1)))
+              (or (household/fetch town citizen :garment 1)
+                  (purchase town citizen time :garment 1))))
           (when (= :carpenter (:citizen/profession citizen))
             (construction/plank-purchase town
                                          citizen
@@ -245,7 +254,14 @@
                                                        (prices citizen :buy)
                                                        good
                                                        input-cost)]
-            [(cond-> (finish-action town citizen stock basis {})
+            [(cond-> (finish-action town
+                                    citizen
+                                    stock
+                                    basis
+                                    (if (and (not= good :logs)
+                                             (household/managed? town citizen))
+                                      {:citizen/deposit good}
+                                      {}))
                ;; Later citizens can still be at the beginning of this
                ;; slice.
                (and workstation
@@ -303,6 +319,7 @@
   [town citizen {:keys [kind good plan activity], :as action} time end
    move-towards]
   (case kind
+    :collect (trade/collect town citizen action time end move-towards)
     :trade (if (= :buying-planks activity)
              (construction/step-purchase town citizen action time end)
              (trade/step town

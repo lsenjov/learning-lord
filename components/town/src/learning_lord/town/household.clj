@@ -48,9 +48,18 @@
                             :citizen/position [232.5 104.5],
                             :citizen/home :alice-home,
                             :citizen/household :alice}])]
-    (d/db-with shared
-               (mapcat #(furnish shared (:v %))
-                 (d/datoms shared :aevt :household/id)))))
+    (d/db-with
+      shared
+      (concat
+        (mapcat #(furnish shared (:v %)) (d/datoms shared :aevt :household/id))
+        (mapcat (fn [owner] [{:citizen/id owner,
+                              :citizen/inventory {:roots 4800},
+                              :citizen/costs {:roots 320}}
+                             {:place/id (keyword (str (name owner) "-chest")),
+                              :chest/inventory {:roots 3200, :berries 8000},
+                              :chest/costs {:roots (/ 3200 15),
+                                            :berries (/ 8000 30)}}])
+          [:agnes :thomas])))))
 
 (defn- fixtures
   [town home]
@@ -158,13 +167,13 @@
 
 (def storage? #{:chest :wardrobe})
 
-(defn- stores
+(defn stores
   [town citizen]
   (filter #(and (storage? (:place/kind %))
                 (usable? citizen {:owner (:place/owner %)}))
     (fixtures town (:citizen/home citizen))))
 
-(defn- storage-total
+(defn storage-total
   [town citizen attr]
   (reduce #(merge-with + %1 (attr %2)) {} (stores town citizen)))
 
@@ -386,6 +395,11 @@
                             :when (< distance ##Inf)]
                         [distance point])))))))
 
+(defn collection-position
+  [town buyer fixture]
+  (when fixture
+    (workstation-position town buyer (dissoc (into {} fixture) :place/owner))))
+
 (defn sleep-target
   [town citizen time home]
   (or (some (fn [bed]
@@ -511,52 +525,123 @@
                     members
                     stocks)}))))
 
+(defn stock
+  [town citizen]
+  (merge-with +
+              (:citizen/inventory citizen {})
+              (storage-total town citizen :chest/inventory)))
+
+(defn stock-costs
+  [town citizen]
+  (merge-with +
+              (:citizen/costs citizen {})
+              (storage-total town citizen :chest/costs)))
+
+(defn storage-space
+  [store good]
+  (max 0
+       (quot (- (goods/capacity (:place/kind store))
+                (goods/weight (:chest/inventory store))
+                (:chest/reserved-grams store 0))
+             (goods/grams good))))
+
+(defn- stock-action
+  [town citizen store]
+  (when-let [position (workstation-position town citizen store)]
+    {:kind :household-stock,
+     :activity :stocking-home,
+     :position position,
+     :chest (:place/id store)}))
+
+(defn fetch
+  [town citizen good quantity]
+  (when (and (pos? quantity) (pos? (goods/pack-space citizen good)))
+    (some (fn [store]
+            (when (pos? (get (:chest/inventory store) good 0))
+              (when-let [action (stock-action town citizen store)]
+                (assoc action
+                  :fetch good
+                  :quantity quantity))))
+          (stores town citizen))))
+
+(defn- food-load
+  [citizen]
+  (select-keys (:citizen/inventory citizen)
+               [:roots :berries :potatoes :onions]))
+
+(defn- provisions
+  [citizen]
+  (if (#{:woodcutter :carpenter} (:citizen/profession citizen)) 5000 25000))
+
+(defn- surplus
+  [town citizen]
+  (let [pack (pack-kcal citizen)
+        residents (members town (:citizen/household citizen))
+        hungry? (and (next residents)
+                     (some #(and (not= (:db/id citizen) (:db/id %))
+                                 (< (pack-kcal %) 2400))
+                           residents)
+                     (< (food/carried-kcal
+                          (storage-total town citizen :chest/inventory))
+                        2400))
+        grams (- (goods/weight (food-load citizen)) (provisions citizen))
+        extra (- pack (if hungry? 2400 4800))
+        good (:citizen/deposit citizen)]
+    (cond (and good
+               (pos? (get (:citizen/inventory citizen) good 0))
+               (zero? (food/kcal-per-unit good)))
+            [:store good]
+          (pos? grams) [:lighten grams]
+          (>= extra 1) [:deposit extra])))
+
 (defn- transfer-plan
   [town citizen chest]
   (let [pack (pack-kcal citizen)
         stored (food/carried-kcal (:chest/inventory chest))
-        residents (members town (:citizen/household citizen))
-        hungry-member? (some #(and (not= (:db/id citizen) (:db/id %))
-                                   (< (pack-kcal %) 2400))
-                             residents)
-        minimum (if (and hungry-member? (< stored 2400)) 2400 4800)]
-    (cond (and (< pack 2400) (pos? stored)) [:withdraw (- 4800 pack)]
-          ;; Only shared meals need deposits. Traders sell surplus from
-          ;; their packs.
-          (and (next residents) (>= (- pack minimum) 1)) [:deposit
-                                                          (- pack minimum)])))
+        [direction amount :as plan] (surplus town citizen)]
+    (cond (and plan
+               (pos? (storage-space chest
+                                    (if (= direction :store) amount :roots))))
+            plan
+          (and (< pack 2400)
+               (pos? stored)
+               (pos? (goods/pack-space citizen :roots))
+               (< (goods/weight (food-load citizen)) (provisions citizen)))
+            [:withdraw (- 4800 pack)])))
 
 (defn missing-storage?
   [town citizen]
   (and (managed? town citizen)
-       (>= (pack-kcal citizen) 4801)
-       (next (members town (:citizen/household citizen)))
-       (not-any? #(workstation-position town citizen %) (stores town citizen))))
+       (surplus town citizen)
+       (not-any? #(and (transfer-plan town citizen %)
+                       (stock-action town citizen %))
+                 (stores town citizen))))
 
 (defn stock-target
   [town citizen]
   (some (fn [store]
-          (when (transfer-plan town citizen store)
-            (when-let [position (workstation-position town citizen store)]
-              {:kind :household-stock,
-               :activity :stocking-home,
-               :position position,
-               :chest (:place/id store)})))
+          (when (when-let [[direction] (transfer-plan town citizen store)]
+                  (or (= (:fixture/home store) (:citizen/home citizen))
+                      (= direction :withdraw)))
+            (stock-action town citizen store)))
         (concat (stores town citizen)
                 (when (< (pack-kcal citizen) 2400)
                   (known-public-fixtures town citizen storage?)))))
 
 (defn- move-food
-  [source target direction kcal-needed]
+  [source target direction kcal-needed space]
   (reduce (fn [[[stock costs :as source] [target-stock target-costs :as target]
-                remaining] good]
+                remaining space] good]
             (let [kcal (food/kcal-per-unit good)
-                  quantity (min (get stock good 0)
+                  quantity (min space
+                                (get stock good 0)
                                 (max 0
-                                     (if (= :withdraw direction)
-                                       (long (Math/ceil (double (/ remaining
+                                     (cond (= :lighten direction) remaining
+                                           (= :withdraw direction)
+                                             (long (Math/ceil (double
+                                                                (/ remaining
                                                                    kcal))))
-                                       (quot remaining kcal))))]
+                                           :else (quot remaining kcal))))]
               (if (pos? quantity)
                 (let [[stock costs moved-cost]
                         (goods/remove-stock stock costs good quantity)]
@@ -566,16 +651,18 @@
                                     good
                                     quantity
                                     moved-cost)
-                   (- remaining (* quantity kcal))])
-                [source target remaining])))
-    [source target kcal-needed]
+                   (- remaining (* quantity (if (= :lighten direction) 1 kcal)))
+                   (- space quantity)])
+                [source target remaining space])))
+    [source target kcal-needed space]
     [:roots :berries :potatoes :onions]))
 
 (defn collect-breakfast
   [town citizen {:keys [chest withdraw]}]
   (let [fixture (d/entity town [:place/id chest])
         position (:citizen/position citizen)]
-    (when (and (= (:fixture/home fixture) (:citizen/home citizen))
+    (when (and (pos? (goods/pack-space citizen :roots))
+               (= (:fixture/home fixture) (:citizen/home citizen))
                (storage? (:place/kind fixture))
                (usable? citizen {:owner (:place/owner fixture)})
                (some #{position} (access-points (room-geometry town) fixture))
@@ -585,7 +672,8 @@
                          [(:citizen/inventory citizen {})
                           (:citizen/costs citizen {})]
                          :withdraw
-                         withdraw)]
+                         withdraw
+                         (goods/pack-space citizen :roots))]
         (d/db-with
           town
           [{:db/id (:db/id fixture), :chest/inventory store, :chest/costs basis}
@@ -594,32 +682,51 @@
             :citizen/costs costs}])))))
 
 (defn transfer
-  [town citizen {:keys [chest position]}]
+  [town citizen {:keys [chest position fetch quantity]}]
   (let [fixture (d/entity town [:place/id chest])
         clear [:db/retract (:db/id citizen) :citizen/action]
-        [direction kcal-needed]
+        [direction amount]
           (when (and (storage? (:place/kind fixture))
                      (= position (:citizen/position citizen))
                      (some #{position}
                            (access-points (room-geometry town) fixture))
                      (usable? citizen {:owner (:place/owner fixture)}))
-            (transfer-plan town citizen fixture))]
+            (if fetch [:fetch fetch] (transfer-plan town citizen fixture)))]
     (if direction
       (let [pack [(:citizen/inventory citizen {}) (:citizen/costs citizen {})]
             store [(:chest/inventory fixture {}) (:chest/costs fixture {})]
+            take? (#{:withdraw :fetch} direction)
+            [source target] (if take? [store pack] [pack store])
             [source target]
-              (if (= :withdraw direction) [store pack] [pack store])
-            [source target] (move-food source target direction kcal-needed)
+              (if (#{:store :fetch} direction)
+                (let [n (min (get (first source) amount 0)
+                             (if take?
+                               (min quantity (goods/pack-space citizen amount))
+                               (storage-space fixture amount)))]
+                  (if (pos? n)
+                    (goods/move source target amount n)
+                    [source target]))
+                (move-food source
+                           target
+                           direction
+                           amount
+                           (if take?
+                             (min (goods/pack-space citizen :roots)
+                                  (- (provisions citizen)
+                                     (goods/weight (food-load citizen))))
+                             (storage-space fixture :roots))))
             [[pack pack-costs] [store store-costs]]
-              (if (= :withdraw direction) [target source] [source target])]
+              (if take? [target source] [source target])]
         (d/db-with town
-                   [clear
-                    {:db/id (:db/id citizen),
-                     :citizen/inventory pack,
-                     :citizen/costs pack-costs}
-                    {:db/id (:db/id fixture),
-                     :chest/inventory store,
-                     :chest/costs store-costs}]))
+                   (cond-> [clear
+                            {:db/id (:db/id citizen),
+                             :citizen/inventory pack,
+                             :citizen/costs pack-costs}
+                            {:db/id (:db/id fixture),
+                             :chest/inventory store,
+                             :chest/costs store-costs}]
+                     (and (= direction :store) (zero? (get pack amount 0)))
+                       (conj [:db/retract (:db/id citizen) :citizen/deposit]))))
       (d/db-with town [clear]))))
 
 (defn food-needed
@@ -648,7 +755,8 @@
 (defn- provisioning?
   [{:citizen/keys [action foraging]}]
   (or foraging
-      (and (= :trade (:kind action)) (pos? (food/kcal-per-unit (:good action))))
+      (and (#{:trade :collect} (:kind action))
+           (pos? (food/kcal-per-unit (:good action))))
       (and (= :farm (:kind action)) (= :harvest (:job action)))))
 
 (defn provisioner?

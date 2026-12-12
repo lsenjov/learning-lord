@@ -25,3 +25,37 @@
 (def garment-life-ms (* 20 24 60 60 1000))
 
 (defn clothing-due? [wear-until time] (>= time (or wear-until 0)))
+
+(def grams
+  {:roots 1,
+   :berries 1,
+   :potatoes 1,
+   :onions 1,
+   :flax 1,
+   :thread 40,
+   :cloth 120,
+   :clothing-block 160,
+   :garment 1000,
+   :logs 20000,
+   :planks 9000})
+
+(def capacity {:chest 100000, :wardrobe 150000, :pack 25000})
+
+(defn weight
+  [stock]
+  (reduce-kv (fn [total good quantity] (+ total (* quantity (grams good 1))))
+             0
+             stock))
+
+(defn fits
+  [stock kind good]
+  (max 0 (quot (- (capacity kind) (weight stock)) (grams good 1))))
+
+(defn pack-space
+  [citizen good]
+  (fits (:citizen/inventory citizen {}) :pack good))
+
+(defn move
+  [[stock costs] [target basis] good quantity]
+  (let [[stock costs cost] (remove-stock stock costs good quantity)]
+    [[stock costs] (add-stock target basis good quantity cost)]))

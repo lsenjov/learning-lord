@@ -484,11 +484,12 @@
                     fixtures))
         (is (every? #(reachable? (:citizen/position %))
                     (household/members db owner)))))
-    (is (nil? (household/stock-target db (citizen db :joan))))))
+    (is (= :joan-chest
+           (:chest (household/stock-target db (citizen db :joan)))))))
 
-(deftest single-residents-keep-saleable-food
+(deftest single-residents-store-saleable-food
   (let [db (d/db-with (town/initial-town)
                       [{:citizen/id :joan, :citizen/inventory {:roots 9000}}])
         no-store (d/db-with db [[:db/retractEntity [:place/id :joan-chest]]])]
-    (is (nil? (household/stock-target db (citizen db :joan))))
-    (is (not (household/missing-storage? no-store (citizen no-store :joan))))))
+    (is (= :joan-chest (:chest (household/stock-target db (citizen db :joan)))))
+    (is (household/missing-storage? no-store (citizen no-store :joan)))))
