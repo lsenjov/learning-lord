@@ -106,7 +106,15 @@
 (deftest an-affordable-bed-need-triggers-a-plank-purchase
   (let [ready (ready-market)
         buy (fn [db]
-              (construction/plank-purchase db (citizen db :thomas) 0 10000))
+              (construction/plank-purchase db
+                                           (citizen db :thomas)
+                                           (town/time-ms db)
+                                           10000))
+        book
+          (fn [db]
+            (construction/commission db (citizen db :alice) (town/time-ms db)))
+        poor-carpenter
+          (d/db-with ready [{:household/id :thomas, :household/coins 19}])
         unaffordable (d/db-with ready
                                 [{:household/id :alice, :household/coins 59}])
         no-site (d/db-with ready
@@ -126,8 +134,11 @@
     (is (zero? (planks ready)))
     (is (= 2 (get (:citizen/inventory (citizen ready :agnes)) :planks)))
     (is (nil? (buy (town/initial-town))))
-    (is (nil? (buy unaffordable)))
-    (is (nil? (buy no-site)))
+    (is (nil? (buy ready)))
+    (is (nil? (order (book unaffordable))))
+    (is (nil? (order (book poor-carpenter))))
+    (is (nil? (order (book no-site))))
+    (is (= 2 (:wanted (buy (book ready)))))
     (is (= 20000 (:household/coins (purse ready :alice))))
     (is (nil? (order ready)))
     (is (= [[:thomas :agnes 2 20]]
@@ -149,6 +160,10 @@
         later (town/advance helped 600000)]
     (is (= :buying-planks
            (:activity (:citizen/action (citizen shopping :thomas)))))
+    (is (= 19900 (:household/coins (purse shopping :alice))))
+    (is (zero? (planks shopping)))
+    (is (nil? (order later)))
+    (is (= 20000 (:household/coins (purse later :alice))))
     (is (zero? (planks later)))
     (is (= 10000 (:household/coins (purse later :thomas))))
     (is (not-any? #(= :planks (:good %)) (town/ledger later)))))

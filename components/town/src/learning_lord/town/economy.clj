@@ -273,13 +273,11 @@
                                               :complete-ms finish)}]) time]))))
 
 (defn step
-  [town citizen {:keys [kind good plan unit-price-limit activity], :as action}
-   time end move-towards]
+  [town citizen {:keys [kind good plan activity], :as action} time end
+   move-towards]
   (case kind
-    :trade (if (and (= :buying-planks activity)
-                    (not (construction/demand? town citizen)))
-             [(d/db-with town [[:db/retract (:db/id citizen) :citizen/action]])
-              time]
+    :trade (if (= :buying-planks activity)
+             (construction/step-purchase town citizen action time end)
              (trade/step town
                          citizen
                          action
@@ -295,8 +293,7 @@
                                                 (balance town citizen))
                              (min (balance town citizen)
                                   (* quantity
-                                     (or unit-price-limit
-                                         (personal-limit citizen good))))))))
+                                     (personal-limit citizen good)))))))
     :craft (craft-step town citizen action time end move-towards)
     :dress (let [[stock basis] (goods/remove-stock (:citizen/inventory citizen)
                                                    (:citizen/costs citizen {})

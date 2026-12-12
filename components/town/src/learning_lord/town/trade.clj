@@ -43,12 +43,13 @@
 (defn wake
   [town citizen]
   (if-let [memory (:citizen/trade-memory citizen)]
-    (d/db-with town
-               [{:db/id (:db/id citizen),
-                 :citizen/trade-memory
-                   (-> memory
-                       (update :failed-finals merge (:pending-finals memory))
-                       (dissoc :blocked :missed :pending-finals))}])
+    (d/db-with
+      town
+      [{:db/id (:db/id citizen),
+        :citizen/trade-memory
+          (-> memory
+              (update :failed-finals merge (:pending-finals memory))
+              (dissoc :blocked :missed :pending-finals :plank-order-failed?))}])
     town))
 
 (defn ledger [town] (mapv :v (d/datoms town :aevt :trade/entry)))
@@ -223,23 +224,25 @@
         deal {:good good, :quantity quantity, :coins amount, :time-ms time}
         sold-out? (and sale? (= quantity (available seller good)))
         contact? (and seller (not= :lost-contact outcome))
-        buyer-memory (cond-> (if contact?
-                               (remember buyer seller)
-                               (:citizen/trade-memory buyer {}))
-                       quote (assoc-in [:quotes [seller-id good]] quote)
-                       (and quote
-                            (= :rejected outcome)
-                            (= :buyer (:side (peek turns)))
-                            (:final? final-quote))
-                         (assoc-in [:pending-finals good] quote)
-                       (or (not sale?) sold-out?)
-                         (update :blocked (fnil conj #{}) [seller-id good])
-                       (and workshop (or (not sale?) sold-out?))
-                         (update :missed (fnil conj #{}) [workshop good])
-                       sale? (assoc-in [:prices :buy good]
-                               (assoc deal :partner seller-id))
-                       sale? (update :failed-finals dissoc good)
-                       sale? (update :pending-finals dissoc good))
+        buyer-memory
+          (cond-> (if contact?
+                    (remember buyer seller)
+                    (:citizen/trade-memory buyer {}))
+            quote (assoc-in [:quotes [seller-id good]] quote)
+            (and (:commission action) (#{:unaffordable :rejected} outcome))
+              (assoc :plank-order-failed? true)
+            (and quote
+                 (= :rejected outcome)
+                 (= :buyer (:side (peek turns)))
+                 (:final? final-quote))
+              (assoc-in [:pending-finals good] quote)
+            (or (not sale?) sold-out?)
+              (update :blocked (fnil conj #{}) [seller-id good])
+            (and workshop (or (not sale?) sold-out?))
+              (update :missed (fnil conj #{}) [workshop good])
+            sale? (assoc-in [:prices :buy good] (assoc deal :partner seller-id))
+            sale? (update :failed-finals dissoc good)
+            sale? (update :pending-finals dissoc good))
         seller-memory (cond-> (when contact? (remember seller buyer))
                         sale? (assoc-in [:prices :sell good]
                                 (assoc deal :partner (:citizen/id buyer))))

@@ -1,0 +1,126 @@
+(ns learning-lord.town.procurement-test
+  (:require [clojure.test :refer [deftest is testing]]
+            [datascript.core :as d]
+            [learning-lord.town.construction :as construction]
+            [learning-lord.town.interface :as town]
+            [learning-lord.town.trade :as trade]))
+
+(defn- citizen [db id] (d/entity db [:citizen/id id]))
+(defn- household [db id] (d/entity db [:household/id id]))
+
+(defn- commissioned-bed
+  [owned-planks order-time]
+  (let [initial (town/initial-town)
+        thomas (citizen initial :thomas)
+        agnes (citizen initial :agnes)
+        asleep (for [name [:alice :hugh :edith :robert :joan :will :agnes]]
+                 {:citizen/id name, :citizen/wake-ms 100000000})
+        prepared
+          (d/db-with
+            initial
+            (concat
+              asleep
+              [{:citizen/id :thomas,
+                :citizen/hydration [900 0],
+                :citizen/inventory
+                  (cond-> (assoc (:citizen/inventory thomas) :roots 8000)
+                    (pos? owned-planks) (assoc :planks owned-planks)),
+                :citizen/costs (cond-> (:citizen/costs thomas)
+                                 (pos? owned-planks) (assoc :planks
+                                                       (* owned-planks 14))),
+                :citizen/trade-memory
+                  {:people {:agnes {:profession :woodcutter,
+                                    :position (:citizen/position agnes)}}}}
+               {:citizen/id :agnes,
+                :citizen/inventory (assoc (:citizen/inventory agnes) :planks 2),
+                :citizen/costs (assoc (:citizen/costs agnes) :planks 28),
+                :citizen/hydration [900 0]}
+               {:household/id :alice, :household/needs-bed? true}]))
+        ordered (construction/commission prepared
+                                         (citizen prepared :alice)
+                                         order-time)]
+    ordered))
+
+(defn- plank-deals
+  [db]
+  (filter #(and (= :planks (:good %)) (= :accepted (:outcome %)))
+    (town/ledger db)))
+
+(deftest commissions-bed-before-buying-planks-at-the-locked-quote
+  (let [ordered (commissioned-bed 0 0)
+        quote (:household/bed-order (household ordered :alice))
+        completed (town/advance ordered 10800000)
+        deal (first (plank-deals completed))
+        bed (d/entity completed [:place/id (:bed quote)])]
+    (testing "The resident places a 100 coin order before Thomas owns planks"
+      (is (= 0 (:ordered-ms quote)))
+      (is (= 100 (:coins quote)))
+      (is (zero?
+            (get (:citizen/inventory (citizen ordered :thomas)) :planks 0))))
+    (testing
+      "A higher supplier price reduces earnings without repricing the order"
+      (is (= [:agnes 2 28] ((juxt :seller :quantity :coins) deal)))
+      (is (= 19900 (:household/coins (household completed :alice))))
+      (is (= :bed (:place/kind bed)))
+      (is (= 10072 (:household/coins (household completed :thomas))))
+      (is (= 10028 (:household/coins (household completed :agnes))))
+      (is (zero?
+            (get (:citizen/inventory (citizen completed :thomas)) :planks 0)))
+      (is (nil? (:household/bed-order (household completed :alice)))))))
+
+(deftest procures-only-the-plank-missing-from-a-bed-order
+  (let [ordered (commissioned-bed 1 0)
+        quote (:household/bed-order (household ordered :alice))
+        completed (town/advance ordered 10800000)
+        deal (first (plank-deals completed))]
+    (is (= 100 (:coins quote)))
+    (is (= [:agnes 1 14] ((juxt :seller :quantity :coins) deal)))
+    (is (= :bed (:place/kind (d/entity completed [:place/id (:bed quote)]))))
+    (is (= 10086 (:household/coins (household completed :thomas))))
+    (is (zero?
+          (get (:citizen/inventory (citizen completed :thomas)) :planks 0)))))
+
+(deftest rejection-refunds-the-customer-and-stops-rebooking
+  (let [ordered (commissioned-bed 0 0)
+        expensive (d/db-with ordered
+                             [{:citizen/id :agnes,
+                               :citizen/costs {:planks 102}}])
+        after (town/advance expensive 1800000)]
+    (is (= 19900 (:household/coins (household ordered :alice))))
+    (is (= [:rejected]
+           (mapv :outcome (filter #(= :planks (:good %)) (town/ledger after)))))
+    (is (nil? (:household/bed-order (household after :alice))))
+    (is (= 20000 (:household/coins (household after :alice))))
+    (is (= 10000 (:household/coins (household after :thomas))))
+    (is (:household/needs-bed? (household after :alice)))
+    (is (identical? after
+                    (construction/commission after
+                                             (citizen after :alice)
+                                             (town/time-ms after))))))
+
+(deftest searching-for-suppliers-waits-until-the-order-is-placed
+  (let [pending (commissioned-bed 0 500)
+        purchase #(construction/plank-purchase pending
+                                               (citizen pending :thomas)
+                                               %
+                                               10000)]
+    (is (nil? (purchase 499)))
+    (is (= :buying-planks (:activity (purchase 500))))
+    (with-redefs [trade/decision (constantly nil)]
+      (is (nil? (purchase 499)))
+      (is (= :buying-planks (:purpose (purchase 500)))))))
+
+(deftest rejection-after-bedtime-refunds-before-sleep
+  (let [bedtime (* 16 3600000)
+        start (- bedtime 30000)
+        ready (d/db-with (commissioned-bed 0 start)
+                         [{:town/id :town, :town/time-ms start}
+                          {:citizen/id :thomas,
+                           :citizen/hydration [900 start],
+                           :citizen/energy-deadline-ms (+ bedtime 3600000)}
+                          {:citizen/id :agnes, :citizen/costs {:planks 102}}])
+        after (town/advance ready 180000)]
+    (is (= [:rejected] (mapv :outcome (town/ledger after))))
+    (is (> (:time-ms (first (town/ledger after))) bedtime))
+    (is (nil? (:household/bed-order (household after :alice))))
+    (is (= 20000 (:household/coins (household after :alice))))))
