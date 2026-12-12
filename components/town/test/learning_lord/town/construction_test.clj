@@ -162,11 +162,11 @@
     (is (= #{:kind :object :position :carpenter :coins :ordered-ms}
            (set (keys order))))
     (is (= :loom (:kind order)))
-    (is (= 250 (:coins order)))
+    (is (= 210 (:coins order)))
     (is (= 1234 (:ordered-ms order)))
     (is (= :build-object
            (:kind (construction/decision ordered (citizen ordered :thomas)))))
-    (is (= 19750 (:household/coins (purse ordered :alice))))
+    (is (= 19790 (:household/coins (purse ordered :alice))))
     (is (identical? ordered duplicate))))
 
 (deftest outdoor-projects-also-use-generic-orders
@@ -175,7 +175,7 @@
         ordered (construction/commission ready (citizen ready :alice) 9)
         order (:household/order (purse ordered :alice))]
     (is (= :well (:kind order)))
-    (is (= 480 (:coins order)))
+    (is (= 400 (:coins order)))
     (is (= :build-object
            (:kind (construction/decision ordered (citizen ordered :thomas)))))))
 
@@ -198,3 +198,29 @@
     (is (nil? (:household/order customer)))
     (is (= 10050 (:household/coins (purse result :thomas))))
     (is (zero? (planks result)))))
+
+(deftest quotes-use-the-carpenters-own-rate-and-the-project-hours
+  (let [db (d/db-with (stocked-carpenter (needs-bed))
+                      [{:citizen/id :thomas, :citizen/carpentry-rate 45}])
+        thomas (citizen db :thomas)
+        ordered (construction/commission db (citizen db :alice) 0)]
+    (is (= 110 (:coins (order ordered))))
+    (is (= 19890 (:household/coins (purse ordered :alice))))
+    (is (= 230 (construction/quote-project thomas :loom)))
+    (is (= 60 (construction/quote-project {:citizen/carpentry-rate 10} :bed)))
+    (is (= 260 (construction/quote-project {} :sawbench)))))
+
+(deftest compare-carpenters-for-the-same-priority-need
+  (let [db (d/db-with (stocked-carpenter (needs-bed))
+                      [[:db/retractEntity [:place/id :hugh-chair]]
+                       {:household/id :alice,
+                        :household/coins 110,
+                        :household/needs #{:chair}}
+                       {:citizen/id :edith,
+                        :citizen/profession :carpenter,
+                        :citizen/carpentry-rate 60,
+                        :citizen/inventory {:planks 2},
+                        :citizen/costs {:planks 20}}])
+        ordered (construction/commission db (citizen db :alice) 0)]
+    (is (= :thomas (:carpenter (order ordered))))
+    (is (= 100 (:coins (order ordered))))))

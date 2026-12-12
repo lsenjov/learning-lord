@@ -4,27 +4,33 @@
             [learning-lord.town.goods :as goods]
             [learning-lord.town.household :as household]
             [learning-lord.town.pricing :as pricing]
+            [learning-lord.town.production :as production]
             [learning-lord.town.room :as room]
             [learning-lord.town.trade :as trade]))
 
 (def ^:private projects
-  {:bed {:planks 2, :hours 2, :labour 80},
-   :table {:planks 3, :hours 3, :labour 120},
-   :chair {:planks 1, :hours 1, :labour 40},
-   :chest {:planks 2, :hours 2, :labour 80},
-   :wardrobe {:planks 4, :hours 4, :labour 160},
-   :loom {:planks 5, :hours 4, :labour 200},
-   :sawbench {:planks 6, :hours 5, :labour 240, :outdoor? true},
-   :extension {:planks 8, :hours 6, :labour 240},
-   :building {:planks 12, :hours 8, :labour 320},
-   :well {:planks 8, :hours 8, :labour 400, :outdoor? true}})
+  {:bed {:planks 2, :hours 2},
+   :table {:planks 3, :hours 3},
+   :chair {:planks 1, :hours 1},
+   :chest {:planks 2, :hours 2},
+   :wardrobe {:planks 4, :hours 4},
+   :loom {:planks 5, :hours 4},
+   :sawbench {:planks 6, :hours 5, :outdoor? true},
+   :extension {:planks 8, :hours 6},
+   :building {:planks 12, :hours 8},
+   :well {:planks 8, :hours 8, :outdoor? true}})
 (def ^:private plank-cost (pricing/baseline :planks))
 (def ^:private retry-ms 60000)
 
-(defn- project-price
-  [kind]
-  (let [{:keys [planks labour]} (projects kind)]
-    (+ (* planks plank-cost) labour)))
+(defn- hourly-rate
+  [carpenter]
+  (max production/minimum-hourly-return
+       (:citizen/carpentry-rate carpenter pricing/baseline-hourly-return)))
+
+(defn quote-project
+  [carpenter kind]
+  (let [{:keys [planks hours]} (projects kind)]
+    (+ (* planks plank-cost) (* hours (hourly-rate carpenter)))))
 
 (defn- candidate-purses
   [town]
@@ -68,31 +74,35 @@
           {:kind kind,
            :need need,
            :shell shell,
-           :position (room/outer-door shell),
-           :coins (project-price kind)})))))
+           :position (room/outer-door shell)})))))
 
-(defn- proposal
-  [town purse citizen]
-  (when (and (seq (household/needs purse)) (not (order purse)))
+(defn- request-for
+  [town purse need]
+  (if-let [site (household/object-site town purse need)]
+    {:kind need, :position site}
+    (if-let [table (when (= :chair need)
+                     (household/object-site town purse :table))]
+      {:kind :table, :need need, :position table}
+      (space-project town purse need))))
+
+(defn- offers
+  [town purse citizen carpenters]
+  (when (and (seq (household/needs purse)) (not (order purse)) (seq carpenters))
     (let [budget (- (:household/coins purse)
                     (* (pricing/baseline :roots)
                        (household/food-needed town citizen)))]
       (some (fn [need]
-              (when (and (projects need) (>= budget (project-price need)))
-                (let [site (household/object-site town purse need)
-                      ;; A new room needs a table before it can take a
-                      ;; chair.
-                      table (when (and (not site) (= :chair need))
-                              (household/object-site town purse :table))
-                      request (cond site {:kind need,
-                                          :position site,
-                                          :coins (project-price need)}
-                                    table {:kind :table,
-                                           :need need,
-                                           :position table,
-                                           :coins (project-price :table)}
-                                    :else (space-project town purse need))]
-                  (when (and request (>= budget (:coins request))) request))))
+              (when (projects need)
+                (when-let [request (request-for town purse need)]
+                  (seq (sort-by (juxt :coins :carpenter)
+                                (for [carpenter carpenters
+                                      :let [coins (quote-project carpenter
+                                                                 (:kind
+                                                                   request))]
+                                      :when (<= coins budget)]
+                                  (assoc request
+                                    :carpenter (:citizen/id carpenter)
+                                    :coins coins)))))))
             (household/needs purse)))))
 
 (defn- requests
@@ -101,7 +111,8 @@
         :let [customer (:household/id purse)]
         :when (not= customer (:citizen/household carpenter))
         :let [resident (first (household/members town customer))
-              project (when resident (proposal town purse resident))]
+              project (when resident
+                        (first (offers town purse resident [carpenter])))]
         :when project]
     project))
 
@@ -122,28 +133,33 @@
           :unit-price-limit plank-cost)
         {:activity :explore-commerce}))))
 
-(defn- available-carpenter
-  [town customer kind]
-  (let [booked (into #{} (map :carpenter) (orders town))]
-    (some (fn [{:keys [e v]}]
-            (when (= v :carpenter)
-              (let [citizen (d/entity town e)]
-                (when (and (not= customer (:citizen/household citizen))
-                           (not (booked (:citizen/id citizen)))
-                           (has-planks? citizen kind))
-                  citizen))))
-          (d/datoms town :aevt :citizen/profession))))
+(defn- available-offer
+  [town purse citizen]
+  (when (and (seq (household/needs purse)) (not (order purse)))
+    (let [booked (into #{} (map :carpenter) (orders town))
+          carpenters (for [{:keys [e v]}
+                             (d/datoms town :aevt :citizen/profession)
+                           :when (= v :carpenter)
+                           :let [carpenter (d/entity town e)]
+                           :when (and (not= (:household/id purse)
+                                            (:citizen/household carpenter))
+                                      (not (booked (:citizen/id carpenter))))]
+                       carpenter)
+          quotes (offers town purse citizen carpenters)]
+      (some (fn [{:keys [carpenter kind], :as quote}]
+              (when (has-planks? (d/entity town [:citizen/id carpenter]) kind)
+                quote))
+            quotes))))
 
 (defn commission
   [town citizen time]
   (let [customer (:citizen/household citizen)
-        purse (when customer (d/entity town [:household/id customer]))
-        {:keys [kind coins], :as request} (proposal town purse citizen)]
-    (if-let [carpenter (when kind (available-carpenter town customer kind))]
+        purse (when customer (d/entity town [:household/id customer]))]
+    (if-let [{:keys [kind coins], :as request}
+               (available-offer town purse citizen)]
       (let [id (keyword (str "commissioned-" (name kind))
                         (str (name customer) "-" time))
             project (assoc request
-                      :carpenter (:citizen/id carpenter)
                       :ordered-ms time
                       :object id)]
         (d/db-with town

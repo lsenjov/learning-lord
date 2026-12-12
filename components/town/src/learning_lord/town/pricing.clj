@@ -2,7 +2,7 @@
   (:require [learning-lord.town.goods :as goods]
             [learning-lord.town.production :as production]))
 
-(def ^:private baseline-hourly-return 40)
+(def baseline-hourly-return 40)
 
 (defn baseline
   [good]
