@@ -23,6 +23,19 @@
   [citizen seller good]
   (get-in (:citizen/trade-memory citizen) [:quotes [seller good]]))
 
+(defn latest-asking-price
+  [citizen good]
+  ;; Quote observations store the listener's role, so a buyer heard the
+  ;; seller's ask.
+  (when-let [quote (last
+                     (sort-by
+                       (juxt :observation/time-ms :db/id)
+                       (filter #(and (= :trade-quote (:observation/activity %))
+                                     (= :buyer (:observation/speaker-role %))
+                                     (= good (:observation/good %)))
+                         (:observation/_citizen citizen))))]
+    (/ (:observation/coins quote) (:observation/quantity quote))))
+
 (defn failed-final-price
   [citizen good]
   (get-in (:citizen/trade-memory citizen) [:failed-finals good]))

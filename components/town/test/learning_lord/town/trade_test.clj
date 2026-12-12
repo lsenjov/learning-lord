@@ -75,6 +75,8 @@
     (is (:final? (nth (:turns entry) 4)))
     (is (= 60000 (:time-ms entry)))
     (is (nil? (trade/remembered-price buyer :buy :flax)))
+    (is (= 7/50 (trade/latest-asking-price buyer :flax)))
+    (is (nil? (trade/latest-asking-price (citizen result :farmer) :flax)))
     (is (= 7/50
            (trade/failed-final-price (citizen (trade/wake result buyer) :weaver)
                                      :flax)))

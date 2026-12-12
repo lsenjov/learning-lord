@@ -224,3 +224,28 @@
         ordered (construction/commission db (citizen db :alice) 0)]
     (is (= :thomas (:carpenter (order ordered))))
     (is (= 100 (:coins (order ordered))))))
+
+(deftest estimates-use-only-the-carpenters-own-costs-and-price-memory
+  (let [base {:citizen/carpentry-rate 45}
+        heard (assoc base
+                :observation/_citizen (for [[time coins] [[300 28] [100 30]]]
+                                        {:observation/activity :trade-quote,
+                                         :observation/speaker-role :buyer,
+                                         :observation/time-ms time,
+                                         :observation/good :planks,
+                                         :observation/coins coins,
+                                         :observation/quantity 2}))
+        purchased (assoc heard
+                    :citizen/trade-memory
+                      {:prices {:buy {:planks {:coins 24, :quantity 2}}}})
+        partial (assoc purchased
+                  :citizen/inventory {:planks 1}
+                  :citizen/costs {:planks 8})
+        stocked (assoc partial
+                  :citizen/inventory {:planks 3}
+                  :citizen/costs {:planks 31})]
+    (is (= [110 118 114 110 111]
+           (mapv #(construction/quote-project % :bed)
+             [base heard purchased partial stocked])))
+    (is (= 114
+           (construction/quote-project (dissoc partial :citizen/costs) :bed)))))

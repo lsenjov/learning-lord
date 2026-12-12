@@ -22,10 +22,29 @@
 (def ^:private plank-cost (pricing/baseline :planks))
 (def ^:private retry-ms 60000)
 
+(defn- expected-plank-price
+  [carpenter]
+  (or (trade/remembered-price carpenter :buy :planks)
+      (trade/latest-asking-price carpenter :planks)
+      plank-cost))
+
+(defn- material-cost
+  [carpenter quantity]
+  (let [stock (:citizen/inventory carpenter {})
+        costs (:citizen/costs carpenter {})
+        priced (if (contains? costs :planks) (min quantity (:planks stock 0)) 0)
+        owned (goods/stock-cost stock costs :planks priced)
+        missing (- quantity priced)]
+    (if (pos? missing)
+      (+ owned (* missing (expected-plank-price carpenter)))
+      owned)))
+
 (defn quote-project
   [carpenter kind]
-  (let [{:keys [planks hours]} (projects kind)]
-    (+ (* planks plank-cost) (* hours (workload/hourly-rate carpenter)))))
+  (let [{:keys [planks hours]} (projects kind)
+        materials (material-cost carpenter planks)]
+    (+ (long (Math/ceil (double materials)))
+       (* hours (workload/hourly-rate carpenter)))))
 
 (defn- candidate-purses
   [town]
