@@ -1,21 +1,19 @@
 (ns learning-lord.desktop.inspection
   (:require [clojure.string :as str]
+            [learning-lord.desktop.theme :as theme]
             [learning-lord.town.interface :as town])
   (:import (java.awt BorderLayout Color Dimension Graphics2D RenderingHints)
-           (java.awt.event ActionListener WindowAdapter)
+           (java.awt.event ActionListener)
            (java.util.concurrent ExecutionException)
            (javax.swing BorderFactory
                         JComboBox
-                        JDialog
                         JLabel
                         JOptionPane
                         JPanel
                         JScrollPane
                         JTable
                         JTextArea
-                        SwingWorker
-                        Timer
-                        WindowConstants)
+                        SwingWorker)
            (javax.swing.table AbstractTableModel)))
 
 (defn- label [id] (str/capitalize (str/replace (name id) "-" " ")))
@@ -29,25 +27,15 @@
             (mod (quot second 60) 60)
             (mod second 60))))
 
-(defn- live-dialog
-  [frame title panel ^JComboBox selector refresh]
-  (let [listener (reify
-                   ActionListener
-                     (actionPerformed [_ _] (refresh)))
-        timer (Timer. 250 listener)]
-    (.addActionListener selector listener)
-    (refresh)
-    (let [dialog (JDialog. frame title false)]
-      (doto dialog
-        (.setDefaultCloseOperation WindowConstants/DISPOSE_ON_CLOSE)
-        (.setContentPane panel)
-        (.addWindowListener (proxy [WindowAdapter] []
-                              (windowClosed [_] (.stop timer))))
-        (.pack)
-        (.setMinimumSize (.getSize dialog))
-        (.setLocationRelativeTo frame)
-        (.setVisible true)))
-    (.start timer)))
+(defn- live-record
+  [panel ^JComboBox selector refresh]
+  (.setBackground panel theme/paper)
+  (.addActionListener selector
+                      (reify
+                        ActionListener
+                          (actionPerformed [_ _] (refresh))))
+  (refresh)
+  {:panel panel, :refresh refresh})
 
 (defn- picker
   [text ^JComboBox selector]
@@ -225,8 +213,8 @@
     (.setBackground Color/WHITE)
     (.setPreferredSize (Dimension. 850 324))))
 
-(defn show-market
-  [frame current-town]
+(defn market
+  [current-town]
   (let [goods town/market-goods
         selector (JComboBox. (into-array String (map label goods)))
         market (volatile! nil)
@@ -260,7 +248,7 @@
                 (.repaint chart))))]
     (.setPreferredWidth (.getColumn (.getColumnModel table) 2) 148)
     (.setPreferredWidth (.getColumn (.getColumnModel table) 6) 166)
-    (live-dialog frame "Market" panel selector refresh)))
+    (live-record panel selector refresh)))
 
 (def ^:private need-labels
   [[:thirst "Thirst"] [:hunger "Hunger"] [:clothing "Clothing"]
@@ -321,8 +309,8 @@
         (when (some? floor-sleep-nights)
           [(str "Floor nights: " floor-sleep-nights)])))))
 
-(defn show-citizens
-  [frame current-town]
+(defn citizens
+  [current-town]
   (let [names (mapv :name (sort-by :name (town/peasants @current-town)))
         selector (JComboBox. (into-array String (map label names)))
         shared-home? (some? (town/room-layout @current-town))
@@ -362,7 +350,7 @@
                                  (into (sorted-set)
                                        (concat (keys inventory) (keys chest)))))
                       (.fireTableDataChanged model))))]
-    (live-dialog frame "Citizen inspector" panel selector refresh)))
+    (live-record panel selector refresh)))
 
 (defn dump-town
   [frame button snapshot]

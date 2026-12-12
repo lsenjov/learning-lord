@@ -2,65 +2,25 @@
   (:require [clojure.string :as str]
             [learning-lord.desktop.atlas :as atlas]
             [learning-lord.desktop.inspection :as inspection]
+            [learning-lord.desktop.playback :as playback]
+            [learning-lord.desktop.theme :as theme]
             [learning-lord.town.interface :as town])
-  (:import (java.awt BorderLayout Dimension)
+  (:import (java.awt BorderLayout Dimension FlowLayout)
            (java.awt.event ActionListener WindowAdapter)
            (javax.swing BorderFactory
                         ButtonGroup
-                        JButton
-                        JDialog
                         JFrame
-                        JLabel
                         JPanel
                         JScrollPane
                         JTable
                         JTextArea
                         JToggleButton
-                        SwingConstants
                         SwingUtilities
                         Timer
                         WindowConstants)))
 
-(defn- citizen-name [citizen] (str/capitalize (name (:name citizen))))
-
-(def ^:private activity-labels
-  {:seeking-water "seeking water",
-   :seeking-food "seeking food",
-   :foraging "foraging",
-   :shopping-for-home "shopping for home",
-   :stocking-home "using storage",
-   :building-bed "building a bed",
-   :building-object "building an object",
-   :extending-home "adding a room",
-   :constructing-building "constructing a building",
-   :weaving-cloth "weaving cloth",
-   :gathering-for-breakfast "gathering for breakfast",
-   :eating-breakfast "eating breakfast",
-   :buying-planks "buying planks",
-   :sawing-planks "sawing planks",
-   :cutting-logs "cutting logs",
-   :going-home "going home",
-   :sleeping "sleeping",
-   :idle "idle"})
-
-(defn- civil-second [time-ms] (quot (town/civil-time-ms time-ms) 1000))
-
-(defn- show-activities
-  [^JLabel status citizens]
-  (let [labels (for [{:keys [activity], :as citizen} citizens]
-                 (str (citizen-name citizen)
-                      " ("
-                      (or (activity-labels activity) (name activity))
-                      ")"))]
-    (.setText status
-              (str "<html><center>"
-                   (str/join "<br>"
-                             (map #(str/join " &nbsp; " %)
-                               (partition-all 3 labels)))
-                   "</center></html>"))))
-
-(defn- show-ledger
-  [^JFrame frame town]
+(defn- trade-record
+  [town]
   (let [entries (vec (reverse (town/ledger town)))
         columns ["Time" "Buyer" "Seller" "Lot" "Outcome" "Coins"]
         rows
@@ -93,148 +53,110 @@
                                          (when coins (str " " coins " coins"))
                                          (when final? " (final)")))))))))
     (when (seq rows) (.setRowSelectionInterval table 0 0))
-    (doto (JDialog. frame "Trade ledger" false)
-      (.setDefaultCloseOperation WindowConstants/DISPOSE_ON_CLOSE)
-      (.setContentPane panel)
-      (.pack)
-      (.setLocationRelativeTo frame)
-      (.setVisible true))))
+    {:panel panel}))
 
-(defn- sample-clock
-  [{:keys [rate last-nanos], :as clock}]
-  (let [now (System/nanoTime)]
-    (-> clock
-        (assoc :last-nanos now)
-        (update :pending-nanos
-                +
-                (* (if (number? rate) rate 0) (- now last-nanos))))))
+(defn- strip
+  []
+  (doto (JPanel. (FlowLayout. FlowLayout/LEFT 4 5)) (.setBackground theme/ink)))
 
-(defn- advance-fastest
-  [town]
-  (let [started (System/nanoTime)]
-    (loop [next-town (town/advance town 1000)]
-      (if (< (- (System/nanoTime) started) 10000000)
-        (recur (town/advance next-town 1000))
-        next-town))))
-
-(defn- refresh-town
-  [^JLabel clock-label ^JLabel status ^JPanel map-panel displayed-town
-   next-town]
-  (let [previous-town @displayed-town
-        second (civil-second (town/time-ms next-town))
-        previous-second (civil-second (town/time-ms previous-town))
-        previous-citizens (town/peasants previous-town)
-        citizens (town/peasants next-town)]
-    (vreset! displayed-town next-town)
-    (when (not= second previous-second)
-      (.setText clock-label (inspection/clock-text (town/time-ms next-town))))
-    (when (not= (map :activity previous-citizens) (map :activity citizens))
-      (show-activities status citizens))
-    (when (or (not= (quot second 60) (quot previous-second 60))
-              (not= (map :activity previous-citizens) (map :activity citizens))
-              (not= (map :position previous-citizens) (map :position citizens)))
-      (.repaint map-panel))))
+(defn workspace
+  [frame state]
+  (let [current (volatile! (:db @state))
+        selected (volatile! {})
+        record (volatile! nil)
+        body (JPanel. (BorderLayout.))
+        toolbar (doto (JPanel. (BorderLayout.)) (.setBackground theme/ink))
+        pages (strip)
+        speeds (strip)
+        clock (doto (theme/label (inspection/clock-text (town/time-ms
+                                                          @current)))
+                (.setHorizontalAlignment javax.swing.SwingConstants/CENTER)
+                (.setForeground theme/paper))
+        group (ButtonGroup.)
+        last-refresh (volatile! 0)
+        markers (volatile! nil)
+        map-panel (atlas/panel current selected #(vreset! selected %))
+        root (doto (JPanel. (BorderLayout.))
+               (.add toolbar BorderLayout/NORTH)
+               (.add body BorderLayout/CENTER)
+               (.setPreferredSize (Dimension. 1220 780)))]
+    (letfn
+      [(show! [title page sidebar?]
+         (vreset! record page)
+         (.removeAll body)
+         (when (or sidebar? (nil? page))
+           (.add body map-panel BorderLayout/CENTER))
+         (when page
+           (let [heading (doto (theme/label title) (.setFont (theme/font 25)))
+                 bar (doto (JPanel. (BorderLayout.))
+                       (.setOpaque false)
+                       (.add heading BorderLayout/WEST)
+                       (.add (theme/button "Close" #(show! nil nil false))
+                             BorderLayout/EAST))
+                 panel (doto (JPanel. (BorderLayout. 0 8))
+                         (.setBackground theme/paper)
+                         (.setBorder (BorderFactory/createEmptyBorder 10 12
+                                                                      12 12))
+                         (.add bar BorderLayout/NORTH)
+                         (.add (:panel page) BorderLayout/CENTER))]
+             (.add body
+                   panel
+                   (if sidebar? BorderLayout/EAST BorderLayout/CENTER))))
+         (.revalidate body)
+         (.repaint body))
+       (refresh! []
+         (let [db (:db @state)
+               now (System/nanoTime)]
+           (when-not (identical? db @current)
+             (vreset! current db)
+             (.setText clock (inspection/clock-text (town/time-ms db)))
+             (when (.isShowing map-panel)
+               (let [next-markers [(quot (town/time-ms db) 60000)
+                                   (mapv (juxt :name :position :activity)
+                                     (town/peasants db))]]
+                 (when (not= next-markers @markers)
+                   (vreset! markers next-markers)
+                   (.repaint map-panel)))))
+           (when (> (- now @last-refresh) 250000000)
+             (vreset! last-refresh now)
+             (when-let [refresh (:refresh @record)] (refresh)))))]
+      (doseq [[title open sidebar?]
+                [["Trade ledger" #(trade-record (:db @state)) false]
+                 ["Market" #(inspection/market current) false]
+                 ["Citizens" #(inspection/citizens current) true]]]
+        (.add pages (theme/button title #(show! title (open) sidebar?))))
+      (let [button (javax.swing.JButton. "Dump town")]
+        (.add pages
+              (theme/control
+                button
+                #(inspection/dump-town frame button (:db @state)))))
+      (doseq [[text rate] [["Pause" :pause] ["1×" 1] ["5×" 5] ["10×" 10]
+                           ["FF" :ff] ["FFF" :fff]]]
+        (let [button (theme/control (JToggleButton. text (= rate 1))
+                                    #(playback/rate! state rate))]
+          (.add group button)
+          (.add speeds button))) (.add toolbar pages BorderLayout/WEST)
+      (.add toolbar clock BorderLayout/CENTER)
+      (.add toolbar speeds BorderLayout/EAST) (show! nil nil false)
+      {:panel root, :refresh refresh!})))
 
 (defn- show-town
   [initial-town]
-  (let [current-town (volatile! initial-town)
-        displayed-town (volatile! initial-town)
-        last-refresh (volatile! (System/nanoTime))
-        clock (volatile! {:rate 1, :pending-nanos 0})
-        frame (JFrame. "Learning Lord")
-        clock-label (JLabel. "" SwingConstants/CENTER)
-        selected (volatile! {})
-        map-panel (atlas/panel displayed-town selected #(vreset! selected %))
-        status (JLabel. "" SwingConstants/CENTER)
-        controls (JPanel.)
-        footer (doto (JPanel. (BorderLayout.))
-                 (.add status BorderLayout/NORTH)
-                 (.add controls BorderLayout/SOUTH))
-        panel (doto (JPanel. (BorderLayout. 0 10))
-                (.setBorder (BorderFactory/createEmptyBorder 10 10 10 10))
-                (.add clock-label BorderLayout/NORTH)
-                (.add map-panel BorderLayout/CENTER)
-                (.add footer BorderLayout/SOUTH))
-        paced-delay 100
-        timer
-          (Timer.
-            paced-delay
-            (reify
-              ActionListener
-                (actionPerformed [_ _]
-                  (when (.isDisplayable frame)
-                    (let [{:keys [rate pending-nanos]} (vswap! clock
-                                                               sample-clock)
-                          paced? (number? rate)
-                          ;; Limit catch-up work so delayed callbacks still
-                          ;; leave room for input and painting.
-                          due-ms (min (if paced? 2000 1000)
-                                      (quot pending-nanos 1000000))]
-                      (cond (pos? due-ms)
-                              (do (vswap! clock
-                                          update
-                                          :pending-nanos
-                                          -
-                                          (* due-ms 1000000))
-                                  (vswap! current-town town/advance due-ms))
-                            (= rate :ff) (vswap! current-town town/advance 1000)
-                            (= rate :fff) (vswap! current-town advance-fastest))
-                      (let [now (System/nanoTime)]
-                        (when (and (not (identical? @displayed-town
-                                                    @current-town))
-                                   (>= (- now @last-refresh) 16666667))
-                          (vreset! last-refresh now)
-                          (refresh-town clock-label
-                                        status
-                                        map-panel
-                                        displayed-town
-                                        @current-town))))))))
-        speeds (ButtonGroup.)]
-    (doseq [[label open]
-              [["Trade ledger" #(show-ledger frame @current-town)]
-               ["Market" #(inspection/show-market frame current-town)]
-               ["Citizens" #(inspection/show-citizens frame current-town)]]
-            :let [button (JButton. label)]]
-      (.addActionListener button
-                          (reify
-                            ActionListener
-                              (actionPerformed [_ _] (open))))
-      (.add controls button))
-    (let [button (JButton. "Dump town")]
-      (.addActionListener
-        button
-        (reify
-          ActionListener
-            (actionPerformed [_ _]
-              (inspection/dump-town frame button @current-town))))
-      (.add controls button))
-    (doseq [[label rate] [["1×" 1] ["5×" 5] ["10×" 10] ["FF" :ff] ["FFF" :fff]]]
-      (let [button (JToggleButton. label (= rate 1))]
-        (.addActionListener
-          button
-          (reify
-            ActionListener
-              (actionPerformed [_ _]
-                (vswap! clock #(assoc (sample-clock %) :rate rate))
-                (.setDelay timer (if (number? rate) paced-delay 1)))))
-        (.add speeds button)
-        (.add controls button)))
-    (.setText clock-label (inspection/clock-text (town/time-ms initial-town)))
-    (show-activities status (town/peasants initial-town))
+  (let [frame (JFrame. "Learning Lord")
+        {:keys [state stop]} (playback/start! initial-town)
+        {:keys [panel refresh]} (workspace frame state)
+        timer (Timer. 33
+                      (reify
+                        ActionListener
+                          (actionPerformed [_ _] (refresh))))]
     (doto frame
       (.setDefaultCloseOperation WindowConstants/DISPOSE_ON_CLOSE)
       (.addWindowListener (proxy [WindowAdapter] []
-                            (windowClosed [_] (.stop timer))))
+                            (windowClosed [_] (.stop timer) (stop))))
       (.setContentPane panel)
       (.pack)
-      (.setMinimumSize (Dimension. (+ (.width (.getPreferredSize controls))
-                                      (.left (.getInsets panel))
-                                      (.right (.getInsets panel))
-                                      (.left (.getInsets frame))
-                                      (.right (.getInsets frame)))
-                                   275))
+      (.setMinimumSize (Dimension. 990 550))
       (.setVisible true))
-    (vswap! clock assoc :last-nanos (System/nanoTime))
     (.start timer)))
 
 (defn -main [& _] (SwingUtilities/invokeLater #(show-town (town/initial-town))))
