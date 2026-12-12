@@ -19,6 +19,57 @@
                                               [:prices side good])]
     (/ coins quantity)))
 
+(declare expected-price)
+
+(defn- materials
+  [citizen good]
+  (let [{:keys [inputs quantity]} (production/recipes good)]
+    (if (seq inputs)
+      (/ (reduce-kv
+           (fn [sum input n]
+             (let [internal? (= (:citizen/profession citizen)
+                                (:profession (production/recipes input)))]
+               (+ sum
+                  (*
+                    n
+                    (expected-price citizen (if internal? :sell :buy) input)))))
+           0
+           inputs)
+         quantity)
+      0)))
+
+(defn- price-estimate
+  [citizen side good]
+  (let [memory (:citizen/trade-memory citizen)
+        estimate (or (get-in memory [:expected side good])
+                     (get-in memory [:prices side good]))
+        cost (if (= side :sell) (materials citizen good) 0)]
+    (if estimate
+      (max 0
+           (+ (/ (:coins estimate) (:quantity estimate))
+              (- cost
+                 (or (:materials estimate)
+                     (when (= side :sell)
+                       (materials (select-keys citizen [:citizen/profession])
+                                  good))
+                     0))))
+      (if (and (= side :sell) (seq (:inputs (production/recipes good))))
+        (let [{:keys [hours quantity]} (production/recipes good)]
+          (+ cost (/ (* pricing/baseline-hourly-return hours) quantity)))
+        (pricing/baseline good)))))
+
+(defn expected-price
+  [citizen side good]
+  (let [price (price-estimate citizen side good)
+        memory (:citizen/trade-memory citizen)
+        old (get-in memory [:failed-finals good])]
+    (if (and (= side :buy)
+             (number? old)
+             (> old price)
+             (not (get-in memory [:expected :buy good])))
+      (/ (+ price old) 2)
+      price)))
+
 (defn remembered-quote
   [citizen seller good]
   (get-in (:citizen/trade-memory citizen) [:quotes [seller good]]))
@@ -40,16 +91,44 @@
   [citizen good]
   (get-in (:citizen/trade-memory citizen) [:failed-finals good]))
 
+(defn- revise
+  [memory citizen side quotes]
+  (reduce-kv (fn [memory good quote]
+               (let [{:keys [price quantity]}
+                       (if (number? quote) {:price quote, :quantity 1} quote)
+                     current (expected-price citizen side good)
+                     buying? (= side :buy)]
+                 (if (and price ((if buying? > <) price current))
+                   (let [middle (* quantity (/ (+ current price) 2))
+                         coins (if (number? quote)
+                                 middle
+                                 (if buying?
+                                   (Math/ceil (double middle))
+                                   (Math/floor (double middle))))]
+                     (assoc-in memory
+                       [:expected side good]
+                       (cond-> {:coins (if (number? quote) coins (long coins)),
+                                :quantity quantity}
+                         (not buying?) (assoc :materials
+                                         (materials citizen good)))))
+                   memory)))
+             memory
+             quotes))
+
 (defn wake
   [town citizen]
   (if-let [memory (:citizen/trade-memory citizen)]
-    (d/db-with
-      town
-      [{:db/id (:db/id citizen),
-        :citizen/trade-memory
-          (-> memory
-              (update :failed-finals merge (:pending-finals memory))
-              (dissoc :blocked :missed :pending-finals :plank-order-failed?))}])
+    (d/db-with town
+               [{:db/id (:db/id citizen),
+                 :citizen/trade-memory
+                   (-> memory
+                       (revise citizen :sell (:pending-buyer-counters memory))
+                       (revise citizen :buy (:pending-finals memory))
+                       (dissoc :blocked
+                               :missed
+                               :pending-finals
+                               :pending-buyer-counters
+                               :plank-order-failed?))}])
     town))
 
 (defn ledger [town] (mapv :v (d/datoms town :aevt :trade/entry)))
@@ -161,8 +240,7 @@
 
 (defn- lot-baseline
   [citizen side good quantity]
-  (* quantity
-     (or (remembered-price citizen side good) (pricing/baseline good))))
+  (* quantity (expected-price citizen side good)))
 
 (defn- stock-hours
   [good quantity]
@@ -231,21 +309,35 @@
             quote (assoc-in [:quotes [seller-id good]] quote)
             (and (:commission action) (#{:unaffordable :rejected} outcome))
               (assoc :plank-order-failed? true)
-            (and quote
-                 (= :rejected outcome)
-                 (= :buyer (:side (peek turns)))
-                 (:final? final-quote))
-              (assoc-in [:pending-finals good] quote)
+            (and quote (= :rejected outcome) (:final? final-quote))
+              (-> (assoc-in [:expected :buy good]
+                            {:coins (expected-price buyer :buy good),
+                             :quantity 1})
+                  (assoc-in [:failed-finals good] quote)
+                  (assoc-in [:pending-finals good]
+                            {:price quote, :quantity quantity}))
             (or (not sale?) sold-out?)
               (update :blocked (fnil conj #{}) [seller-id good])
             (and workshop (or (not sale?) sold-out?))
               (update :missed (fnil conj #{}) [workshop good])
             sale? (assoc-in [:prices :buy good] (assoc deal :partner seller-id))
+            sale? (assoc-in [:expected :buy good] deal)
             sale? (update :failed-finals dissoc good)
             sale? (update :pending-finals dissoc good))
-        seller-memory (cond-> (when contact? (remember seller buyer))
-                        sale? (assoc-in [:prices :sell good]
-                                (assoc deal :partner (:citizen/id buyer))))
+        seller-memory
+          (cond-> (when contact? (remember seller buyer))
+            (and (= :rejected outcome)
+                 (some #(and (= :buyer (:side %)) (:coins %)) turns))
+              (assoc-in [:pending-buyer-counters good]
+                (let [counter (last (filter #(and (= :buyer (:side %))
+                                                  (:coins %))
+                                      turns))]
+                  {:price (/ (:coins counter) quantity), :quantity quantity}))
+            sale? (assoc-in [:prices :sell good]
+                    (assoc deal :partner (:citizen/id buyer)))
+            sale? (update :pending-buyer-counters dissoc good)
+            sale? (assoc-in [:expected :sell good]
+                    (assoc deal :materials (materials seller good))))
         transaction (cond-> [[:db/retract (:db/id buyer) :citizen/action]
                              {:db/id (:db/id buyer),
                               :citizen/trade-memory buyer-memory}
@@ -277,7 +369,10 @@
       (let [held (get (inventory buyer) good 0)
             costs (:citizen/costs buyer {})
             costs (if (and (pos? held) (not (contains? costs good)))
-                    (assoc costs good (lot-baseline buyer :buy good held))
+                    (assoc costs
+                      good (* held
+                              (or (remembered-price buyer :buy good)
+                                  (pricing/baseline good))))
                     costs)
             [buyer-stock buyer-costs]
               (goods/add-stock (inventory buyer) costs good quantity amount)

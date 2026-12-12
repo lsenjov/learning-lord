@@ -13,10 +13,7 @@
   ([citizen side] (prices citizen side (keys pricing/starting-prices)))
   ([citizen side goods]
    (into {}
-         (map (fn [good] [good
-                          (or (trade/remembered-price citizen side good)
-                              (pricing/starting-prices good)
-                              (pricing/baseline good))]))
+         (map (fn [good] [good (trade/expected-price citizen side good)]))
          goods)))
 
 (defn crop-order
@@ -32,12 +29,7 @@
   (:household/coins (d/entity town [:household/id (:citizen/household citizen)])
                     0))
 
-(defn- personal-limit
-  [citizen good]
-  (let [reference (or (trade/remembered-price citizen :buy good)
-                      (pricing/baseline good))
-        final (trade/failed-final-price citizen good)]
-    (if (and final (> final reference)) (/ (+ reference final) 2) reference)))
+(defn- personal-limit [citizen good] (trade/expected-price citizen :buy good))
 
 (defn- purchase
   [town citizen time good quantity]
