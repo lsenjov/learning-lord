@@ -14,6 +14,12 @@
 (def russet (Color. 0x883F28))
 (def gold (Color. 0xD6AE6C))
 (def rule (Color. 0xCBAE81))
+(defn amount
+  [value]
+  (let [symbols (java.text.DecimalFormatSymbols/getInstance
+                  java.util.Locale/ROOT)]
+    (.format (java.text.DecimalFormat. "0.######" symbols) (double value))))
+
 (defn font [size] (Font. Font/SERIF Font/PLAIN size))
 
 (defn label

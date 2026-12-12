@@ -14,7 +14,7 @@ A household can counter once, starting from the baseline project value and addin
 
 Furniture sits on a half-meter grid with a meter of walking clearance. If an indoor object will not fit, Thomas can add an adjoining room or build a separate building nearby. Residents use doors to move between rooms and outdoors. The household still needs the original object after the extra space is ready.
 
-Open **Market** and select a good to see daily unit prices, units sold, and failed deals for up to 90 simulation days, including today. **Dump town** overwrites `town-dump.edn` at the repository root with the current database, including citizen memories and the trade ledger.
+Open **Market** to compare goods over 7, 30 or 90 completed days plus today. Select a good to see daily price ranges, weighted unit prices, units sold, failed attempts by reason and its five most recent sales in that period. Empty price slots mean no sales. **Dump town** overwrites `town-dump.edn` at the repository root with the current database, including citizen memories and the trade ledger.
 
 Use **Pause**, **1×**, **5×** or **10×** above the map to control playback. FF advances a second at a time. FFF batches one-second steps for about 10 milliseconds. Both run on a separate simulation thread.
 

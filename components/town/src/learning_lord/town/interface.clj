@@ -32,4 +32,5 @@
 (def market-goods inspection/market-goods)
 (def refresh-market inspection/refresh-market)
 (def market-days inspection/market-days)
+(def completed-days inspection/completed-days)
 (def dump-town! inspection/dump-town!)

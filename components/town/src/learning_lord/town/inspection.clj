@@ -26,10 +26,10 @@
       (update-in day [:failures outcome] (fnil inc 0)))))
 
 (defn refresh-market
-  "Update the 90-day market summary from later snapshots of the same town."
-  [town {:keys [last-eid totals], :or {last-eid 0}}]
+  "Retain 90 completed days plus today from successive town snapshots."
+  [town {:keys [last-eid totals recent], :or {last-eid 0}}]
   (let [today (sim/calendar-day (sim/time-ms town))
-        days (market-window today)
+        days (range (max 1 (- today 90)) (inc today))
         ;; Trade entries are appended as new entities. Their timestamps can
         ;; arrive out of order within a simulation step.
         entries (take-while
@@ -39,19 +39,38 @@
               (let [day (sim/calendar-day (:time-ms v))]
                 (cond-> (assoc market :last-eid e)
                   (<= (first days) day today)
-                    (update-in [:totals day (:good v)] record-trade v))))
-      {:last-eid last-eid, :today today, :totals (select-keys totals days)}
+                    (update-in [:totals day (:good v)] record-trade v)
+                  (= :accepted (:outcome v))
+                    (update-in [:recent (:good v)]
+                               #(vec (take 5
+                                           (sort-by :time-ms
+                                                    >
+                                                    (cons (dissoc v :turns)
+                                                          %))))))))
+      {:last-eid last-eid,
+       :today today,
+       :recent recent,
+       :totals (select-keys totals days)}
       entries)))
 
-(defn market-days
-  "Return up to 90 daily summaries, oldest first, including today."
-  [{:keys [today totals]} good]
+(defn- summaries
+  [totals good days]
   (mapv (fn [day]
           (let [{:keys [units coins], :as summary}
                   (get-in totals [day good] empty-day)]
             (cond-> (assoc summary :day day)
               (pos? units) (assoc :average (/ coins units)))))
-    (market-window today)))
+    days))
+
+(defn market-days
+  "Return up to 90 daily summaries, oldest first, including today."
+  [{:keys [today totals]} good]
+  (summaries totals good (market-window today)))
+
+(defn completed-days
+  "Return the most recent completed days, oldest first."
+  [{:keys [today totals]} good length]
+  (summaries totals good (range (max 1 (- today (min length 90))) today)))
 
 (defn- dump-path
   []

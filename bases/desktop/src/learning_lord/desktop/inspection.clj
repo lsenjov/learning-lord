@@ -2,18 +2,12 @@
   (:require [clojure.string :as str]
             [learning-lord.desktop.theme :as theme]
             [learning-lord.town.interface :as town])
-  (:import (java.awt BorderLayout Color Dimension Graphics2D RenderingHints)
-           (java.awt.event ActionListener)
-           (java.util.concurrent ExecutionException)
-           (javax.swing BorderFactory
-                        JComboBox
-                        JLabel
-                        JOptionPane
-                        JPanel
-                        JScrollPane
-                        JTable
-                        SwingWorker)
-           (javax.swing.table AbstractTableModel)))
+  (:import
+    (java.awt BorderLayout Color Dimension FlowLayout Graphics2D RenderingHints)
+    (java.util.concurrent ExecutionException)
+    (javax.swing ButtonGroup JOptionPane JPanel JToggleButton SwingWorker)
+    (javax.swing.event ListSelectionListener)
+    (javax.swing.table DefaultTableCellRenderer)))
 
 (defn- label [id] (str/capitalize (str/replace (name id) "-" " ")))
 
@@ -26,38 +20,14 @@
             (mod (quot second 60) 60)
             (mod second 60))))
 
-(defn- live-record
-  [panel ^JComboBox selector refresh]
-  (.setBackground panel theme/paper)
-  (.addActionListener selector
-                      (reify
-                        ActionListener
-                          (actionPerformed [_ _] (refresh))))
-  (refresh)
-  {:panel panel, :refresh refresh})
-
-(defn- picker
-  [text ^JComboBox selector]
-  (doto (JPanel.)
-    (.add (doto (JLabel. text) (.setLabelFor selector)))
-    (.add selector)))
-
-(defn- table-model
-  [columns rows]
-  (proxy [AbstractTableModel] []
-    (getColumnCount [] (count columns))
-    (getColumnName [column] (nth columns column))
-    (getRowCount [] (count @rows))
-    (getValueAt [row column] (get-in @rows [row column]))))
-
 (def ^:private failures
   [[:rejected "No agreement on price"] [:out-of-stock "Out of stock"]
    [:unaffordable "Unaffordable"] [:lost-contact "Lost contact"]
    [:unavailable-at-settlement "Unavailable at settlement"]])
 
-(def ^:private range-color (Color. 44 98 147))
+(def ^:private range-color (Color. 48 92 101))
 (def ^:private average-color (Color. 151 57 32))
-(def ^:private volume-color (Color. 69 131 93))
+(def ^:private volume-color (Color. 101 123 72))
 (def ^:private plot-left 84)
 (def ^:private plot-right 18)
 
@@ -79,10 +49,10 @@
 
 (defn- draw-grid-line
   [^Graphics2D g x-end y value]
-  (let [text (str value)]
-    (.setColor g Color/LIGHT_GRAY)
+  (let [text (theme/amount value)]
+    (.setColor g theme/rule)
     (.drawLine g plot-left y x-end y)
-    (.setColor g Color/DARK_GRAY)
+    (.setColor g theme/ink)
     (.drawString g
                  text
                  (- plot-left (.stringWidth (.getFontMetrics g) text) 7)
@@ -126,13 +96,13 @@
       (.setRenderingHint g
                          RenderingHints/KEY_ANTIALIASING
                          RenderingHints/VALUE_ANTIALIAS_ON)
-      (.setColor g Color/DARK_GRAY)
+      (.setColor g theme/ink)
       (.drawString g "Price (coins per unit)" plot-left 20)
       (.setColor g range-color)
       (.drawString g "Min to max" plot-left 40)
       (.setColor g average-color)
-      (.drawString g "Weighted average" (+ plot-left 91) 40)
-      (.setColor g Color/DARK_GRAY)
+      (.drawString g "Weighted average" (+ plot-left 105) 40)
+      (.setColor g theme/ink)
       (.drawString g "Units sold" plot-left (- units-top 12))
       (when min-price
         (if (= min-price max-price)
@@ -141,11 +111,11 @@
             x-end
             (y-position price-top price-base min-price max-price min-price)
             min-price)
-          (do (.setColor g Color/LIGHT_GRAY)
+          (do (.setColor g theme/rule)
               (.drawLine g plot-left price-top plot-left price-base)
               (draw-grid-line g x-end price-top max-price)
               (draw-grid-line g x-end price-base min-price))))
-      (.setColor g Color/LIGHT_GRAY)
+      (.setColor g theme/rule)
       (.drawLine g plot-left units-top plot-left units-base)
       (draw-grid-line g x-end units-base 0)
       (when (pos? max-units) (draw-grid-line g x-end units-top max-units))
@@ -176,7 +146,7 @@
                        y
                        bar-width
                        (- units-base y)))))
-      (.setColor g Color/DARK_GRAY)
+      (.setColor g theme/ink)
       (draw-day-labels g days width slot units-base))))
 
 (defn- market-chart
@@ -201,53 +171,174 @@
                         units
                         (if average
                           (str " | Min: "
-                               low
+                               (theme/amount low)
                                " | Max: "
-                               high
+                               (theme/amount high)
                                " | Weighted average: "
-                               average
+                               (theme/amount average)
                                " coins per unit")
                           " | No sales"))))))))
     (.setToolTipText "")
-    (.setBackground Color/WHITE)
-    (.setPreferredSize (Dimension. 850 324))))
+    (.setBackground theme/paper)
+    (.setFont (theme/font 14))
+    (.setPreferredSize (Dimension. 392 300))))
+
+(defn- spark
+  [^Graphics2D g summaries width height]
+  (let [prices (keep :average summaries)]
+    (when (seq prices)
+      (let [low (reduce min prices)
+            high (reduce max prices)
+            compact? (< width (* 4 (count summaries)))
+            point (fn [i price] [(int (* width (/ (+ i 0.5) (count summaries))))
+                                 (y-position 6 (- height 6) low high price)])]
+        (.setRenderingHint g
+                           RenderingHints/KEY_ANTIALIASING
+                           RenderingHints/VALUE_ANTIALIAS_ON)
+        (.setColor g average-color)
+        (when compact?
+          (.setRenderingHint g
+                             RenderingHints/KEY_ANTIALIASING
+                             RenderingHints/VALUE_ANTIALIAS_OFF))
+        (.setStroke g (java.awt.BasicStroke. (float (if compact? 1.0 1.6))))
+        (doseq [[i {:keys [average]}] (map-indexed vector summaries)
+                :when average
+                :let [[x y] (point i average)]]
+          (when-let [before (:average (get summaries (dec i)))]
+            (let [[x0 y0] (point (dec i) before)] (.drawLine g x0 y0 x y)))
+          (if compact?
+            (.fillRect g x (dec y) 1 3)
+            (.fillOval g (- x 2) (- y 2) 4 4)))))))
+
+(defn- spark-renderer
+  []
+  (let [days (volatile! [])]
+    (proxy [DefaultTableCellRenderer] []
+      (setValue [value] (vreset! days value))
+      (paintComponent [g]
+        (proxy-super paintComponent g)
+        (spark g @days (.getWidth this) (.getHeight this))))))
+
+(defn- history
+  [summary good length]
+  (let [days (conj (town/completed-days summary good length)
+                   (peek (town/market-days summary good)))
+        units (reduce + (map :units days))
+        failed (apply merge-with + (map :failures days))]
+    {:good good,
+     :days days,
+     :units units,
+     :failed failed,
+     :average (when (pos? units) (/ (reduce + (map :coins days)) units))}))
+
+(defn- overview-row
+  [{:keys [good days units average failed]}]
+  [(label good) days (when average (theme/amount average)) units
+   (reduce + 0 (vals failed))])
+
+(defn- sale-row
+  [{:keys [time-ms quantity coins buyer seller]}]
+  [(clock-text time-ms)
+   (some-> buyer
+           label)
+   (some-> seller
+           label) quantity (theme/amount (/ coins quantity)) coins])
+
+(defn- market-detail
+  [days]
+  (let [title (doto (theme/label "") (.setFont (theme/font 21)))
+        trades (theme/table ["Time" "Buyer" "Seller" "Units" "Unit price"
+                             "Coins"])
+        reasons (theme/table ["Failed haggles" "Count"])
+        chart (market-chart days)
+        lower (doto (JPanel. (BorderLayout. 8 0))
+                (.setOpaque false)
+                (.add (doto (theme/scroll reasons)
+                        (.setPreferredSize (Dimension. 300 184)))
+                      BorderLayout/WEST)
+                (.add (theme/scroll trades) BorderLayout/CENTER)
+                (.setPreferredSize (Dimension. 760 184)))
+        panel (doto (JPanel. (BorderLayout. 0 4))
+                (.setOpaque false)
+                (.add title BorderLayout/NORTH)
+                (.add chart BorderLayout/CENTER))]
+    (.setPreferredWidth (.getColumn (.getColumnModel reasons) 0) 225)
+    (.setPreferredWidth (.getColumn (.getColumnModel reasons) 1) 68)
+    (.setPreferredWidth (.getColumn (.getColumnModel trades) 0) 170)
+    {:panel panel,
+     :lower lower,
+     :show (fn [{:keys [good failed], series :days} recent]
+             (vreset! days series)
+             (.setText title (label good))
+             (theme/rows! reasons
+                          (mapv (fn [[k text]] [text (get failed k 0)])
+                            failures))
+             (theme/rows! trades
+                          (mapv sale-row
+                            (filter #(>= (town/calendar-day (:time-ms %))
+                                         (:day (first series)))
+                              recent)))
+             (.repaint chart))}))
 
 (defn market
   [current-town]
-  (let [goods town/market-goods
-        selector (JComboBox. (into-array String (map label goods)))
-        market (volatile! nil)
-        days (volatile! [])
+  (let [summary (volatile! nil)
         rows (volatile! [])
-        chart (market-chart days)
-        model (table-model (into ["Day" "Units sold"] (map second failures))
-                           rows)
-        table (doto (JTable. model)
-                (.setPreferredScrollableViewportSize (Dimension. 850 112)))
+        period (volatile! 7)
+        prior (volatile! nil)
+        table (theme/table ["Good" "Price trend" "Avg. price" "Units" "Failed"])
+        detail (market-detail (volatile! []))
+        controls (doto (JPanel. (FlowLayout. FlowLayout/LEFT 4 0))
+                   (.setOpaque false))
+        bottom (doto (JPanel. (BorderLayout. 0 4))
+                 (.setOpaque false)
+                 (.add (theme/label "Failed haggles and recent sales")
+                       BorderLayout/NORTH)
+                 (.add (:lower detail) BorderLayout/CENTER))
+        centre (doto (JPanel. (BorderLayout. 10 0))
+                 (.setOpaque false)
+                 (.add (doto (theme/scroll table)
+                         (.setPreferredSize (Dimension. 511 340)))
+                       BorderLayout/WEST)
+                 (.add (:panel detail) BorderLayout/CENTER))
         panel (doto (JPanel. (BorderLayout. 0 8))
-                (.setBorder (BorderFactory/createEmptyBorder 10 10 10 10))
-                (.add (picker "Good" selector) BorderLayout/NORTH)
-                (.add chart BorderLayout/CENTER)
-                (.add (JScrollPane. table) BorderLayout/SOUTH))
+                (.setBackground theme/paper)
+                (.add controls BorderLayout/NORTH)
+                (.add centre BorderLayout/CENTER)
+                (.add bottom BorderLayout/SOUTH))
+        show (fn []
+               (when-let [row (get @rows (.getSelectedRow table))]
+                 ((:show detail) row (get-in @summary [:recent (:good row)]))))
         refresh
           (fn []
-            (let [good (get goods (.getSelectedIndex selector))
-                  summary (vswap! market #(town/refresh-market @current-town %))
-                  next-days (town/market-days summary good)]
-              (when (not= @days next-days)
-                (vreset! days next-days)
-                (vreset! rows
-                         (mapv (fn [{:keys [day units], counts :failures}]
-                                 (into [(day-label day (= day (:today summary)))
-                                        units]
-                                       (map #(get counts (first %) 0))
-                                       failures))
-                           next-days))
-                (.fireTableDataChanged model)
-                (.repaint chart))))]
-    (.setPreferredWidth (.getColumn (.getColumnModel table) 2) 148)
-    (.setPreferredWidth (.getColumn (.getColumnModel table) 6) 166)
-    (live-record panel selector refresh)))
+            (let [market (vswap! summary #(town/refresh-market @current-town %))
+                  key [@period (:last-eid market) (:today market)]]
+              (when (not= key @prior)
+                (let [index (max 0 (.getSelectedRow table))]
+                  (vreset! prior key)
+                  (vreset! rows
+                           (mapv #(history market % @period) town/market-goods))
+                  (theme/rows! table (mapv overview-row @rows))
+                  (.setRowSelectionInterval table index index)))))
+        group (ButtonGroup.)]
+    (doseq [n [7 30 90]]
+      (let [button (theme/control (JToggleButton. (str n " days") (= n 7))
+                                  #(do (vreset! period n) (refresh)))]
+        (.add group button)
+        (.add controls button)))
+    (.add controls (theme/label "+ today"))
+    (.setMinWidth (.getColumn (.getColumnModel table) 1) 94)
+    (.setCellRenderer (.getColumn (.getColumnModel table) 1) (spark-renderer))
+    (doseq [[i w] (map-indexed vector [125 115 111 83 68])]
+      (.setPreferredWidth (.getColumn (.getColumnModel table) i) w))
+    (.addListSelectionListener (.getSelectionModel table)
+                               (reify
+                                 ListSelectionListener
+                                   (valueChanged [_ event]
+                                     (when-not (.getValueIsAdjusting event)
+                                       (show)))))
+    (refresh)
+    {:panel (theme/scroll panel), :refresh refresh}))
 
 (defn dump-town
   [frame button snapshot]

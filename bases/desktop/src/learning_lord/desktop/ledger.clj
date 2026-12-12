@@ -27,20 +27,16 @@
       (str/replace #"-" " ")
       str/capitalize))
 
-(defn amount
-  [value]
-  (.format (java.text.DecimalFormat. "0.######") (double value)))
-
 (defn- lot-text
   [{:keys [good quantity]}]
-  (str (amount quantity) " " (title good)))
+  (str (theme/amount quantity) " " (title good)))
 
 (defn- entry-row
   [{:keys [time-ms good quantity coins outcome buyer seller]}]
   [(inspection/clock-text time-ms) (lot-text {:good good, :quantity quantity})
    (when (and (= :accepted outcome) (pos? quantity))
-     (str (amount (/ coins quantity)) " coins"))
-   (when (= :accepted outcome) (str (amount coins) " coins"))
+     (str (theme/amount (/ coins quantity)) " coins"))
+   (when (= :accepted outcome) (str (theme/amount coins) " coins"))
    (get outcome-labels outcome (title outcome))
    (some-> buyer
            title)
@@ -51,7 +47,8 @@
   [entry]
   (mapv (fn [{:keys [time-ms side action coins final?]}]
           [(inspection/clock-text time-ms) (title side) (title action)
-           (when coins (str (amount coins) " coins")) (when final? "Final")])
+           (when coins (str (theme/amount coins) " coins"))
+           (when final? "Final")])
     (:turns entry)))
 
 (defn- newest-first [db] (vec (sort-by :time-ms > (reverse (town/ledger db)))))
