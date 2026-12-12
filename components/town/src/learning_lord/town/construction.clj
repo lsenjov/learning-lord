@@ -4,7 +4,7 @@
             [learning-lord.town.goods :as goods]
             [learning-lord.town.household :as household]
             [learning-lord.town.pricing :as pricing]
-            [learning-lord.town.production :as production]
+            [learning-lord.town.workload :as workload]
             [learning-lord.town.room :as room]
             [learning-lord.town.trade :as trade]))
 
@@ -22,15 +22,10 @@
 (def ^:private plank-cost (pricing/baseline :planks))
 (def ^:private retry-ms 60000)
 
-(defn- hourly-rate
-  [carpenter]
-  (max production/minimum-hourly-return
-       (:citizen/carpentry-rate carpenter pricing/baseline-hourly-return)))
-
 (defn quote-project
   [carpenter kind]
   (let [{:keys [planks hours]} (projects kind)]
-    (+ (* planks plank-cost) (* hours (hourly-rate carpenter)))))
+    (+ (* planks plank-cost) (* hours (workload/hourly-rate carpenter)))))
 
 (defn- candidate-purses
   [town]
@@ -131,7 +126,7 @@
         (assoc action
           :activity :buying-planks
           :unit-price-limit plank-cost)
-        {:activity :explore-commerce}))))
+        {:activity :explore-commerce, :purpose :buying-planks}))))
 
 (defn- available-offer
   [town purse citizen]
@@ -174,7 +169,7 @@
 (defn decision
   [town citizen]
   (when (= :carpenter (:citizen/profession citizen))
-    (when-let [{:keys [customer kind]}
+    (when-let [{:keys [customer kind ordered-ms]}
                  (some #(when (= (:citizen/id citizen) (:carpenter %)) %)
                        (orders town))]
       {:kind (if (= kind :bed) :build-bed :build-object),
@@ -183,6 +178,7 @@
                    :extension :extending-home
                    :building :constructing-building
                    :building-object),
+       :ordered-ms ordered-ms,
        :customer customer})))
 
 (defn- clear-action
