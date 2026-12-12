@@ -38,3 +38,50 @@
     (is (< (abs (- (+ (* 2 (Math/sqrt 26)) 10)
                    (navigation/route-length from route)))
            1e-8))))
+
+(def ^:private connected-buildings
+  {:rooms [{:id :hall,
+            :building :home,
+            :bounds [0 0 10 10],
+            :doors [{:at [10 5], :to :kitchen} {:at [5 10], :to :outside}]}
+           {:id :kitchen,
+            :building :home,
+            :bounds [10 0 20 10],
+            :doors [{:at [10 5], :to :hall}]}
+           {:id :shed,
+            :building :shed,
+            :bounds [25 0 35 10],
+            :doors [{:at [30 10], :to :outside}]}]})
+
+(deftest routes-between-rooms-and-buildings
+  (let [from [5 5]
+        to [15 5]
+        route (navigation/route connected-buildings from to)
+        exterior-route (navigation/route connected-buildings from [30 5])]
+    (is (seq route))
+    (is (= to (peek route)))
+    (is (= [30 5] (peek exterior-route)))
+    (is (< (navigation/path-distance connected-buildings from to) 11.0))
+    (is (navigation/direct? connected-buildings from to))
+    (is (navigation/direct? connected-buildings from [5 12]))
+    (is (not (navigation/direct? connected-buildings from [15 7])))
+    (is (not (navigation/direct? connected-buildings [5 12] [5 -2])))))
+
+(deftest closed-doors-and-furniture-block-routes
+  (let [closed (assoc-in connected-buildings [:rooms 0 :doors] [])
+        furnished (assoc-in connected-buildings
+                    [:rooms 0 :fixtures]
+                    [{:kind :bed, :bounds [3 3 7 7]}])]
+    (is (not (navigation/direct? closed [5 5] [15 5])))
+    (is (= ##Inf (navigation/path-distance closed [5 5] [15 5])))
+    (is (= ##Inf (navigation/path-distance furnished [5 5] [15 5])))))
+
+(deftest route-can-resume-from-between-door-sides
+  (let [from [5 5]
+        to [15 5]
+        waypoints (navigation/route connected-buildings from to)
+        midpoint (navigation/walk from waypoints 5.0)
+        resumed (navigation/route connected-buildings midpoint to)]
+    (is (seq resumed))
+    (is (= to (peek resumed)))
+    (is (< (navigation/path-distance connected-buildings midpoint to) 5.01))))

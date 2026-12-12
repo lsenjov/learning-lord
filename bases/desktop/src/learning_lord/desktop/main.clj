@@ -99,19 +99,20 @@
                (.fillRect graphics (dec x) y 3 2))))
 
 (defn- draw-room
-  [^Graphics2D graphics pixel {:keys [bounds door fixtures]}]
+  [^Graphics2D graphics pixel {:keys [bounds doors fixtures]}]
   (let [[left top right bottom] bounds
         [x y] (pixel [left top])
-        [right-x bottom-y] (pixel [right bottom])
-        [door-x] (pixel door)]
+        [right-x bottom-y] (pixel [right bottom])]
     (.setColor graphics (second (place-styles :home)))
     (.fillRect graphics x y (- right-x x) (- bottom-y y))
     (.setColor graphics Color/DARK_GRAY)
-    (.drawLine graphics x y right-x y)
-    (.drawLine graphics x y x bottom-y)
-    (.drawLine graphics right-x y right-x bottom-y)
-    (.drawLine graphics x bottom-y (- door-x 4) bottom-y)
-    (.drawLine graphics (+ door-x 4) bottom-y right-x bottom-y)
+    (.drawRect graphics x y (- right-x x) (- bottom-y y))
+    (.setColor graphics (second (place-styles :home)))
+    (doseq [{[a b] :at} doors
+            :let [[dx dy] (pixel [a b])]]
+      (if (or (== b top) (== b bottom))
+        (.drawLine graphics (- dx 1) dy (+ dx 1) dy)
+        (.drawLine graphics dx (- dy 1) dx (+ dy 1))))
     (doseq [{:keys [kind position]} fixtures]
       (draw-fixture graphics (pixel position) kind))
     (Rectangle. x y (inc (- right-x x)) (inc (- bottom-y y)))))
@@ -163,7 +164,9 @@
       (.fillRoundRect graphics (- x 12) (- y 12) 24 24 6 6)
       (.setColor graphics Color/DARK_GRAY)
       (.drawRoundRect graphics (- x 12) (- y 12) 24 24 6 6))
-    (let [^Rectangle room-marker (when room (draw-room graphics pixel room))]
+    (let [markers (mapv #(draw-room graphics pixel %)
+                    (or (:rooms room) (when room [room])))
+          ^Rectangle room-marker (first markers)]
       (.setColor graphics Color/DARK_GRAY)
       (doseq [[x y] (into #{} (map (comp project :position)) peasants)]
         (.fill graphics (Ellipse2D$Double. (- x 4) (- y 4) 8 8)))
@@ -171,7 +174,7 @@
         graphics
         (Rectangle. (int panel-width) (int panel-height))
         (concat (for [[x y] places] (Rectangle. (- x 12) (- y 12) 25 25))
-                (when room-marker [room-marker])
+                markers
                 (for [[x y] (keys citizens)] (Rectangle. (- x 4) (- y 4) 8 8)))
         (concat (for [[x y label] places] [label x (- y 17)])
                 (when room-marker
@@ -200,9 +203,12 @@
    :seeking-food "seeking food",
    :foraging "foraging",
    :shopping-for-home "shopping for home",
-   :stocking-home "using the chest",
+   :stocking-home "using storage",
    :building-bed "building a bed",
-   :building-object "building furniture",
+   :building-object "building an object",
+   :extending-home "adding a room",
+   :constructing-building "constructing a building",
+   :weaving-cloth "weaving cloth",
    :gathering-for-breakfast "gathering for breakfast",
    :eating-breakfast "eating breakfast",
    :buying-planks "buying planks",

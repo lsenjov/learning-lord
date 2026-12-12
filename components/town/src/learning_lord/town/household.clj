@@ -1,5 +1,6 @@
 (ns learning-lord.town.household
   (:require [datascript.core :as d]
+            [learning-lord.town.buildings :as buildings]
             [learning-lord.town.food :as food]
             [learning-lord.town.goods :as goods]
             [learning-lord.town.navigation :as navigation]
@@ -25,6 +26,11 @@
       :citizen/position [235.0 102.0],
       :citizen/home home-id,
       :citizen/household owner}
+     {:place/id :alice-loom,
+      :place/kind :loom,
+      :place/position [246.0 83.0],
+      :place/owner owner,
+      :fixture/home home-id}
      {:place/id :alice-table,
       :place/kind :table,
       :place/position [232.0 95.0],
@@ -63,29 +69,24 @@
   (when-let [id (:v (first (d/datoms town :aevt :town/room-home)))]
     (d/entity town [:place/id id])))
 
+(defn- furniture
+  [{:place/keys [id kind position owner], :as fixture}]
+  (when-let [bounds (room/furniture-bounds kind position)]
+    {:id id,
+     :kind kind,
+     :position position,
+     :bounds bounds,
+     :room (:fixture/room fixture),
+     :owner owner}))
+
 (defn room-layout
   [town]
   (when-let [home (room-home town)]
-    (let [home-id (:place/id home)]
-      (assoc (:home/room home)
-        :home home-id
-        :owner (:place/owner home)
-        :door-width (get (:home/room home) :door-width room/door-width)
-        :fixtures
-          (into []
-                (keep (fn [{:place/keys [id kind position owner]}]
-                        (when-let [bounds (room/furniture-bounds kind position)]
-                          {:id id,
-                           :kind kind,
-                           :position position,
-                           :bounds bounds,
-                           :owner owner})))
-                (fixtures town home-id))))))
+    (buildings/layout home (keep furniture (fixtures town (:place/id home))))))
 
-(defn room-geometry
-  [town]
-  (some-> (room-layout town)
-          room/with-furniture))
+(defn room-geometry [town] (buildings/geometry (room-layout town)))
+
+(defn room-at [town point] (buildings/containing (room-geometry town) point))
 
 (defn workshop-position
   [room {:keys [id position]}]
@@ -128,7 +129,29 @@
                 (usable? citizen {:owner (:place/owner %)}))
     (fixtures town (:citizen/home citizen))))
 
-(defn- chest [town citizen] (first (usable-fixtures town citizen :chest)))
+(defn- known-public-fixtures
+  [town citizen kinds]
+  (for [[id {:keys [kind position]}] (:citizen/discovered-places citizen)
+        :when (kinds kind)
+        :let [fixture (d/entity town [:place/id id])]
+        :when (and (= kind (:place/kind fixture))
+                   (= position (:place/position fixture))
+                   (:fixture/home fixture)
+                   (not= (:citizen/home citizen) (:fixture/home fixture))
+                   (nil? (:place/owner fixture)))]
+    fixture))
+
+(def storage? #{:chest :wardrobe})
+
+(defn- stores
+  [town citizen]
+  (filter #(and (storage? (:place/kind %))
+                (usable? citizen {:owner (:place/owner %)}))
+    (fixtures town (:citizen/home citizen))))
+
+(defn- storage-total
+  [town citizen attr]
+  (reduce #(merge-with + %1 (attr %2)) {} (stores town citizen)))
 
 (defn members
   [town household-id]
@@ -159,15 +182,20 @@
       town)))
 
 (defn installation-blocker
-  [town room]
-  (some (fn [{:keys [e v]}]
-          (when (room/interior? (:bounds room) v)
-            (let [citizen (d/entity town e)
-                  {:keys [from route]} (:citizen/action citizen)]
-              (when (or (not (navigation/route room v (room/outer-door room)))
-                        (and route (not (room/route-clear? room from route))))
-                (:citizen/id citizen)))))
-        (d/datoms town :aevt :citizen/position)))
+  [town furnished]
+  (let [obstacle (peek (:obstacles furnished))]
+    (some
+      (fn [{:keys [e v]}]
+        (let [citizen (d/entity town e)
+              {:keys [from route]} (:citizen/action citizen)]
+          (when
+            (or (and (room/interior? (:bounds furnished) v)
+                     (not (room/route furnished v (room/inner-door furnished))))
+                (and route
+                     (some (fn [[a b]] (room/crosses-interior? obstacle a b))
+                           (partition 2 1 (cons from route)))))
+            (:citizen/id citizen))))
+      (d/datoms town :aevt :citizen/position))))
 
 (defn needs
   [purse]
@@ -202,9 +230,8 @@
           :let [[a b :as site] [(+ x dx) (+ y dy)]]
           :when (and (< 0 a w)
                      (< 0 b h)
-                     (or (not geometry)
-                         (not (room/interior? (room/outset (:bounds geometry))
-                                              site)))
+                     (not-any? #(room/interior? (room/outset (:bounds %)) site)
+                               (buildings/rooms geometry))
                      (not-any? #(< (navigation/distance (:v %) site) 1.0)
                                (d/datoms town :aevt :place/position)))]
       site)))
@@ -215,7 +242,7 @@
     (first (outdoor-sites town purse))
     (let [layout (room-geometry town)]
       (when (and layout (= (:home layout) (:household/home purse)))
-        (room/object-site layout kind)))))
+        (some #(room/object-site % kind) (buildings/rooms layout))))))
 
 (defn site-valid?
   [town purse kind position]
@@ -224,7 +251,8 @@
     (let [layout (room-geometry town)]
       (and layout
            (= (:home layout) (:household/home purse))
-           (room/fits-object? layout kind position)))))
+           (when-let [r (buildings/containing layout position)]
+             (room/fits-object? r kind position))))))
 
 (defn add-object
   [town household-id object-id kind position]
@@ -234,7 +262,8 @@
                          :place/position position,
                          :place/owner household-id}
                   (not (outdoor? kind)) (assoc :fixture/home
-                                          (:household/home purse))
+                                          (:household/home purse) :fixture/room
+                                          (:id (room-at town position)))
                   (#{:chest :wardrobe} kind) (assoc :chest/inventory
                                                {} :chest/costs
                                                {})
@@ -244,29 +273,40 @@
                   [:place/kind :place/position :place/owner :fixture/home])
         town
         (throw (ex-info "The object ID is already in use" {:id object-id})))
-      (do (when-not (site-valid? town purse kind position)
-            (throw (ex-info "The object needs a usable site"
-                            {:household household-id, :position position})))
-          (when-not (outdoor? kind)
-            (when-let [blocked (installation-blocker town
-                                                     (room/with-object
-                                                       (room-geometry town)
-                                                       kind
-                                                       position))]
-              (throw (ex-info "The object would block a citizen in the room"
-                              {:citizen blocked, :position position}))))
-          (d/db-with
-            town
-            (if (= kind :bed)
-              [fixture
-               [:db/add (:db/id purse) :household/bed-shortage-reset-count
-                (count (:household/bed-shortage-nights purse))]
-               [:db/retract (:db/id purse) :household/needs-bed?]]
+      (do
+        (when-not (site-valid? town purse kind position)
+          (throw (ex-info "The object needs a usable site"
+                          {:household household-id, :position position})))
+        (when-not (outdoor? kind)
+          (when-let [blocked (installation-blocker town
+                                                   (room/with-object
+                                                     (room-at town position)
+                                                     kind
+                                                     position))]
+            (throw (ex-info "The object would block a citizen in the room"
+                            {:citizen blocked, :position position}))))
+        (d/db-with
+          town
+          (if (= kind :bed)
+            [fixture
+             [:db/add (:db/id purse) :household/bed-shortage-reset-count
+              (count (:household/bed-shortage-nights purse))]
+             [:db/retract (:db/id purse) :household/needs-bed?]]
+            (into
               [fixture
                {:db/id (:db/id purse),
                 :household/needs (disj (:household/needs purse #{}) kind),
                 :household/shortages (dissoc (:household/shortages purse {})
-                                       kind)}]))))))
+                                       kind)}]
+              (when (#{:loom :well :sawbench} kind)
+                (for [resident (members town household-id)]
+                  {:db/id (:db/id resident),
+                   :citizen/discovered-places
+                     (assoc (:citizen/discovered-places resident)
+                       object-id
+                         (cond-> {:id object-id, :kind kind, :position position}
+                           (:fixture/home fixture)
+                             (assoc :home (:fixture/home fixture))))})))))))))
 
 (defn add-bed
   [town household-id bed-id position]
@@ -276,8 +316,7 @@
   [town citizen]
   (when-let [home (:household/home (purse town citizen))]
     (let [purse (purse town citizen)
-          id (:household/id purse)
-          chest (chest town citizen)]
+          id (:household/id purse)]
       (cond-> {:id id,
                :home home,
                :members (mapv :citizen/id (members town id)),
@@ -285,12 +324,12 @@
                :needs-bed? (:household/needs-bed? purse false),
                :needs (vec (needs purse)),
                :order (:household/order purse),
-               :inventory (:chest/inventory chest {}),
-               :costs (:chest/costs chest {})}
+               :inventory (storage-total town citizen :chest/inventory),
+               :costs (storage-total town citizen :chest/costs)}
         (:household/bed-order purse) (assoc :bed-order
                                        (:household/bed-order purse))
-        (:household/needs-bed? purse)
-          (assoc :bed-site (room/bed-site (room-geometry town)))))))
+        (:household/needs-bed? purse) (assoc :bed-site
+                                        (object-site town purse :bed))))))
 
 (defn- occupied?
   [town fixture time]
@@ -300,51 +339,49 @@
                  (> (:citizen/wake-ms citizen 0) time))))
         (d/datoms town :aevt :citizen/sleep-outcome)))
 
-(defn- access-position
-  [room citizen fixture]
-  (let [from (:citizen/position citizen)]
-    (second (first
-              (sort (for [position (room/access-points room fixture)
-                          :let [distance
-                                  (navigation/path-distance room from position)]
-                          :when (< distance ##Inf)]
-                      [distance position]))))))
+(defn- access-points
+  [layout fixture]
+  (when-let [r (buildings/containing layout (:place/position fixture))]
+    (room/access-points r (furniture fixture))))
+
+(defn workstation-position
+  [town citizen fixture]
+  (when (and fixture (usable? citizen {:owner (:place/owner fixture)}))
+    (let [layout (room-geometry town)
+          from (:citizen/position citizen)
+          choices (if (:fixture/home fixture)
+                    (access-points layout fixture)
+                    [(:place/position fixture)])]
+      (second
+        (first (sort (for [point choices
+                           :let [distance
+                                   (navigation/path-distance layout from point)]
+                           :when (< distance ##Inf)]
+                       [distance point])))))))
 
 (defn sleep-target
   [town citizen time home]
-  (if (-> (d/entity town [:place/id (:id home)])
-          :home/room)
-    (let [room (room-geometry town)]
-      (or
-        (some (fn [bed]
-                (when-not (occupied? town bed time)
-                  (let [fixture {:kind :bed,
-                                 :bounds (room/furniture-bounds :bed
-                                                                (:place/position
-                                                                  bed))}]
-                    (when-let [position (access-position room citizen fixture)]
-                      {:position position,
-                       :outcome {:surface :bed, :fixture (:place/id bed)}}))))
-              (usable-fixtures town citizen :bed))
-        (let [from (:citizen/position citizen)
+  (or (some (fn [bed]
+              (when-not (occupied? town bed time)
+                (when-let [position (workstation-position town citizen bed)]
+                  {:position position,
+                   :outcome {:surface :bed, :fixture (:place/id bed)}})))
+            (concat (usable-fixtures town citizen :bed)
+                    (known-public-fixtures town citizen #{:bed})))
+      (if (:home/room (d/entity town [:place/id (:id home)]))
+        (let [room (room-geometry town)
+              from (:citizen/position citizen)
               preferred (room/work-position room (:position home))
               floor (or (when (and preferred
                                    (navigation/route room from preferred))
                           preferred)
                         from)]
-          {:position floor, :outcome {:surface :floor, :reason :no-free-bed}})))
-    home))
+          {:position floor, :outcome {:surface :floor, :reason :no-free-bed}})
+        home)))
 
 (defn- pack-kcal [citizen] (food/carried-kcal (:citizen/inventory citizen)))
 
 (defn- breakfast-kcal [members] (* food/meal-kcal (count members)))
-
-(defn- chest-access-points
-  [room chest]
-  (room/access-points
-    room
-    {:kind :chest,
-     :bounds (room/furniture-bounds :chest (:place/position chest))}))
 
 (defn breakfast-target
   [town citizen members]
@@ -356,7 +393,10 @@
     (when (and home
                (= home (:home layout))
                (every? #(and (= home (:citizen/home %))
-                             (room/walkable? layout (:citizen/position %)))
+                             (when-let [r (buildings/containing
+                                            layout
+                                            (:citizen/position %))]
+                               (room/walkable? r (:citizen/position %))))
                        members))
       (letfn
         [(target [spots]
@@ -372,23 +412,29 @@
                {:walks walks})))
          (together [point] (when point (target (repeat n {:position point}))))]
         (if (pos? shortage)
-          (some
-            (fn [fixture]
-              (when (>= (food/carried-kcal (:chest/inventory fixture)) shortage)
-                (when-let [meeting (some together
-                                         (chest-access-points layout fixture))]
-                  (assoc meeting
-                    :chest (:place/id fixture)
-                    :withdraw shortage))))
-            (usable-fixtures town citizen :chest))
+          (let [sources (for [fixture (stores town citizen)
+                              :let [kcal (food/carried-kcal (:chest/inventory
+                                                              fixture))]
+                              :when (pos? kcal)
+                              :let [meeting (some together
+                                                  (access-points layout
+                                                                 fixture))]
+                              :when meeting]
+                          (assoc meeting
+                            :chest (:place/id fixture)
+                            :withdraw kcal))]
+            (when (>= (transduce (map :withdraw) + sources) shortage)
+              (update (first sources) :withdraw min shortage)))
           (let [reachable? (fn [point]
                              (every? #(navigation/route layout
                                                         (:citizen/position %)
                                                         point)
                                      members))
-                options (room/dining-options layout
-                                             (:citizen/household citizen)
-                                             reachable?)
+                options (mapcat #(room/dining-options %
+                                                      (:citizen/household
+                                                        citizen)
+                                                      reachable?)
+                          (buildings/rooms layout))
                 spots (first (sort-by (juxt #(- (count (keep :chair %)))
                                             #(- (count %)))
                                       options))
@@ -448,19 +494,24 @@
     (cond (and (< pack 2400) (pos? stored)) [:withdraw (- 4800 pack)]
           (>= (- pack minimum) 1) [:deposit (- pack minimum)])))
 
+(defn missing-storage?
+  [town citizen]
+  (and (managed? town citizen)
+       (>= (pack-kcal citizen) 4801)
+       (not-any? #(workstation-position town citizen %) (stores town citizen))))
+
 (defn stock-target
   [town citizen]
-  (when-let [chest (chest town citizen)]
-    (when (transfer-plan town citizen chest)
-      (let [fixture {:kind :chest,
-                     :bounds (room/furniture-bounds :chest
-                                                    (:place/position chest))}]
-        (when-let [position
-                     (access-position (room-geometry town) citizen fixture)]
-          {:kind :household-stock,
-           :activity :stocking-home,
-           :position position,
-           :chest (:place/id chest)})))))
+  (some (fn [store]
+          (when (transfer-plan town citizen store)
+            (when-let [position (workstation-position town citizen store)]
+              {:kind :household-stock,
+               :activity :stocking-home,
+               :position position,
+               :chest (:place/id store)})))
+        (concat (stores town citizen)
+                (when (< (pack-kcal citizen) 2400)
+                  (known-public-fixtures town citizen storage?)))))
 
 (defn- move-food
   [source target direction kcal-needed]
@@ -492,10 +543,9 @@
   (let [fixture (d/entity town [:place/id chest])
         position (:citizen/position citizen)]
     (when (and (= (:fixture/home fixture) (:citizen/home citizen))
-               (= :chest (:place/kind fixture))
+               (storage? (:place/kind fixture))
                (usable? citizen {:owner (:place/owner fixture)})
-               (some #{position}
-                     (chest-access-points (room-geometry town) fixture))
+               (some #{position} (access-points (room-geometry town) fixture))
                (>= (food/carried-kcal (:chest/inventory fixture)) withdraw))
       (let [[[store basis] [pack costs]]
               (move-food [(:chest/inventory fixture) (:chest/costs fixture {})]
@@ -515,11 +565,10 @@
   (let [fixture (d/entity town [:place/id chest])
         clear [:db/retract (:db/id citizen) :citizen/action]
         [direction kcal-needed]
-          (when (and (= :chest (:place/kind fixture))
-                     (= (:citizen/home citizen) (:fixture/home fixture))
+          (when (and (storage? (:place/kind fixture))
                      (= position (:citizen/position citizen))
                      (some #{position}
-                           (chest-access-points (room-geometry town) fixture))
+                           (access-points (room-geometry town) fixture))
                      (usable? citizen {:owner (:place/owner fixture)}))
             (transfer-plan town citizen fixture))]
     (if direction
@@ -547,8 +596,9 @@
       (max 0
            (- (* 4800 (count other))
               (transduce (map pack-kcal) + other)
-              (food/carried-kcal (:chest/inventory (chest town citizen))))))
-    (- 4800 (pack-kcal citizen))))
+              (food/carried-kcal
+                (storage-total town citizen :chest/inventory)))))
+    (max 0 (- 4800 (pack-kcal citizen)))))
 
 (defn update-restocking
   [town citizen]

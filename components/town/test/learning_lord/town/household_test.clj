@@ -154,7 +154,8 @@
         site (:bed-site (inspect db))
         small-room (d/db-with
                      db
-                     [[:db/retractEntity [:place/id :alice-table]]
+                     [[:db/retractEntity [:place/id :alice-loom]]
+                      [:db/retractEntity [:place/id :alice-table]]
                       [:db/retractEntity [:place/id :alice-chair]]
                       [:db/retractEntity [:place/id :hugh-chair]]
                       {:place/id :alice-home,
@@ -340,3 +341,40 @@
     (is (= {:onions 6000} (:inventory shared)))
     (is (= {:onions 6000} (:citizen/inventory (citizen stocked :alice))))
     (is (= {:onions 12000} (:citizen/inventory (citizen stocked :hugh))))))
+
+(deftest visitors-can-use-known-public-beds-and-storage
+  (let [db (town/initial-town)
+        known (into {} (map (juxt :id identity)) (town/places db))
+        db (d/db-with db
+                      [{:citizen/id :will,
+                        :citizen/inventory {},
+                        :citizen/costs {},
+                        :citizen/position [241.0 89.5],
+                        :citizen/discovered-places known}
+                       {:place/id :alice-chest,
+                        :chest/inventory {:roots 400},
+                        :chest/costs {:roots 100}}])
+        public (d/db-with db
+                          [[:db/retract [:place/id :alice-chest] :place/owner]
+                           [:db/retract [:place/id :alice-bed] :place/owner]])
+        sleep #(household/sleep-target % (citizen % :will) 0 (known :will-home))
+        use-store #(household/transfer %
+                                       (citizen % :will)
+                                       {:chest :alice-chest,
+                                        :position [241.0 89.5]})
+        result (use-store public)]
+    (let [visitor (d/db-with public
+                             [[:db/retract [:citizen/id :will]
+                               :citizen/household]
+                              {:citizen/id :will, :citizen/hydration [900 0]}])
+          after (town/advance visitor 1)]
+      (is (= {:roots 400} (:citizen/inventory (citizen after :will)))))
+    (is (nil? (household/stock-target db (citizen db :will))))
+    (is (nil? (:outcome (sleep db))))
+    (is (= :alice-bed (get-in (sleep public) [:outcome :fixture])))
+    (is (= :alice-chest
+           (:chest (household/stock-target public (citizen public :will)))))
+    (is (= {} (:citizen/inventory (citizen (use-store db) :will))))
+    (is (= {:roots 400} (:citizen/inventory (citizen result :will))))
+    (is (= {:roots 100} (:citizen/costs (citizen result :will))))
+    (is (empty? (:chest/inventory (chest result))))))

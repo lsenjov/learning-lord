@@ -146,3 +146,24 @@
              (field first-meal :citizen/activity)))
       (is (= (if (= kind :table) 0 1)
              (count (keep :chair (field first-meal :citizen/action))))))))
+
+(deftest breakfast-can-draw-from-two-reachable-stores
+  (let [db (-> (ready {} {} {:roots 400})
+               (town/add-object :alice :wardrobe :wardrobe [249.0 100.0])
+               (d/db-with [{:place/id :wardrobe,
+                            :chest/inventory {:roots 800},
+                            :chest/costs {:roots 800}}]))
+        private (d/db-with db [{:place/id :wardrobe, :place/owner :will}])
+        served (town/advance db 120000)]
+    (is (not (breakfast? (town/advance private 1))))
+    (is (= {:roots 1200}
+           (get-in (town/inspect-citizen db :hugh) [:household :inventory])))
+    (is (= [:eating-breakfast :eating-breakfast]
+           (field served :citizen/activity)))
+    (is (= #{:alice-chair :hugh-chair}
+           (set (map #(get-in (town/inspect-citizen served %)
+                              [:breakfast :chair])
+                  members))))
+    (is (= {}
+           (get-in (town/inspect-citizen served :alice) [:household :inventory])
+           (get-in (town/inspect-citizen served :alice) [:household :costs])))))

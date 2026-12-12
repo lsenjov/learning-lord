@@ -5,6 +5,8 @@
   [[x y] [other-x other-y]]
   (Math/hypot (- other-x x) (- other-y y)))
 
+(def ^:private epsilon 1e-8)
+
 (defn- through-door?
   [[door-x door-y] width [inside-x inside-y] [outside-x outside-y]]
   (and (>= outside-y door-y)
@@ -14,17 +16,21 @@
                          (/ 2.0))
                  1e-8)))))
 
+(declare multi-direct?)
+
 (defn direct?
   "Whether the segment stays on one side of the walls or crosses the doorway."
-  [{:keys [bounds door door-width]} from to]
-  (if bounds
-    (let [from-inside? (room/interior? bounds from)
-          to-inside? (room/interior? bounds to)]
-      (cond (and from-inside? to-inside?) true
-            from-inside? (through-door? door door-width from to)
-            to-inside? (through-door? door door-width to from)
-            :else (not (room/crosses-interior? bounds from to))))
-    true))
+  [{:keys [bounds door door-width rooms]} from to]
+  (if rooms
+    (multi-direct? rooms from to)
+    (if bounds
+      (let [from-inside? (room/interior? bounds from)
+            to-inside? (room/interior? bounds to)]
+        (cond (and from-inside? to-inside?) true
+              from-inside? (through-door? door door-width from to)
+              to-inside? (through-door? door door-width to from)
+              :else (not (room/crosses-interior? bounds from to))))
+      true)))
 
 (defn route-length
   [from waypoints]
@@ -90,12 +96,174 @@
                            (into (conj route inner) inside)))
           :else (route-outside from to))))
 
+(defn- inside-room
+  [rooms point]
+  (some #(when (room/interior? (:bounds %) point) %) rooms))
+
+(defn- multi-direct?
+  [rooms [x y :as from] [tx ty :as to]]
+  (let [crossing (fn [fraction] [(+ x (* fraction (- tx x)))
+                                 (+ y (* fraction (- ty y)))])]
+    (every? (fn [{:keys [bounds doors]}]
+              (if-let [[enter exit] (room/interior-interval bounds from to)]
+                (let [open? (fn [fraction]
+                              (let [point (crossing fraction)]
+                                (some (fn [{:keys [at width],
+                                            :or {width room/door-width}}]
+                                        (<= (distance point at) (/ width 2.0)))
+                                      doors)))]
+                  (and (or (neg? enter) (open? enter))
+                       (or (> exit 1) (open? exit))))
+                true))
+            rooms)))
+
+(defn- outside-clear?
+  [rooms a b]
+  (not-any? #(room/crosses-interior? (room/outset (:bounds %)) a b) rooms))
+
+(defn- doorway
+  [{[l t r b] :bounds, :as layout}
+   {[x y] :at, :keys [to width], :or {width 1.0}}]
+  (when-let [[dx dy] (cond (== y b) [0 -0.5]
+                           (== y t) [0 0.5]
+                           (== x l) [0.5 0]
+                           (== x r) [-0.5 0])]
+    (let [in [(+ x dx) (+ y dy)]
+          out [(- x dx) (- y dy)]]
+      (when (and (>= width room/door-width) (room/walkable? layout in))
+        {:room (:id layout), :to to, :in in, :out out}))))
+
+(defn- portals
+  [rooms]
+  (let [open (set (for [r rooms
+                        d (:doors r)
+                        :let [edge (doorway r d)]
+                        :when edge]
+                    edge))]
+    (filter (fn [{:keys [room to in out]}]
+              (if (= :outside to)
+                (not-any? #(room/interior? (room/outset (:bounds %)) out) rooms)
+                (contains? open {:room to, :to room, :in out, :out in})))
+      open)))
+
+(defn- connect
+  [graph a b path]
+  (if (or (= a b) (not (seq path)))
+    graph
+    (let [cost (route-length a path)]
+      (-> graph
+          (update a (fnil conj []) [b cost path])
+          (update b
+                  (fnil conj [])
+                  [a cost (conj (vec (reverse (butlast path))) a)])))))
+
+(defn- connect-pairs
+  [graph points path]
+  (let [points (vec (distinct points))]
+    (reduce (fn [g [a b]] (connect g a b (path a b)))
+      graph
+      (for [i (range (count points)) j (range i)] [(points i) (points j)]))))
+
+(defn- network
+  [rooms]
+  (let [doors (vec (portals rooms))
+        passages
+          (reduce (fn [g {:keys [in out]}] (connect g in out [out])) {} doors)
+        entrances (group-by :room doors)
+        indoors (reduce (fn [g r]
+                          (connect-pairs g
+                                         (map :in (entrances (:id r)))
+                                         (partial room/route r)))
+                  passages
+                  rooms)
+        corners (mapcat (fn [{:keys [bounds]}]
+                          (let [[l t r b] (room/outset bounds)]
+                            [[l t] [r t] [r b] [l b]]))
+                  rooms)
+        outside (distinct (concat
+                            (map :out (filter #(= :outside (:to %)) doors))
+                            (filter #(outside-clear? rooms % %) corners)))]
+    {:doors doors,
+     :outside outside,
+     :graph (connect-pairs indoors
+                           outside
+                           #(when (outside-clear? rooms %1 %2) [%2]))}))
+
+(def ^:private last-network (atom nil))
+
+(defn- network-for
+  [rooms]
+  (let [[old graph] @last-network]
+    (if (= old rooms)
+      graph
+      (let [graph (network rooms)]
+        (reset! last-network [rooms graph])
+        graph))))
+
+(defn- attach
+  [graph rooms {:keys [doors outside]} point]
+  (let [r (inside-room rooms point)
+        transit (some (fn [{:keys [in out], :as door}]
+                        (when (< (abs (- (+ (distance point in)
+                                            (distance point out))
+                                         1.0))
+                                 epsilon)
+                          door))
+                      doors)]
+    (cond transit (reduce #(connect %1 point %2 [%2])
+                    graph
+                    [(:in transit) (:out transit)])
+          r (reduce (fn [g {:keys [in]}]
+                      (connect g point in (room/route r point in)))
+              graph
+              (filter #(= (:id r) (:room %)) doors))
+          :else (reduce (fn [g p]
+                          (if (outside-clear? rooms point p)
+                            (connect g point p [p])
+                            g))
+                  graph
+                  outside))))
+
+(defn- shortest
+  [graph from to]
+  (loop [pending {from [0.0 []]}
+         seen #{}]
+    (when (seq pending)
+      (let [[point [distance path]] (apply min-key (comp first val) pending)]
+        (if (= point to)
+          path
+          (recur (reduce (fn [costs [next length segment]]
+                           (let [total (+ distance length)]
+                             (if (or (seen next)
+                                     (>= total
+                                         (first (get costs next [##Inf]))))
+                               costs
+                               (assoc costs next [total (into path segment)]))))
+                   (dissoc pending point)
+                   (graph point))
+                 (conj seen point)))))))
+
+(defn- multi-route
+  [{:keys [rooms]} from to]
+  (let [rooms (mapv #(if (:obstacles %) % (room/with-furniture %)) rooms)
+        a (inside-room rooms from)
+        b (inside-room rooms to)]
+    (or (when (and a (= (:id a) (:id b))) (room/route a from to))
+        (when (and (not a) (not b) (outside-clear? rooms from to)) [to])
+        (let [net (network-for rooms)]
+          (-> (:graph net)
+              (attach rooms net from)
+              (attach rooms net to)
+              (shortest from to))))))
+
 (defn route
   "Return waypoints to the destination when it is reachable."
   [room from to]
-  (if (:door-width room)
-    (furnished-route room from to)
-    (point-route room from to)))
+  (if (:rooms room)
+    (multi-route room from to)
+    (if (:door-width room)
+      (furnished-route room from to)
+      (point-route room from to))))
 
 (defn path-distance
   [room from to]

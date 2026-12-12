@@ -180,9 +180,19 @@
   (d/db-with town
              [[:db/add [:place/id :chapel-well] :well/has-water? has-water?]]))
 
+(defn- permitted-well?
+  [town citizen well]
+  (let [fixture (d/entity town [:place/id (:id well)])]
+    (and (= :well (:place/kind fixture))
+         (= (:position well) (:place/position fixture))
+         (household/usable? citizen {:owner (:place/owner fixture)}))))
+
 (defn- well-at
-  [town position]
-  (some #(when (and (= :well (:kind %)) (= position (:position %))) %)
+  [town citizen]
+  (some #(when (and (= :well (:kind %))
+                    (= (:citizen/position citizen) (:position %))
+                    (permitted-well? town citizen %))
+           %)
         (places town)))
 
 (defn- inspection
@@ -197,9 +207,7 @@
 (defn observe-well
   "Record the well at the citizen's current position, if any."
   [town citizen]
-  (if-let [well (well-at town
-                         (:citizen/position (d/entity town
-                                                      [:citizen/id citizen])))]
+  (if-let [well (well-at town (d/entity town [:citizen/id citizen]))]
     (d/db-with town [(inspection citizen well (time-ms town))])
     town))
 
@@ -212,7 +220,9 @@
   (let [room (household/room-geometry town)
         name (:citizen/id citizen)
         inspections (memory/remembered-availability town name :draw :water)
-        wells (filter #(= :well (:kind %))
+        wells (filter #(and (= :well (:kind %))
+                            (permitted-well? town citizen %)
+                            (navigation/route room position (:position %)))
                 (vals (:citizen/discovered-places citizen)))]
     (first (sort-by (juxt
                       #(if (true? (inspections (:id %))) 0 1)
@@ -257,6 +267,9 @@
                                                          :wake-ms wake}
                                (>= time sleep) {:status :needs-sleep}
                                :else {:due-ms sleep})}}
+        (= :eating-breakfast (:citizen/activity citizen))
+          (assoc :breakfast
+            (select-keys (:citizen/action citizen) [:table :chair]))
         (household/managed? town citizen)
           (assoc :household
             (household/inspect town citizen) :floor-sleep-nights
@@ -350,11 +363,10 @@
         (when thirsty?
           (when-let [target (explore-target town citizen position)]
             [:seeking-water target]))
+        (when-let [target (household/stock-target town citizen)]
+          [(:activity target) target])
         (if (:citizen/household citizen)
-          (or (when-let [target (and managed?
-                                     (household/stock-target town citizen))]
-                [(:activity target) target])
-              (when provision?
+          (or (when provision?
                 (if-let [job (farm-job town citizen time true)]
                   [:farming job]
                   (when (farming-only? town)
@@ -543,7 +555,7 @@
                        complete-ms]))
       (and (= job :water) (nil? stage))
         (if (= here (:position well))
-          (let [live-well (well-at town here)
+          (let [live-well (well-at town citizen)
                 town (if live-well
                        (d/db-with
                          town
@@ -679,7 +691,7 @@
               meal (household/breakfast-target stocked
                                                (first residents)
                                                residents)]
-          (if (and meal (not (:chest meal)))
+          (if meal
             (gather stocked residents serve-ms meal)
             (cancel-breakfast stocked residents)))
         (cancel-breakfast town residents))
@@ -707,6 +719,21 @@
             (if (= time (:serve-ms v)) (serve-breakfast town e v) town))
     town
     (d/datoms town :aevt :household/breakfast)))
+
+(defn- record-object-shortage
+  [town citizen time]
+  (if (and (:citizen/household citizen)
+           (= :households (:town/scenario (d/entity town [:town/id :town]))))
+    (let [kind (cond (>= time (thirst-time citizen time)) :well
+                     (household/missing-storage? town citizen) :chest
+                     :else (economy/missing-workstation town citizen))]
+      (if kind
+        (household/record-shortage town
+                                   (:citizen/household citizen)
+                                   kind
+                                   (calendar-day time))
+        town))
+    town))
 
 (defn- advance-citizen
   [town entity-id start end]
@@ -736,7 +763,16 @@
                     :household-stock
                       (if (= position (:position action))
                         [(household/transfer town citizen action) time]
-                        (move-towards town citizen (:position action) time end))
+                        (let [[moved until] (move-towards town
+                                                          citizen
+                                                          (:position action)
+                                                          time
+                                                          end)]
+                          (if (and (< time end) (identical? moved town))
+                            [(d/db-with town
+                                        [[:db/retract entity-id
+                                          :citizen/action]]) time]
+                            [moved until])))
                     (economy/step town citizen action time end move-towards))
                 next-town (if (= :trade (:kind action))
                             (let [moved (d/entity next-town entity-id)
@@ -768,6 +804,11 @@
                        (water-target town citizen position))
                 town (if well town (eat town citizen time))
                 town (update-restocking town (d/entity town entity-id))
+                town (if well
+                       town
+                       (record-object-shortage town
+                                               (d/entity town entity-id)
+                                               time))
                 town (if well
                        town
                        (construction/commission town
@@ -913,8 +954,9 @@
           end (+ start elapsed-ms)
           citizens (mapv :db/id (entities town :citizen/id))]
       (loop [town (migrate-food (migrate-citizens
-                                  (household/migrate-furniture-grid town
-                                                                    citizens)
+                                  (household/migrate-furniture-grid
+                                    (world/with-workstations town)
+                                    citizens)
                                   citizens
                                   start)
                                 citizens

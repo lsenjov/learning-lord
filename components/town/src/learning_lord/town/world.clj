@@ -60,6 +60,34 @@
                    :citizen/hydration [thirsty-water-ml 0]
                    :citizen/activity :seeking-water)))))
 
+(defn with-workstations
+  [town]
+  (let [world (d/entity town [:town/id :town])]
+    (if (and (= :economy (:town/scenario world))
+             (not (:town/workstations? world)))
+      (d/db-with
+        town
+        (into
+          [{:town/id :town, :town/workstations? true}]
+          (mapcat
+            (fn [{:keys [e v]}]
+              (when (= v :weaver)
+                (let [citizen (d/entity town e)
+                      home (d/entity town [:place/id (:citizen/home citizen)])
+                      position (:place/position home)
+                      id (keyword (str (name (:citizen/id citizen)) "-loom"))]
+                  (when (and position (not (d/entity town [:place/id id])))
+                    [{:place/id id,
+                      :place/kind :loom,
+                      :place/position position,
+                      :place/owner (:citizen/household citizen)}
+                     {:db/id e,
+                      :citizen/discovered-places
+                        (assoc (:citizen/discovered-places citizen)
+                          id {:id id, :kind :loom, :position position})}])))))
+          (d/datoms town :aevt :citizen/profession)))
+      town)))
+
 (defn initial-town
   [scenario sight thirsty-water-ml day-ms]
   (let [town (initial-landmarks sight thirsty-water-ml)]
@@ -129,4 +157,4 @@
                             :let [citizen (d/entity town [:citizen/id name])]]
                            (assoc (sight town (:citizen/position citizen) nil)
                              :db/id (:db/id citizen)))))
-            town))))))
+            (with-workstations town)))))))

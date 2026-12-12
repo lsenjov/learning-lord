@@ -44,6 +44,8 @@
   (when (pos? (balance town citizen))
     (trade/decision town citizen time good quantity)))
 
+(declare workstation-job)
+
 (defn- food-purchase
   [town citizen time]
   (let [needed (household/food-needed town citizen)
@@ -76,33 +78,39 @@
         work-position
           (household/workshop-position (household/room-geometry town) home)
         choices
-          (keep (fn [target]
-                  (let [{:keys [good missing]} (production/next-job target
-                                                                    inventory)]
-                    (if (seq missing)
-                      (let [plan (production/material-plan profession
-                                                           inventory
-                                                           costs
-                                                           buy-prices
-                                                           sell-prices
-                                                           target)
-                            quantities (apply merge-with + (map :missing plan))]
-                        (some (fn [material]
-                                (when-let [action (purchase town
-                                                            citizen
-                                                            time
-                                                            material
-                                                            (get quantities
-                                                                 material
-                                                                 0))]
-                                  (assoc action :plan plan)))
-                              (sort (keys missing))))
-                      (when work-position
-                        {:kind :craft,
-                         :activity :crafting,
-                         :good good,
-                         :position work-position}))))
-                ranked)
+          (keep
+            (fn [target]
+              (let [{:keys [good missing]} (production/next-job target
+                                                                inventory)]
+                (if (seq missing)
+                  (let [plan (production/material-plan profession
+                                                       inventory
+                                                       costs
+                                                       buy-prices
+                                                       sell-prices
+                                                       target)
+                        quantities (apply merge-with + (map :missing plan))]
+                    (some (fn [material]
+                            (when-let [action (purchase
+                                                town
+                                                citizen
+                                                time
+                                                material
+                                                (get quantities material 0))]
+                              (assoc action :plan plan)))
+                          (sort (keys missing))))
+                  (if (:workstation (production/recipes good))
+                    (workstation-job
+                      town
+                      citizen
+                      good
+                      (if (= good :cloth) :weaving-cloth :crafting))
+                    (when work-position
+                      {:kind :craft,
+                       :activity :crafting,
+                       :good good,
+                       :position work-position})))))
+            ranked)
         confirmed? (fn [{:keys [kind seller workshop]}]
                      (or (= :craft kind)
                          workshop
@@ -120,18 +128,23 @@
 (defn- workstation-job
   [town citizen good activity]
   (let [{:keys [workstation]} (production/recipes good)
-        room (household/room-geometry town)
-        from (:citizen/position citizen)
-        sites (for [[id {:keys [kind position]}] (:citizen/discovered-places
-                                                   citizen)
-                    :when (= workstation kind)
-                    :let [fixture (d/entity town [:place/id id])]
-                    :when (and (usable-workstation? citizen fixture workstation)
-                               (= position (:place/position fixture)))
-                    :let [distance
-                            (navigation/path-distance room from position)]
-                    :when (< distance ##Inf)]
-                [distance id position])]
+        sites
+          (for [[id {:keys [kind position]}] (:citizen/discovered-places
+                                               citizen)
+                :when (= workstation kind)
+                :let [fixture (d/entity town [:place/id id])]
+                :when (and fixture
+                           (= position (:place/position fixture))
+                           (usable-workstation? citizen fixture workstation))
+                :let [approach
+                        (household/workstation-position town citizen fixture)]
+                :when approach
+                :let [distance (navigation/path-distance
+                                 (household/room-geometry town)
+                                 (:citizen/position citizen)
+                                 approach)]
+                :when (< distance ##Inf)]
+            [distance id approach])]
     (when-let [[_ id position] (first (sort sites))]
       {:kind :craft,
        :activity activity,
@@ -148,6 +161,28 @@
         (or (workstation-job town citizen :logs :cutting-logs)
             {:activity :explore-forest})
         (workstation-job town citizen :planks :sawing-planks)))))
+
+(defn missing-workstation
+  [town citizen]
+  (let [inventory (:citizen/inventory citizen {})]
+    (cond (and (= :weaver (:citizen/profession citizen))
+               (>= (:thread inventory 0)
+                   (get-in production/recipes [:cloth :inputs :thread]))
+               (some #{:cloth}
+                     (production/ranked-jobs :weaver
+                                             inventory
+                                             (:citizen/costs citizen {})
+                                             (prices citizen :buy)
+                                             (prices citizen :sell)
+                                             0))
+               (nil? (workstation-job town citizen :cloth :weaving-cloth)))
+            :loom
+          (and (= :woodcutter (:citizen/profession citizen))
+               (pos? (:logs inventory 0))
+               (< (:planks inventory 0)
+                  (get-in production/recipes [:planks :quantity]))
+               (nil? (workstation-job town citizen :planks :sawing-planks)))
+            :sawbench)))
 
 (defn decision
   [town citizen time provision?]
@@ -208,9 +243,14 @@
       (or (seq (production/missing-inputs good inventory))
           (when-let [kind (:workstation (production/recipes good))]
             (let [fixture (when workstation
-                            (d/entity town [:place/id workstation]))]
-              (not (and (usable-workstation? citizen fixture kind)
-                        (= position (:place/position fixture)))))))
+                            (d/entity town [:place/id workstation]))
+                  approach
+                    (when (and fixture
+                               (usable-workstation? citizen fixture kind))
+                      (household/workstation-position town citizen fixture))]
+              (not (and approach
+                        (= position approach)
+                        (= position (:citizen/position citizen)))))))
         [(d/db-with town [[:db/retract (:db/id citizen) :citizen/action]]) time]
       :else (let [{:keys [inputs hours]} (production/recipes good)
                   [stock basis cost] (production/commit-inputs

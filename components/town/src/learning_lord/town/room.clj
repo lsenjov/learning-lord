@@ -39,11 +39,15 @@
           b (/ (- high start) delta)]
       [(min a b) (max a b)])))
 
-(defn crosses-interior?
+(defn interior-interval
   [[left top right bottom] [x y] [other-x other-y]]
   (when-let [[enter-x exit-x] (open-interval left right x other-x)]
     (when-let [[enter-y exit-y] (open-interval top bottom y other-y)]
-      (< (max 0 enter-x enter-y) (min 1 exit-x exit-y)))))
+      (let [enter (max enter-x enter-y)
+            exit (min exit-x exit-y)]
+        (when (< (max 0 enter) (min 1 exit)) [enter exit])))))
+
+(defn crosses-interior? [bounds a b] (boolean (interior-interval bounds a b)))
 
 (defn- overlap?
   [[left top right bottom] [other-left other-top other-right other-bottom]]
@@ -71,10 +75,6 @@
   (and (walkable? room from)
        (walkable? room to)
        (not-any? #(crosses-interior? % from to) obstacles)))
-
-(defn route-clear?
-  [room from route]
-  (every? (fn [[a b]] (straight? room a b)) (partition 2 1 (cons from route))))
 
 (defn with-furniture
   [{:keys [fixtures], :as room}]
@@ -208,6 +208,10 @@
   (let [entry (inner-door room)]
     (and (>= (:door-width room) door-width)
          (walkable? room entry)
+         (every? (fn [{[x y] :at}]
+                   (or (= [x y] (:door room))
+                       (route room entry [x (+ y clearance)])))
+                 (:doors room))
          (every? #(some (partial route room entry) (access-points room %))
                  fixtures))))
 
@@ -262,11 +266,12 @@
   [room kind]
   ;; Repeated decisions while saving or fetching planks see the same
   ;; layout.
-  (let [[previous site] (get @last-sites kind)]
+  (let [k [(:id room) kind]
+        [previous site] (get @last-sites k)]
     (if (= room previous)
       site
       (let [site (find-site room kind)]
-        (swap! last-sites assoc kind [room site])
+        (swap! last-sites assoc k [room site])
         site))))
 
 (defn with-bed [room position] (with-object room :bed position))

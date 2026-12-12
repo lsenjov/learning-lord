@@ -277,7 +277,8 @@
     (str "Due " (clock-text due-ms))))
 
 (defn- citizen-details
-  [{:keys [profession needs household sleep-outcome floor-sleep-nights]}]
+  [{:keys [profession needs household sleep-outcome floor-sleep-nights
+           breakfast]}]
   (let [{:keys [coins members needs-bed? bed-site bed-order]} household
         {:keys [night-ms surface reason]} sleep-outcome]
     (str/join
@@ -288,6 +289,10 @@
         (when (seq members)
           [(str "Household: " (str/join ", " (map label members)))
            (str "Household purse: " coins " coins")])
+        (when breakfast
+          [(if (:chair breakfast)
+             "Eating breakfast seated."
+             "Eating breakfast standing.")])
         (when needs-bed?
           [(str "Needs another bed."
                 (when-not bed-site " No room for it.")
