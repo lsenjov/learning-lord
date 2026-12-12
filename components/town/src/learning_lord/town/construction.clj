@@ -1,5 +1,6 @@
 (ns learning-lord.town.construction
-  (:require [datascript.core :as d]
+  (:require [learning-lord.town.tax :as tax]
+            [datascript.core :as d]
             [learning-lord.town.buildings :as buildings]
             [learning-lord.town.goods :as goods]
             [learning-lord.town.household :as household]
@@ -58,15 +59,19 @@
     (long (min budget value))))
 
 (defn- negotiate
-  [request limit carpenter]
+  [town request limit carpenter]
   (let [{:keys [asking minimum]} (quotation carpenter (:kind request))
+        share (tax/revenue-share town carpenter)
+        asking (tax/gross-price asking share)
+        minimum (tax/gross-price minimum share)
         ;; The household accepts the ask or counters once at its own limit.
-        price (min asking limit)]
-    (when (>= price minimum)
-      (assoc request
-        :carpenter (:citizen/id carpenter)
-        :asked-coins asking
-        :coins price))))
+        price (when asking (min asking limit))]
+    (when (and price (>= price minimum))
+      (cond-> (assoc request
+                :carpenter (:citizen/id carpenter)
+                :asked-coins asking
+                :coins price)
+        (< share 1) (assoc :quoted-net (* price share))))))
 
 (defn- order-attribute
   [kind]
@@ -165,7 +170,7 @@
                           (customer-limit purse budget need (:kind request))]
                     (seq (sort-by (juxt :coins :asked-coins :carpenter)
                                   (keep #(when (can-source? town % request)
-                                           (negotiate request limit %))
+                                           (negotiate town request limit %))
                                         carpenters)))))))
             (household/needs purse)))))
 
@@ -245,7 +250,9 @@
           :else
             (let [held-cost (+ (material-cost carpenter carried) (:cost pile 0))
                   ;; Price surprises reduce earnings on the agreed job.
-                  budget (min coins (- (:coins project) held-cost))]
+                  budget (min coins
+                              (- (:quoted-net project (:coins project))
+                                 held-cost))]
               (if-let [action
                          (trade/decision town carpenter time :planks missing)]
                 (assoc action
@@ -341,6 +348,7 @@
         town (set-site-pile town
                             position
                             {:planks pile-left, :cost pile-cost-left})
+        [town net] (tax/collect-revenue town carpenter coins)
         attribute (order-attribute kind)]
     (d/db-with
       (if shell
@@ -348,7 +356,7 @@
         (household/add-object town (:household/id purse) object kind position))
       [(clear-action carpenter) [:db/retract (:db/id purse) attribute]
        [:db/add (:db/id payee) :household/coins
-        (+ (:household/coins payee) coins)]
+        (+ (:household/coins payee) net)]
        {:db/id (:db/id carpenter),
         :citizen/inventory inventory,
         :citizen/costs costs}])))

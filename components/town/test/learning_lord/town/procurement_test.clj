@@ -124,3 +124,29 @@
     (is (> (:time-ms (first (town/ledger after))) bedtime))
     (is (nil? (:household/bed-order (household after :alice))))
     (is (= 20000 (:household/coins (household after :alice))))))
+
+(deftest commissioned-work-is-taxed-at-completion
+  (let [ordered (town/set-policy (commissioned-bed 0 0)
+                                 [:profession :carpenter]
+                                 :revenue
+                                 {:rate 10})
+        purchase (construction/plank-purchase ordered
+                                              (citizen ordered :thomas)
+                                              0
+                                              10000)
+        completed (town/advance ordered 10800000)]
+    (is (= 50 (:unit-price-limit purchase)))
+    (is (= 0 (:coins (town/treasury ordered))))
+    (is (= 10 (:coins (town/treasury completed))))
+    (is (= 10062 (:thomas (town/household-balances completed))))
+    (is (= 19900 (:alice (town/household-balances completed))))))
+
+(deftest quotes-reserve-the-materials-budget-at-acceptance
+  (let [db (-> (town/initial-town)
+               (d/db-with [{:household/id :alice, :household/needs-bed? true}])
+               (town/set-policy [:profession :carpenter] :revenue {:rate 20}))
+        ordered (construction/commission db (citizen db :alice) 0)
+        quote (:household/bed-order (household ordered :alice))]
+    (is (= 125 (:asked-coins quote)))
+    (is (= 100 (:coins quote)))
+    (is (= 80 (:quoted-net quote)))))

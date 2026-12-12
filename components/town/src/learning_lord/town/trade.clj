@@ -1,5 +1,6 @@
 (ns learning-lord.town.trade
-  (:require [datascript.core :as d]
+  (:require [learning-lord.town.tax :as tax]
+            [datascript.core :as d]
             [learning-lord.town.food :as food]
             [learning-lord.town.goods :as goods]
             [learning-lord.town.household :as homes]
@@ -412,7 +413,8 @@
                                               turns
                                               (when sale? deal)))]
     (if sale?
-      (let [held (get (inventory buyer) good 0)
+      (let [[town net] (tax/collect-revenue town seller amount)
+            held (get (inventory buyer) good 0)
             costs (:citizen/costs buyer {})
             costs (if (and (pos? held) (not (contains? costs good)))
                     (assoc costs
@@ -456,7 +458,7 @@
                                                 amount)}
                            {:db/id (:db/id seller-purse),
                             :household/coins (+ (:household/coins seller-purse)
-                                                amount)}])))))
+                                                net)}])))))
       (d/db-with town transaction))))
 
 (defn- introduce
@@ -493,14 +495,20 @@
         offered (min wanted stock (goods/pack-space buyer good))
         coins (or (:household/coins (household town buyer)) 0)
         scarce? (< (stock-hours good stock) 4)
+        share (tax/revenue-share town seller)
+        ;; Remembered prices already include tax. Only costs need grossing
+        ;; up.
         minimum-price
           (fn [quantity]
-            (max (pricing/seller-floor inventory-for-sale basis good quantity)
+            (max (tax/gross-price
+                   (pricing/seller-floor inventory-for-sale basis good quantity)
+                   share)
                  (if scarce?
                    (long (Math/ceil
                            (double (lot-baseline seller :sell good quantity))))
                    0)))
-        quantity (affordable-quantity minimum-price offered coins)]
+        quantity
+          (if (pos? share) (affordable-quantity minimum-price offered coins) 0)]
     (cond (not= (supplier-profession good) (:citizen/profession seller))
             (set-action town
                         buyer

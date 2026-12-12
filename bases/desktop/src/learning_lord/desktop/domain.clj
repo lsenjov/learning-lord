@@ -3,7 +3,7 @@
             [learning-lord.desktop.theme :as theme]
             [learning-lord.town.interface :as town])
   (:import (java.awt GridLayout)
-           (javax.swing JComboBox JTextField JOptionPane JPanel)))
+           (javax.swing JCheckBox JComboBox JTextField JOptionPane JPanel)))
 
 (defn- choice
   [items]
@@ -94,3 +94,85 @@
                  (owners (.getSelectedIndex recipient))
                  (goods (.getSelectedIndex good))
                  n)))))
+
+(defn- scope-title
+  [scope]
+  (if (= :domain scope)
+    "Domain"
+    (str/join " - " (map (comp str/capitalize name) scope))))
+
+(defn- edit-policy!
+  [frame state scope kind]
+  (let [rule (town/policy (:db @state) scope kind)
+        rate (JTextField. (some-> (:rate rule)
+                                  bigdec
+                                  .toPlainString)
+                          10)
+        goods (:goods rule :all)
+        all (JCheckBox. "" (= :all goods))
+        items (for [good town/taxable-goods]
+                [good
+                 (JCheckBox. "" (and (set? goods) (contains? goods good)))])
+        panel (form (concat [["Rate (%)" rate]]
+                            (when (= kind :socage)
+                              (cons ["All goods" all]
+                                    (for [[good box] items]
+                                      [(str/capitalize (name good)) box])))))
+        options (to-array ["Apply" (if (= scope :domain) "Remove" "Inherit")
+                           "Cancel"])
+        title (str (scope-title scope) " - " (name kind))]
+    (when (= kind :socage)
+      (let [refresh #(doseq [[_ box] items]
+                       (.setEnabled box (not (.isSelected all))))]
+        (refresh)
+        (.addActionListener all
+                            (reify
+                              java.awt.event.ActionListener
+                                (actionPerformed [_ _] (refresh))))))
+    (loop []
+      (case (JOptionPane/showOptionDialog frame
+                                          panel
+                                          title
+                                          JOptionPane/DEFAULT_OPTION
+                                          JOptionPane/PLAIN_MESSAGE
+                                          nil
+                                          options
+                                          (first options))
+        0 (let [s (str/trim (.getText rate))
+                n (when (re-matches #"(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)" s)
+                    (bigdec s))]
+            (if (and n (<= 0 n 100))
+              (change! frame
+                       state
+                       town/set-policy
+                       scope
+                       kind
+                       (cond-> {:rate n}
+                         (= kind :socage) (assoc :goods
+                                            (if (.isSelected all)
+                                              :all
+                                              (set (for
+                                                     [[good box] items
+                                                      :when (.isSelected box)]
+                                                     good))))))
+              (do (JOptionPane/showMessageDialog
+                    frame
+                    "Enter a percentage between 0 and 100.")
+                  (recur))))
+        1 (change! frame state town/set-policy scope kind nil)
+        nil))))
+
+(defn taxes!
+  [frame state]
+  (let [owners (sort (keys (town/household-balances (:db @state))))
+        scopes (vec (concat [:domain]
+                            (map #(vector :profession %) town/professions)
+                            (map #(vector :household %) owners)))
+        kinds [:socage :wealth :revenue]
+        scope (JComboBox. (to-array (map scope-title scopes)))
+        kind (choice kinds)]
+    (when (confirm frame "Taxes" (form [["Applies to" scope] ["Tax" kind]]))
+      (edit-policy! frame
+                    state
+                    (scopes (.getSelectedIndex scope))
+                    (kinds (.getSelectedIndex kind))))))

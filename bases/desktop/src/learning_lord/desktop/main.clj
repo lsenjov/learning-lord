@@ -8,7 +8,7 @@
             [learning-lord.desktop.theme :as theme]
             [learning-lord.town.interface :as town])
   (:import (java.awt BorderLayout Dimension FlowLayout)
-           (java.awt.event ActionListener WindowAdapter)
+           (java.awt.event ActionListener ComponentAdapter WindowAdapter)
            (javax.swing BorderFactory
                         ButtonGroup
                         JFrame
@@ -113,6 +113,7 @@
                                   {}))
                 (.repaint map-panel))))
       (.add pages (theme/button "Treasury" #(domain/treasury! frame state)))
+      (.add pages (theme/button "Taxes" #(domain/taxes! frame state)))
       (let [button (javax.swing.JButton. "Dump town")]
         (.add pages
               (theme/control
@@ -125,7 +126,22 @@
           (.add group button)
           (.add speeds button))) (.add toolbar pages BorderLayout/WEST)
       (.add toolbar clock BorderLayout/CENTER)
-      (.add toolbar speeds BorderLayout/EAST) (show! nil nil false)
+      (.add toolbar speeds BorderLayout/EAST)
+      (.addComponentListener
+        root
+        (proxy [ComponentAdapter] []
+          (componentResized [_]
+            (let [minimum (+ 32
+                             (reduce +
+                               (map #(.width (.getPreferredSize %))
+                                 [pages clock speeds])))
+                  location (if (< (.getWidth root) minimum)
+                             BorderLayout/NORTH
+                             BorderLayout/WEST)]
+              (when-not (= location
+                           (.getConstraints (.getLayout toolbar) pages))
+                (.add toolbar pages location)
+                (.revalidate toolbar)))))) (show! nil nil false)
       {:panel root, :refresh refresh!})))
 
 (defn- show-town

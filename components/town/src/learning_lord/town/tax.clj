@@ -1,0 +1,138 @@
+(ns learning-lord.town.tax
+  (:require [datascript.core :as d]
+            [learning-lord.town.goods :as goods]
+            [learning-lord.town.household :as household]))
+
+(def taxable-goods (vec (sort (keys goods/grams))))
+
+(defn- policies [town] (:v (first (d/datoms town :aevt :town/policies))))
+
+(defn policy [town scope kind] (get (policies town) [scope kind]))
+
+(defn set-policy
+  [town scope kind rule]
+  (when-not (and (#{:wealth :revenue :socage} kind)
+                 (or (= scope :domain)
+                     (and (vector? scope)
+                          (= 2 (count scope))
+                          (#{:profession :household} (first scope))
+                          (keyword? (second scope)))))
+    (throw (ex-info "Invalid tax scope or kind" {})))
+  (when rule
+    (when-not (and (number? (:rate rule)) (<= 0 (:rate rule) 100))
+      (throw (ex-info "Enter a percentage between 0 and 100" {})))
+    (when (and (= kind :socage)
+               (not= :all (:goods rule))
+               (not (and (set? (:goods rule))
+                         (every? goods/grams (:goods rule)))))
+      (throw (ex-info "Choose the goods subject to socage" {}))))
+  (let [rules (or (policies town) {})
+        key [scope kind]]
+    (d/db-with town
+               [{:town/id :town,
+                 :town/policies
+                   (if rule (assoc rules key rule) (dissoc rules key))}])))
+
+(defn- owner [payer] (or (:household/id payer) (:citizen/household payer)))
+
+(defn effective
+  [town payer kind]
+  (let [rules (policies town)
+        profession (or (:household/profession payer)
+                       (:citizen/profession payer)
+                       (when-let [id (:household/id payer)]
+                         (:citizen/profession (first (household/members town
+                                                                        id)))))]
+    (or (get rules [[:household (owner payer)] kind])
+        (get rules [[:profession profession] kind])
+        (get rules [:domain kind])
+        {:rate 0})))
+
+(defn- share [{:keys [rate]}] (- 1 (/ (rationalize rate) 100)))
+
+(defn revenue-share [town citizen] (share (effective town citizen :revenue)))
+
+(defn output-share
+  [{:keys [goods], :as rule} good]
+  (if (or (= goods :all) (contains? goods good)) (share rule) 1))
+
+(defn gross-price
+  [net retained]
+  (when (pos? retained)
+    (let [gross (/ net retained)]
+      (if (ratio? gross)
+        (inc (quot (numerator gross) (denominator gross)))
+        gross))))
+
+(defn- split-tax
+  [amount retained carry]
+  (let [due (+ carry (* amount (- 1 retained)))
+        tax (long due)]
+    [tax (- due tax)]))
+
+(defn forecast-output
+  [town citizen]
+  (let [rule (effective town citizen :socage)
+        pending (get-in (d/entity town [:town/id :town])
+                        [:town/tax-carry (owner citizen) :socage])]
+    (fn [carry good quantity]
+      (let [[tax remainder] (split-tax quantity
+                                       (output-share rule good)
+                                       (get carry good (get pending good 0)))]
+        [(assoc carry good remainder) (- quantity tax)]))))
+
+(defn- collect
+  [town payer kind good amount retained]
+  (when (neg? amount) (throw (ex-info "Negative taxable amount" {})))
+  (if (or (zero? amount) (= retained 1))
+    [town amount]
+    (let [lord (d/entity town [:town/id :town])
+          path (cond-> [(owner payer) kind] good (conj good))
+          carries (:town/tax-carry lord {})
+          ;; Carry fractional coins and units across batches and household
+          ;; members.
+          [tax remainder] (split-tax amount retained (get-in carries path 0))
+          tx (cond-> {:db/id (:db/id lord),
+                      :town/tax-carry (assoc-in carries path remainder)}
+               (and (pos? tax) good)
+                 (assoc :town/warehouse
+                   (update (:town/warehouse lord {}) good (fnil + 0) tax))
+               (and (pos? tax) (nil? good)) (assoc :town/treasury
+                                              (+ (:town/treasury lord 0) tax)))]
+      [(d/db-with town [tx]) (- amount tax)])))
+
+(defn collect-revenue
+  [town citizen gross]
+  (collect town citizen :revenue nil gross (revenue-share town citizen)))
+
+(defn collect-output
+  [town citizen good quantity]
+  (collect town
+           citizen
+           :socage
+           good
+           quantity
+           (output-share (effective town citizen :socage) good)))
+
+(defn- levy
+  [town {:keys [e]}]
+  (let [purse (d/entity town e)
+        coins (:household/coins purse 0)
+        [town left] (collect town
+                             purse
+                             :wealth
+                             nil
+                             coins
+                             (share (effective town purse :wealth)))]
+    (if (= coins left)
+      town
+      (d/db-with town [[:db/add e :household/coins left]]))))
+
+(defn finish-day
+  [town day]
+  (if (and (pos? day)
+           (zero? (mod day 14))
+           (> day (:town/last-tax-day (d/entity town [:town/id :town]) 0)))
+    (-> (reduce levy town (d/datoms town :aevt :household/id))
+        (d/db-with [{:town/id :town, :town/last-tax-day day}]))
+    town))

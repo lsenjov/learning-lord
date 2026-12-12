@@ -1,5 +1,6 @@
 (ns learning-lord.town.farming
-  (:require [datascript.core :as d]
+  (:require [learning-lord.town.tax :as tax]
+            [datascript.core :as d]
             [learning-lord.town.goods :as goods]))
 
 (def hour-ms 3600000)
@@ -138,18 +139,24 @@
               {:crop nil, :growth 0, :water 0, :weeded? false, :labour-ms 0})
         next-state (merge state changes)
         next-state (if (= job :harvest) (dissoc next-state :crop) next-state)
-        [inventory costs] (when (= job :harvest)
+        [town retained] (if (= job :harvest)
+                          (tax/collect-output town
+                                              citizen
+                                              (:crop state)
+                                              (yields (:crop state)))
+                          [town 0])
+        [inventory costs] (when (pos? retained)
                             (goods/add-stock inventory
                                              (:citizen/costs citizen)
                                              (:crop state)
-                                             (yields (:crop state))
+                                             retained
                                              (* 20 (/ labour-ms hour-ms))))
         tx (cond-> [{:db/id (:db/id field), :field/state next-state}
                     [:db/retract (:db/id citizen) :citizen/action]]
-             (= job :harvest) (conj {:db/id (:db/id citizen),
-                                     :citizen/deposit (:crop state),
-                                     :citizen/inventory inventory,
-                                     :citizen/costs costs}))
+             (pos? retained) (conj {:db/id (:db/id citizen),
+                                    :citizen/deposit (:crop state),
+                                    :citizen/inventory inventory,
+                                    :citizen/costs costs}))
         town (d/db-with town tx)]
     (remember town
               (d/entity town (:db/id citizen))

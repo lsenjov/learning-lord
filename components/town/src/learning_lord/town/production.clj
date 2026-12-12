@@ -127,7 +127,14 @@
   ([inventory costs good input-cost]
    (complete-job inventory costs {} good input-cost))
   ([inventory costs buy-prices good input-cost]
-   (let [{:keys [hours quantity]} (recipes good)
+   (complete-job inventory
+                 costs
+                 buy-prices
+                 good
+                 input-cost
+                 (:quantity (recipes good))))
+  ([inventory costs buy-prices good input-cost quantity]
+   (let [{:keys [hours]} (recipes good)
          costs (if (and (not (contains? costs good))
                         (pos? (get inventory good 0)))
                  (assoc costs
@@ -149,7 +156,16 @@
   ([profession inventory prices first-target]
    (material-plan profession inventory {} prices prices first-target))
   ([profession inventory costs buy-prices sell-prices first-target]
+   (material-plan profession
+                  inventory
+                  costs
+                  buy-prices
+                  sell-prices
+                  first-target
+                  (fn [carry _ n] [carry n])))
+  ([profession inventory costs buy-prices sell-prices first-target forecast]
    (loop [inventory inventory
+          carry {}
           costs costs
           hours 0
           plan []]
@@ -173,13 +189,18 @@
                                 (+ total (* quantity (get buy-prices input 0))))
                               0
                               missing)
-                 [stock basis] (complete-job stock
-                                             basis
-                                             buy-prices
-                                             good
-                                             (+ (reduce + (vals owned-costs))
-                                                expected-purchases))]
+                 [carry kept] (forecast carry good (:quantity recipe))
+                 [stock basis] (if (pos? kept)
+                                 (complete-job stock
+                                               basis
+                                               buy-prices
+                                               good
+                                               (+ (reduce + (vals owned-costs))
+                                                  expected-purchases)
+                                               kept)
+                                 [stock basis])]
              (recur stock
+                    carry
                     basis
                     hours
                     (conj plan

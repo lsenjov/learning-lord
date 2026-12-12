@@ -21,6 +21,7 @@
                        {:place/id :joan-chest,
                         :chest/inventory {:flax 600},
                         :chest/costs {:flax 20}}])
+        db (town/set-policy db [:profession :farmer] :revenue {:rate 10})
         paid (loop [db db
                     time 0
                     action
@@ -46,6 +47,12 @@
                               300000
                               simulation/move-towards)]
     (is (= :collect (:kind action)))
+    (let [gross (:coins (first (town/ledger paid)))
+          tax (quot gross 10)]
+      (is (pos? tax))
+      (is (= tax (:coins (town/treasury paid)) (:coins (town/treasury done))))
+      (is (= (- 20000 gross) (:alice (town/household-balances done))))
+      (is (= (+ 10000 (- gross tax)) (:joan (town/household-balances done)))))
     (is (= 100 (:flax (:citizen/inventory buyer))))
     (is (not (:sold-out? (first (town/ledger paid)))))
     (is (empty? (:chest/inventory store)))

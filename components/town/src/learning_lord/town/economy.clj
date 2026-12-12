@@ -1,5 +1,6 @@
 (ns learning-lord.town.economy
-  (:require [datascript.core :as d]
+  (:require [learning-lord.town.tax :as tax]
+            [datascript.core :as d]
             [learning-lord.town.construction :as construction]
             [learning-lord.town.food :as food]
             [learning-lord.town.goods :as goods]
@@ -16,13 +17,26 @@
          (map (fn [good] [good (trade/expected-price citizen side good)]))
          goods)))
 
+;; Value work and bids across batches. Pricing just the next retained batch
+;; would stop production whenever the next single item is owed as socage.
+(defn- proceeds
+  [town citizen]
+  (let [net (tax/revenue-share town citizen)
+        socage (tax/effective town citizen :socage)
+        gross (prices citizen :sell)]
+    (if (and (= 1 net) (zero? (:rate socage)))
+      gross
+      (into {}
+            (map (fn [[good price]]
+                   [good (* price net (tax/output-share socage good))]))
+            gross))))
+
 (defn crop-order
-  ([citizen time inventory] (crop-order citizen time inventory 0))
-  ([citizen _time inventory extra-hours]
-   (production/ranked-jobs :farmer
-                           inventory
-                           (prices citizen :sell)
-                           extra-hours)))
+  [town citizen inventory extra-hours]
+  (production/ranked-jobs :farmer
+                          inventory
+                          (proceeds town citizen)
+                          extra-hours))
 
 (defn- balance
   [town citizen]
@@ -59,7 +73,7 @@
         inventory (household/stock town citizen)
         costs (household/stock-costs town citizen)
         buy-prices (prices citizen :buy)
-        sell-prices (prices citizen :sell)
+        sell-prices (proceeds town citizen)
         ranked (production/ranked-jobs profession
                                        inventory
                                        costs
@@ -75,40 +89,43 @@
             (fn [target]
               (let [{:keys [good missing]} (production/next-job target
                                                                 inventory)]
-                (if (seq missing)
-                  (let [plan (production/material-plan profession
-                                                       inventory
-                                                       costs
-                                                       buy-prices
-                                                       sell-prices
-                                                       target)
-                        quantities (apply merge-with + (map :missing plan))]
-                    (some (fn [material]
-                            (when-let [action (purchase
-                                                town
-                                                citizen
-                                                time
-                                                material
-                                                (get quantities material 0))]
-                              (assoc action :plan plan)))
-                          (sort (keys missing))))
-                  (if-let [needed (seq (production/missing-inputs
-                                         good
-                                         (:citizen/inventory citizen {})))]
-                    (some (fn [[input n]]
-                            (household/fetch town citizen input n))
-                          needed)
-                    (if (:workstation (production/recipes good))
-                      (workstation-job
-                        town
-                        citizen
-                        good
-                        (if (= good :cloth) :weaving-cloth :crafting))
-                      (when work-position
-                        {:kind :craft,
-                         :activity :crafting,
-                         :good good,
-                         :position work-position}))))))
+                (when (pos? (get sell-prices good 0))
+                  (if (seq missing)
+                    (let [plan (production/material-plan
+                                 profession
+                                 inventory
+                                 costs
+                                 buy-prices
+                                 sell-prices
+                                 target
+                                 (tax/forecast-output town citizen))
+                          quantities (apply merge-with + (map :missing plan))]
+                      (some (fn [material]
+                              (when-let [action (purchase
+                                                  town
+                                                  citizen
+                                                  time
+                                                  material
+                                                  (get quantities material 0))]
+                                (assoc action :plan plan)))
+                            (sort (keys missing))))
+                    (if-let [needed (seq (production/missing-inputs
+                                           good
+                                           (:citizen/inventory citizen {})))]
+                      (some (fn [[input n]]
+                              (household/fetch town citizen input n))
+                            needed)
+                      (if (:workstation (production/recipes good))
+                        (workstation-job
+                          town
+                          citizen
+                          good
+                          (if (= good :cloth) :weaving-cloth :crafting))
+                        (when work-position
+                          {:kind :craft,
+                           :activity :crafting,
+                           :good good,
+                           :position work-position})))))))
             ranked)
         confirmed? (fn [{:keys [kind seller workshop]}]
                      (or (#{:craft :household-stock} kind)
@@ -167,20 +184,25 @@
         :position position}))))
 
 (defn- needs-planks?
-  [inventory]
+  [town citizen inventory]
   (let [{:keys [inputs quantity hours]} (production/recipes :planks)
         batch-hours (+ hours (production/stock-hours :logs (:logs inputs)))
         stock-hours (* batch-hours (/ (get inventory :planks 0) quantity))]
-    (< stock-hours production/stock-target-hours)))
+    (and (< stock-hours production/stock-target-hours)
+         (pos? (tax/revenue-share town citizen))
+         (pos? (tax/output-share (tax/effective town citizen :socage)
+                                 :planks)))))
 
 (defn- woodcutter-job
   [town citizen]
   (let [inventory (household/stock town citizen)]
-    (when (needs-planks? inventory)
+    (when (needs-planks? town citizen inventory)
       (cond (pos? (:logs (:citizen/inventory citizen) 0))
               (workstation-job town citizen :planks :sawing-planks)
             (pos? (:logs inventory 0)) (household/fetch town citizen :logs 1)
-            (pos? (goods/pack-space citizen :logs))
+            (and (pos? (goods/pack-space citizen :logs))
+                 (pos? (tax/output-share (tax/effective town citizen :socage)
+                                         :logs)))
               (or (workstation-job town citizen :logs :cutting-logs)
                   {:activity :explore-forest})))))
 
@@ -198,11 +220,11 @@
                                    inventory
                                    (household/stock-costs town citizen)
                                    (prices citizen :buy)
-                                   (prices citizen :sell)
+                                   (proceeds town citizen)
                                    0)))
                   :cloth)
         :woodcutter (when (and (pos? (:logs inventory 0))
-                               (needs-planks? inventory))
+                               (needs-planks? town citizen inventory))
                       :planks)))))
 
 (defn missing-workstation
@@ -263,16 +285,25 @@
       complete-ms
         (if (> complete-ms end)
           [town end]
-          (let [[stock basis] (production/complete-job inventory
-                                                       costs
-                                                       (prices citizen :buy)
-                                                       good
-                                                       input-cost)]
+          (let [[town retained] (tax/collect-output
+                                  town
+                                  citizen
+                                  good
+                                  (:quantity (production/recipes good)))
+                [stock basis] (if (pos? retained)
+                                (production/complete-job inventory
+                                                         costs
+                                                         (prices citizen :buy)
+                                                         good
+                                                         input-cost
+                                                         retained)
+                                [inventory costs])]
             [(cond-> (finish-action town
                                     citizen
                                     stock
                                     basis
-                                    (if (and (not= good :logs)
+                                    (if (and (pos? retained)
+                                             (not= good :logs)
                                              (household/managed? town citizen))
                                       {:citizen/deposit good}
                                       {}))
@@ -347,7 +378,7 @@
                                                 quantity
                                                 plan
                                                 (prices citizen :buy)
-                                                (prices citizen :sell)
+                                                (proceeds town citizen)
                                                 (balance town citizen))
                              (min (balance town citizen)
                                   (* quantity

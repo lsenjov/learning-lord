@@ -1,5 +1,6 @@
 (ns learning-lord.town.interface
-  (:require [learning-lord.town.land :as land]
+  (:require [learning-lord.town.tax :as tax]
+            [learning-lord.town.land :as land]
             [learning-lord.town.treasury :as treasury]
             [learning-lord.town.settlement :as settlement]
             [learning-lord.town.household :as household]
@@ -48,3 +49,7 @@
 
 (def treasury treasury/balances)
 (def give treasury/give)
+
+(def taxable-goods tax/taxable-goods)
+(def policy tax/policy)
+(def set-policy tax/set-policy)

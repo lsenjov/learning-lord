@@ -1,5 +1,6 @@
 (ns learning-lord.town.simulation
-  (:require [learning-lord.town.growth :as growth]
+  (:require [learning-lord.town.tax :as tax]
+            [learning-lord.town.growth :as growth]
             [datascript.core :as d]
             [learning-lord.town.construction :as construction]
             [learning-lord.town.food :as food]
@@ -332,8 +333,8 @@
                  (if (farming-only? town)
                    (farming/crop-to-sow citizen)
                    (first (economy/crop-order
+                            town
                             citizen
-                            time
                             (merge-with +
                                         (farming/expected-inventory citizen)
                                         (household/storage-total
@@ -460,6 +461,13 @@
   [town citizen forest-id time first-batch? completed?]
   (let [id (:db/id citizen)
         costs (:citizen/costs citizen)
+        [town kept] (reduce-kv
+                      (fn [[town kept] good quantity]
+                        (let [[town n]
+                                (tax/collect-output town citizen good quantity)]
+                          [town (cond-> kept (pos? n) (assoc good n))]))
+                      [town {}]
+                      food/harvest)
         known-goods (when first-batch?
                       (for [good (keys food/harvest)
                             :when (not (contains? (memory/remembered-sources
@@ -475,14 +483,15 @@
                          :observation/time-ms time}))]
     (d/db-with
       town
-      (into (cond-> [(cond-> {:db/id id,
-                              :citizen/inventory (merge-with +
-                                                             (:citizen/inventory
-                                                               citizen)
-                                                             food/harvest)}
-                       costs
-                         (assoc :citizen/costs
-                           (merge-with + costs {:roots 10/3, :berries 5/3})))]
+      (into (cond->
+              [(cond-> {:db/id id,
+                        :citizen/inventory
+                          (merge-with + (:citizen/inventory citizen) kept)}
+                 costs (assoc :citizen/costs
+                         (merge-with +
+                                     costs
+                                     (select-keys {:roots 10/3, :berries 5/3}
+                                                  (keys kept)))))]
               completed? (conj [:db/retract id :citizen/foraging]))
             known-goods))))
 
@@ -763,8 +772,8 @@
     (and well
          (every? #(get-in % [:state :crop]) (vals fields))
          (seq (economy/crop-order
+                town
                 citizen
-                time
                 (merge-with
                   +
                   (farming/expected-inventory citizen)
@@ -999,7 +1008,8 @@
     [(cond-> (serve-breakfasts snapshot stop)
        (and (> stop start) (zero? (mod (civil-time-ms stop) day-ms)))
          (-> (workload/finish-day stop)
-             (growth/finish-day stop))) stop]))
+             (growth/finish-day stop)
+             (tax/finish-day (dec (calendar-day stop))))) stop]))
 
 (defn- migrate-food
   [town citizens start]

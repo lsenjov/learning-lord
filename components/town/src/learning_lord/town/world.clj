@@ -117,7 +117,9 @@
                                    :place/kind :home,
                                    :place/profession profession,
                                    :place/position position}
-                                  {:household/id name, :household/coins 10000}]
+                                  {:household/id name,
+                                   :household/coins 10000,
+                                   :household/profession profession}]
                                  (when (= profession :woodcutter)
                                    [{:place/id (keyword (str (clojure.core/name
                                                                name)
