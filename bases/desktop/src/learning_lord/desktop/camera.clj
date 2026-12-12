@@ -1,0 +1,90 @@
+(ns learning-lord.desktop.camera
+  (:import (java.awt Component)
+           (java.awt.event MouseAdapter MouseEvent MouseWheelEvent)))
+
+(def min-zoom 0.25)
+(def max-pixels-per-metre 100.0)
+(def click-drag-threshold 4)
+
+(defn create [] (atom {:zoom 1.0, :pan [0.0 0.0]}))
+
+(defn scale
+  [{:keys [zoom]} [map-width map-height] [view-width view-height]]
+  (let [fit (max 0.0
+                 (min (/ (- view-width 88.0) map-width)
+                      (/ (- view-height 88.0) map-height)))]
+    (min max-pixels-per-metre (* (max 0.000001 fit) zoom))))
+
+(defn project
+  [camera map-size view-size [x y]]
+  (let [scale (scale camera map-size view-size)
+        [pan-x pan-y] (:pan camera)
+        [map-width map-height] map-size
+        [view-width view-height] view-size]
+    [(+ (/ view-width 2.0) pan-x (* (- x (/ map-width 2.0)) scale))
+     (+ (/ view-height 2.0) pan-y (* (- y (/ map-height 2.0)) scale))]))
+
+(defn unproject
+  [camera map-size view-size [x y]]
+  (let [scale (scale camera map-size view-size)
+        [pan-x pan-y] (:pan camera)
+        [map-width map-height] map-size
+        [view-width view-height] view-size]
+    [(+ (/ map-width 2.0) (/ (- x (/ view-width 2.0) pan-x) scale))
+     (+ (/ map-height 2.0) (/ (- y (/ view-height 2.0) pan-y) scale))]))
+
+(defn zoom-at
+  [camera map-size view-size point wheel-rotation]
+  (let [base-scale (scale (assoc camera :zoom 1.0) map-size view-size)
+        max-zoom (max 1.0 (/ max-pixels-per-metre base-scale))
+        next-zoom (-> (* (:zoom camera) (Math/pow 1.12 (- wheel-rotation)))
+                      (max min-zoom)
+                      (min max-zoom))
+        world-point (unproject camera map-size view-size point)
+        [map-width map-height] map-size
+        [view-width view-height] view-size
+        next-scale (scale (assoc camera :zoom next-zoom) map-size view-size)
+        [x y] world-point]
+    (assoc camera
+      :zoom next-zoom
+      :pan [(- (first point)
+               (/ view-width 2.0)
+               (* (- x (/ map-width 2.0)) next-scale))
+            (- (second point)
+               (/ view-height 2.0)
+               (* (- y (/ map-height 2.0)) next-scale))])))
+
+(defn install-listeners!
+  [^Component component camera map-size on-click]
+  (let [press (atom nil)
+        point (fn [^MouseEvent e] [(.getX e) (.getY e)])
+        drag (fn [event]
+               (when-let [{:keys [start pan dragged?]} @press]
+                 (let [delta (mapv - (point event) start)]
+                   (when (or dragged?
+                             (> (reduce + (map abs delta))
+                                click-drag-threshold))
+                     (swap! press assoc :dragged? true)
+                     (swap! camera assoc :pan (mapv + pan delta))
+                     (.repaint component)))))
+        mouse-listener
+          (proxy [MouseAdapter] []
+            (mousePressed [event]
+              (reset! press {:start (point event), :pan (:pan @camera)}))
+            (mouseDragged [event] (drag event))
+            (mouseReleased [event]
+              (when @press
+                (drag event)
+                (when-not (:dragged? @press) (on-click (point event)))
+                (reset! press nil)))
+            (mouseWheelMoved [^MouseWheelEvent event]
+              (swap! camera zoom-at
+                map-size
+                [(.getWidth component) (.getHeight component)]
+                [(.getX event) (.getY event)]
+                (.getWheelRotation event))
+              (.repaint component)))]
+    (.addMouseListener component mouse-listener)
+    (.addMouseMotionListener component mouse-listener)
+    (.addMouseWheelListener component mouse-listener)
+    component))

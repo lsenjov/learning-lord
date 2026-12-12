@@ -1,5 +1,6 @@
 (ns learning-lord.desktop.main
   (:require [clojure.string :as str]
+            [learning-lord.desktop.camera :as camera]
             [learning-lord.desktop.inspection :as inspection]
             [learning-lord.town.interface :as town])
   (:import
@@ -118,17 +119,12 @@
     (Rectangle. x y (inc (- right-x x)) (inc (- bottom-y y)))))
 
 (defn- draw-town
-  [^Graphics2D graphics town panel-width panel-height]
+  [^Graphics2D graphics town camera-state panel-width panel-height]
   (let [[width height] (town/dimensions town)
-        margin 44
-        scale (max 0.0
-                   (min (/ (- panel-width (* 2 margin)) width)
-                        (/ (- panel-height (* 2 margin)) height)))
-        map-width (int (Math/round (double (* width scale))))
-        map-height (int (Math/round (double (* height scale))))
-        left (quot (- panel-width map-width) 2)
-        top (quot (- panel-height map-height) 2)
-        project (fn [[x y]] [(+ left (* x scale)) (+ top (* y scale))])
+        view-size [panel-width panel-height]
+        project
+          (fn [position]
+            (camera/project @camera-state [width height] view-size position))
         pixel (fn [position] (mapv #(Math/round (double %)) (project position)))
         landmarks (town/places town)
         room (town/room-layout town)
@@ -148,10 +144,16 @@
                        RenderingHints/KEY_ANTIALIASING
                        RenderingHints/VALUE_ANTIALIAS_ON)
     (.setColor graphics grass)
-    (.fillRect graphics left top map-width map-height)
+    (let [[left top] (pixel [0 0])
+          [right bottom] (pixel [width height])]
+      (.fillRect graphics left top (- right left) (- bottom top)))
     (doseq [{:keys [position crop]} fields
             :let [[x y] (pixel position)
-                  size (max 3 (int (* 7 scale)))]]
+                  size (max 3
+                            (int (* 7
+                                    (camera/scale @camera-state
+                                                  [width height]
+                                                  view-size))))]]
       (.setColor graphics
                  (case crop
                    :potatoes (Color. 171 124 73)
@@ -187,16 +189,23 @@
 
 (defn- town-map
   ^JPanel [current-town]
-  (doto (proxy [JPanel] []
-          (paintComponent [graphics]
-            (proxy-super paintComponent graphics)
-            (let [copy (.create ^Graphics2D graphics)]
-              (try (draw-town copy
-                              @current-town
-                              (.getWidth ^JPanel this)
-                              (.getHeight ^JPanel this))
-                   (finally (.dispose ^Graphics2D copy))))))
-    (.setPreferredSize (Dimension. 789 302))))
+  (let [camera-state (camera/create)
+        panel (proxy [JPanel] []
+                (paintComponent [graphics]
+                  (proxy-super paintComponent graphics)
+                  (let [copy (.create ^Graphics2D graphics)]
+                    (try (draw-town copy
+                                    @current-town
+                                    camera-state
+                                    (.getWidth ^JPanel this)
+                                    (.getHeight ^JPanel this))
+                         (finally (.dispose ^Graphics2D copy))))))]
+    (.setPreferredSize panel (Dimension. 789 302))
+    (camera/install-listeners! panel
+                               camera-state
+                               (town/dimensions @current-town)
+                               (fn [_]))
+    panel))
 
 (def ^:private activity-labels
   {:seeking-water "seeking water",
