@@ -6,7 +6,10 @@
 (def max-pixels-per-metre 100.0)
 (def click-drag-threshold 4)
 
-(defn create [] (atom {:zoom 1.0, :pan [0.0 0.0]}))
+(defn create
+  "Pan is in metres so resizing the survey preserves its centre."
+  []
+  (atom {:zoom 1.0, :pan [0.0 0.0]}))
 
 (defn scale
   [{:keys [zoom]} [map-width map-height] [view-width view-height]]
@@ -21,8 +24,8 @@
         [pan-x pan-y] (:pan camera)
         [map-width map-height] map-size
         [view-width view-height] view-size]
-    [(+ (/ view-width 2.0) pan-x (* (- x (/ map-width 2.0)) scale))
-     (+ (/ view-height 2.0) pan-y (* (- y (/ map-height 2.0)) scale))]))
+    [(+ (/ view-width 2.0) (* (- (+ x pan-x) (/ map-width 2.0)) scale))
+     (+ (/ view-height 2.0) (* (- (+ y pan-y) (/ map-height 2.0)) scale))]))
 
 (defn unproject
   [camera map-size view-size [x y]]
@@ -30,8 +33,8 @@
         [pan-x pan-y] (:pan camera)
         [map-width map-height] map-size
         [view-width view-height] view-size]
-    [(+ (/ map-width 2.0) (/ (- x (/ view-width 2.0) pan-x) scale))
-     (+ (/ map-height 2.0) (/ (- y (/ view-height 2.0) pan-y) scale))]))
+    [(+ (- (/ map-width 2.0) pan-x) (/ (- x (/ view-width 2.0)) scale))
+     (+ (- (/ map-height 2.0) pan-y) (/ (- y (/ view-height 2.0)) scale))]))
 
 (defn zoom-at
   [camera map-size view-size point wheel-rotation]
@@ -40,19 +43,10 @@
         next-zoom (-> (* (:zoom camera) (Math/pow 1.12 (- wheel-rotation)))
                       (max min-zoom)
                       (min max-zoom))
-        world-point (unproject camera map-size view-size point)
-        [map-width map-height] map-size
-        [view-width view-height] view-size
-        next-scale (scale (assoc camera :zoom next-zoom) map-size view-size)
-        [x y] world-point]
-    (assoc camera
-      :zoom next-zoom
-      :pan [(- (first point)
-               (/ view-width 2.0)
-               (* (- x (/ map-width 2.0)) next-scale))
-            (- (second point)
-               (/ view-height 2.0)
-               (* (- y (/ map-height 2.0)) next-scale))])))
+        zoomed (assoc camera :zoom next-zoom)
+        before (unproject camera map-size view-size point)
+        after (unproject zoomed map-size view-size point)]
+    (update zoomed :pan #(mapv + % (mapv - after before)))))
 
 (defn install-listeners!
   [^Component component camera map-size on-click]
@@ -65,7 +59,13 @@
                              (> (reduce + (map abs delta))
                                 click-drag-threshold))
                      (swap! press assoc :dragged? true)
-                     (swap! camera assoc :pan (mapv + pan delta))
+                     (let [pixels (scale @camera
+                                         map-size
+                                         [(.getWidth component)
+                                          (.getHeight component)])]
+                       (swap! camera assoc
+                         :pan
+                         (mapv + pan (mapv #(/ % pixels) delta))))
                      (.repaint component)))))
         mouse-listener
           (proxy [MouseAdapter] []

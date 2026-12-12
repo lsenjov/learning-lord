@@ -66,7 +66,7 @@
       (.mouseDragged
         listener
         (MouseEvent. panel MouseEvent/MOUSE_DRAGGED 0 0 15 15 0 false))
-      (is (= [5.0 5.0] (:pan @state)))
+      (is (= [155.0 105.0] (camera/project @state map-size [300 200] [40 30])))
       (.mouseReleased
         listener
         (MouseEvent. panel MouseEvent/MOUSE_RELEASED 0 0 10 10 1 false)))
@@ -78,3 +78,11 @@
         after (camera/zoom-at before [1 1] [288 288] [100 150] 1)]
     (is (= (camera/unproject before [1 1] [288 288] [100 150])
            (camera/unproject after [1 1] [288 288] [100 150])))))
+
+(deftest opening-a-record-preserves-the-zoomed-centre
+  (let [world [504 288]
+        full [1220 730]
+        sidebar [806 730]
+        state (camera/zoom-at @(camera/create) world full [250 365] -25)]
+    (is (= (camera/unproject state world full [610 365])
+           (camera/unproject state world sidebar [403 365])))))

@@ -15,7 +15,7 @@
         cache (volatile! nil)
         size [800 540]
         wide {:zoom 1, :pan [0 0]}
-        local {:zoom 60, :pan [1800 3150]}
+        local {:zoom 60, :pan [24 42]}
         render #(cart/background cache db % size)
         estate (render wide)]
     (is (= 7 (count (get-in estate [:scene :homes]))))
