@@ -202,17 +202,28 @@
   (cond->> (sort (:household/needs purse))
     (:household/needs-bed? purse) (cons :bed)))
 
+(defn shortage-days
+  [purse kind]
+  (if (= kind :bed)
+    (- (count (:household/bed-shortage-nights purse))
+       (:household/bed-shortage-reset-count purse 0))
+    (get (:household/shortage-counts purse) kind 0)))
+
 (defn record-shortage
   [town household-id kind day]
   (let [purse (d/entity town [:household/id household-id])
         evidence (:household/shortages purse {})
         last-day (get evidence kind)
         needed (:household/needs purse #{})]
-    (if (or (not kind) (not purse) (= last-day day) (needed kind))
+    (if (or (not kind) (not purse) (= last-day day))
       town
       (d/db-with town
                  [(cond-> {:db/id (:db/id purse),
-                           :household/shortages (assoc evidence kind day)}
+                           :household/shortages (assoc evidence kind day),
+                           :household/shortage-counts
+                             (update (:household/shortage-counts purse {})
+                                     kind
+                                     (fnil inc 0))}
                     (and last-day (<= 1 (- day last-day) 2))
                       (assoc :household/needs (conj needed kind)))]))))
 
@@ -296,6 +307,8 @@
               [fixture
                {:db/id (:db/id purse),
                 :household/needs (disj (:household/needs purse #{}) kind),
+                :household/shortage-counts
+                  (dissoc (:household/shortage-counts purse {}) kind),
                 :household/shortages (dissoc (:household/shortages purse {})
                                        kind)}]
               (when (#{:loom :well :sawbench} kind)

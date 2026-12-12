@@ -2,6 +2,7 @@
   (:require [clojure.test :refer [deftest is testing]]
             [datascript.core :as d]
             [learning-lord.town.construction :as construction]
+            [learning-lord.town.household :as household]
             [learning-lord.town.interface :as town]))
 
 (defn- citizen [db name] (d/entity db [:citizen/id name]))
@@ -35,14 +36,14 @@
   (let [short (d/db-with (stocked-carpenter (needs-bed))
                          [{:citizen/id :alice, :citizen/inventory {}}
                           {:citizen/id :hugh, :citizen/inventory {}}
-                          {:household/id :alice, :household/coins 1379}])
-        enough (d/db-with short [{:household/id :alice, :household/coins 1380}])
+                          {:household/id :alice, :household/coins 1339}])
+        enough (d/db-with short [{:household/id :alice, :household/coins 1340}])
         commission (fn [db customer]
                      (construction/commission-bed db (citizen db customer) 0))
         ordered (commission enough :hugh)]
     (testing "The household has 9,600 kcal to buy at the baseline root price"
       (is (nil? (order (commission short :hugh))))
-      (is (some? (order ordered)))
+      (is (= 60 (:coins (order ordered))))
       (is (= 1280 (:household/coins (purse ordered :alice)))))
     (testing "The second resident sees the same order and spends nothing"
       (is (= (order ordered)
@@ -107,7 +108,7 @@
         buy (fn [db]
               (construction/plank-purchase db (citizen db :thomas) 0 10000))
         unaffordable (d/db-with ready
-                                [{:household/id :alice, :household/coins 99}])
+                                [{:household/id :alice, :household/coins 59}])
         no-site (d/db-with ready
                            [{:place/id :alice-home,
                              :home/room (assoc (:home/room (d/entity
@@ -159,7 +160,7 @@
         order (:household/order (purse ordered :alice))
         duplicate
           (construction/commission ordered (citizen ordered :hugh) 1235)]
-    (is (= #{:kind :object :position :carpenter :coins :ordered-ms}
+    (is (= #{:kind :object :position :carpenter :coins :asked-coins :ordered-ms}
            (set (keys order))))
     (is (= :loom (:kind order)))
     (is (= 210 (:coins order)))
@@ -204,8 +205,9 @@
                       [{:citizen/id :thomas, :citizen/carpentry-rate 45}])
         thomas (citizen db :thomas)
         ordered (construction/commission db (citizen db :alice) 0)]
-    (is (= 110 (:coins (order ordered))))
-    (is (= 19890 (:household/coins (purse ordered :alice))))
+    (is (= 110 (:asked-coins (order ordered))))
+    (is (= 100 (:coins (order ordered))))
+    (is (= 19900 (:household/coins (purse ordered :alice))))
     (is (= 230 (construction/quote-project thomas :loom)))
     (is (= 60 (construction/quote-project {:citizen/carpentry-rate 10} :bed)))
     (is (= 260 (construction/quote-project {} :sawbench)))))
@@ -249,3 +251,28 @@
              [base heard purchased partial stocked])))
     (is (= 114
            (construction/quote-project (dissoc partial :citizen/costs) :bed)))))
+
+(deftest more-nights-without-a-bed-raise-the-households-counteroffer
+  (let [base (d/db-with (stocked-carpenter (needs-bed))
+                        [{:citizen/id :thomas, :citizen/carpentry-rate 80}])
+        negotiate (fn [nights budget]
+                    (let [db (d/db-with base
+                                        [{:household/id :alice,
+                                          :household/coins budget,
+                                          :household/bed-shortage-nights
+                                            (vec (range nights))}])]
+                      (order
+                        (construction/commission db (citizen db :alice) 0))))]
+    (is (= [100 104 172 180] (mapv #(:coins (negotiate % 10000)) [2 3 20 30])))
+    (is (= 90 (:coins (negotiate 20 90))))
+    (is (nil? (negotiate 20 59)))))
+
+(deftest recurring-object-shortages-count-once-a-day-until-installation
+  (let [db (d/db-with (town/initial-town)
+                      [[:db/retractEntity [:place/id :hugh-chair]]])
+        ready (reduce #(household/record-shortage %1 :alice :chair %2)
+                db
+                [1 2 2 3 3])
+        resolved (town/add-object ready :alice :new-chair :chair [233.5 95.0])]
+    (is (= 3 (household/shortage-days (purse ready :alice) :chair)))
+    (is (zero? (household/shortage-days (purse resolved :alice) :chair)))))

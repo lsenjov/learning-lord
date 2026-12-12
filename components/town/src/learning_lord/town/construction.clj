@@ -4,9 +4,10 @@
             [learning-lord.town.goods :as goods]
             [learning-lord.town.household :as household]
             [learning-lord.town.pricing :as pricing]
-            [learning-lord.town.workload :as workload]
+            [learning-lord.town.production :as production]
             [learning-lord.town.room :as room]
-            [learning-lord.town.trade :as trade]))
+            [learning-lord.town.trade :as trade]
+            [learning-lord.town.workload :as workload]))
 
 (def ^:private projects
   {:bed {:planks 2, :hours 2},
@@ -39,12 +40,33 @@
       (+ owned (* missing (expected-plank-price carpenter)))
       owned)))
 
-(defn quote-project
+(defn- quotation
   [carpenter kind]
   (let [{:keys [planks hours]} (projects kind)
-        materials (material-cost carpenter planks)]
-    (+ (long (Math/ceil (double materials)))
-       (* hours (workload/hourly-rate carpenter)))))
+        materials (long (Math/ceil (double (material-cost carpenter planks))))]
+    {:asking (+ materials (* hours (workload/hourly-rate carpenter))),
+     :minimum (+ materials (* hours production/minimum-hourly-return))}))
+
+(defn quote-project [carpenter kind] (:asking (quotation carpenter kind)))
+
+(defn- customer-limit
+  [purse budget need kind]
+  (let [{:keys [planks hours]} (projects kind)
+        extra-days (max 0 (- (household/shortage-days purse need) 2))
+        labour (* hours pricing/baseline-hourly-return)
+        value (+ (* planks plank-cost) labour (* extra-days 1/20 labour))]
+    (long (min budget value))))
+
+(defn- negotiate
+  [request limit carpenter]
+  (let [{:keys [asking minimum]} (quotation carpenter (:kind request))
+        ;; The household accepts the ask or counters once at its own limit.
+        price (min asking limit)]
+    (when (>= price minimum)
+      (assoc request
+        :carpenter (:citizen/id carpenter)
+        :asked-coins asking
+        :coins price))))
 
 (defn- candidate-purses
   [town]
@@ -108,15 +130,11 @@
       (some (fn [need]
               (when (projects need)
                 (when-let [request (request-for town purse need)]
-                  (seq (sort-by (juxt :coins :carpenter)
-                                (for [carpenter carpenters
-                                      :let [coins (quote-project carpenter
-                                                                 (:kind
-                                                                   request))]
-                                      :when (<= coins budget)]
-                                  (assoc request
-                                    :carpenter (:citizen/id carpenter)
-                                    :coins coins)))))))
+                  (let [limit
+                          (customer-limit purse budget need (:kind request))]
+                    (seq (sort-by (juxt :coins :asked-coins :carpenter)
+                                  (keep #(negotiate request limit %)
+                                        carpenters)))))))
             (household/needs purse)))))
 
 (defn- requests

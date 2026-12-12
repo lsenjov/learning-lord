@@ -93,7 +93,7 @@
 
 (deftest no-space-or-money-keeps-the-original-need
   (doseq [db [(d/db-with (tiny-home)
-                         [{:household/id :alice, :household/coins 319}])
+                         [{:household/id :alice, :household/coins 199}])
               (d/db-with (tiny-home)
                          [{:town/id :town, :town/dimensions [10.0 10.0]}])]]
     (is (identical? db (commission db 0)))
