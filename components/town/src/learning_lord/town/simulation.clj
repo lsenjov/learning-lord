@@ -152,6 +152,7 @@
                   inventory (:citizen/inventory citizen {})]
               {:id (:db/id citizen),
                :name (:citizen/id citizen),
+               :home (:citizen/home citizen),
                :position (:citizen/position citizen),
                :profession (:citizen/profession citizen),
                :household (:citizen/household citizen),
