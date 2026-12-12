@@ -1,5 +1,5 @@
 (ns learning-lord.desktop.main
-  (:require [clojure.string :as str]
+  (:require [learning-lord.desktop.ledger :as ledger]
             [learning-lord.desktop.atlas :as atlas]
             [learning-lord.desktop.inspection :as inspection]
             [learning-lord.desktop.playback :as playback]
@@ -11,49 +11,10 @@
                         ButtonGroup
                         JFrame
                         JPanel
-                        JScrollPane
-                        JTable
-                        JTextArea
                         JToggleButton
                         SwingUtilities
                         Timer
                         WindowConstants)))
-
-(defn- trade-record
-  [town]
-  (let [entries (vec (reverse (town/ledger town)))
-        columns ["Time" "Buyer" "Seller" "Lot" "Outcome" "Coins"]
-        rows
-          (mapv (fn [{:keys [time-ms buyer seller quantity good outcome coins]}]
-                  [(inspection/clock-text time-ms) (name buyer) (name seller)
-                   (str quantity " " (name good)) (name outcome) (or coins "")])
-            entries)
-        table (proxy [JTable] [(to-array-2d rows) (to-array columns)]
-                (isCellEditable [_ _] false))
-        detail (doto (JTextArea. 6 50) (.setEditable false))
-        panel (doto (JPanel. (BorderLayout.))
-                (.add (JScrollPane. table) BorderLayout/CENTER)
-                (.add (JScrollPane. detail) BorderLayout/SOUTH))]
-    (.addListSelectionListener
-      (.getSelectionModel table)
-      (reify
-        javax.swing.event.ListSelectionListener
-          (valueChanged [_ _]
-            (when-let [entry (get entries (.getSelectedRow table))]
-              (.setText detail
-                        (str/join "\n"
-                                  (for [{:keys [time-ms side action coins
-                                                final?]}
-                                          (:turns entry)]
-                                    (str (inspection/clock-text time-ms)
-                                         "   "
-                                         (name side)
-                                         "   "
-                                         (name action)
-                                         (when coins (str " " coins " coins"))
-                                         (when final? " (final)")))))))))
-    (when (seq rows) (.setRowSelectionInterval table 0 0))
-    {:panel panel}))
 
 (defn- strip
   []
@@ -121,8 +82,8 @@
              (vreset! last-refresh now)
              (when-let [refresh (:refresh @record)] (refresh)))))]
       (doseq [[title open sidebar?]
-                [["Trade ledger" #(trade-record (:db @state)) false]
-                 ["Market" #(inspection/market current) false]
+                [["Trade ledger" #(hash-map :panel (ledger/panel (:db @state)))
+                  false] ["Market" #(inspection/market current) false]
                  ["Citizens" #(inspection/citizens current) true]]]
         (.add pages (theme/button title #(show! title (open) sidebar?))))
       (let [button (javax.swing.JButton. "Dump town")]

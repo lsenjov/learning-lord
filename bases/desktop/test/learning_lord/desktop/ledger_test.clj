@@ -1,0 +1,91 @@
+(ns learning-lord.desktop.ledger-test
+  (:require [clojure.test :refer [deftest is]]
+            [learning-lord.desktop.ledger :as ledger]
+            [learning-lord.town.interface :as town]))
+
+(def ^:private entry-row #'ledger/entry-row)
+(def ^:private newest-first #'ledger/newest-first)
+(def ^:private visible-entries #'ledger/visible-entries)
+(def ^:private turn-rows #'ledger/turn-rows)
+
+(deftest snapshot-entries-are-newest-first
+  (let [entries [{:time-ms 100, :outcome :accepted}
+                 {:time-ms 300, :outcome :rejected}
+                 {:time-ms 200, :outcome :out-of-stock}]]
+    (with-redefs [town/ledger (constantly entries)]
+      (is (= [300 200 100] (mapv :time-ms (newest-first :snapshot)))))))
+
+(deftest failed-haggles-include-every-failure-reason
+  (let [entries [{:outcome :accepted} {:outcome :rejected}
+                 {:outcome :out-of-stock} {:outcome :unaffordable}
+                 {:outcome :lost-contact}
+                 {:outcome :unavailable-at-settlement}]]
+    (is (= [:accepted] (mapv :outcome (visible-entries entries false))))
+    (is (= (mapv :outcome entries)
+           (mapv :outcome (visible-entries entries true))))))
+
+(deftest completed-entry-shows-actual-lot-and-unit-price
+  (let [row (entry-row {:time-ms 0,
+                        :good :flax,
+                        :quantity 1000,
+                        :coins 140,
+                        :outcome :accepted})]
+    (is (= "1000 Flax" (nth row 1)))
+    (is (= "0.14 coins" (nth row 2)))
+    (is (= "140 coins" (nth row 3)))
+    (is (= "Completed" (nth row 4))))
+  (is (= "Out of stock"
+         (nth
+           (entry-row
+             {:time-ms 0, :good :flax, :quantity 1000, :outcome :out-of-stock})
+           4))))
+
+(deftest unit-price-retains-small-fractional-values
+  (is (= "0.008 coins"
+         (nth (entry-row {:time-ms 0,
+                          :good :flax,
+                          :quantity 1000,
+                          :coins 8,
+                          :outcome :accepted})
+              2))))
+
+(deftest negotiation-turns-keep-order-and-final-marker
+  (let [rows (turn-rows
+               {:turns [{:time-ms 0, :side :buyer, :action :offer, :coins 140}
+                        {:time-ms 10000,
+                         :side :seller,
+                         :action :reject,
+                         :final? true}]})]
+    (is (= 2 (count rows)))
+    (is (= "Final" (last (second rows))))))
+
+(deftest toggle-includes-failures-without-rereading-town
+  (let [entry {:time-ms 90,
+               :buyer :alice,
+               :seller :joan,
+               :good :flax,
+               :quantity 1000,
+               :outcome :accepted,
+               :coins 135,
+               :turns [{:side :buyer, :action :offer, :time-ms 50, :coins 135}]}
+        data (atom [entry
+                    (assoc entry
+                      :time-ms 95
+                      :outcome :out-of-stock
+                      :turns [])])]
+    (with-redefs [town/ledger (fn [_] @data)]
+      (let [panel (ledger/panel :snapshot)
+            widgets (tree-seq #(instance? java.awt.Container %)
+                              #(.getComponents %)
+                              panel)
+            [book turns] (filter #(instance? javax.swing.JTable %) widgets)
+            toggle (first (filter #(instance? javax.swing.JCheckBox %)
+                            widgets))]
+        (is (= 1 (.getRowCount book) (.getRowCount turns)))
+        (is (= ["Alice" "Joan"] (mapv #(.getValueAt book 0 %) [5 6])))
+        (reset! data [])
+        (.doClick toggle 0)
+        (is (= 2 (.getRowCount book)))
+        (is (= 0 (.getRowCount turns)))
+        (.doClick toggle 0)
+        (is (= 1 (.getRowCount book) (.getRowCount turns)))))))
