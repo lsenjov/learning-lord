@@ -1,5 +1,6 @@
 (ns learning-lord.town.household
-  (:require [datascript.core :as d]
+  (:require [learning-lord.town.land :as land]
+            [datascript.core :as d]
             [learning-lord.town.buildings :as buildings]
             [learning-lord.town.food :as food]
             [learning-lord.town.goods :as goods]
@@ -265,6 +266,9 @@
           :let [[a b :as site] [(+ x dx) (+ y dy)]]
           :when (and (< 0 a w)
                      (< 0 b h)
+                     (land/buildable? town
+                                      (:household/id purse)
+                                      [(- a 1) (- b 1) (+ a 1) (+ b 1)])
                      (not-any? #(room/interior? (room/outset (:bounds %)) site)
                                (buildings/rooms geometry))
                      (not-any? #(< (navigation/distance (:v %) site) 1.0)

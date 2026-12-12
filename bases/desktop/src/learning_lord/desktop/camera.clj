@@ -49,33 +49,54 @@
     (update zoomed :pan #(mapv + % (mapv - after before)))))
 
 (defn install-listeners!
-  [^Component component camera map-size on-click]
+  [^Component component camera map-size on-click & [drawing]]
   (let [press (atom nil)
         point (fn [^MouseEvent e] [(.getX e) (.getY e)])
         drag (fn [event]
-               (when-let [{:keys [start pan dragged?]} @press]
+               (when-let [{:keys [start pan dragged? draw?]} @press]
                  (let [delta (mapv - (point event) start)]
                    (when (or dragged?
                              (> (reduce + (map abs delta))
                                 click-drag-threshold))
                      (swap! press assoc :dragged? true)
-                     (let [pixels (scale @camera
-                                         map-size
-                                         [(.getWidth component)
-                                          (.getHeight component)])]
-                       (swap! camera assoc
-                         :pan
-                         (mapv + pan (mapv #(/ % pixels) delta))))
+                     (if draw?
+                       (swap! drawing assoc :end (point event))
+                       (let [pixels (scale @camera
+                                           map-size
+                                           [(.getWidth component)
+                                            (.getHeight component)])]
+                         (swap! camera assoc
+                           :pan
+                           (mapv + pan (mapv #(/ % pixels) delta)))))
                      (.repaint component)))))
         mouse-listener
           (proxy [MouseAdapter] []
             (mousePressed [event]
-              (reset! press {:start (point event), :pan (:pan @camera)}))
+              (let [draw? (and drawing (:finish @drawing))]
+                (when draw?
+                  (swap! drawing assoc :start (point event) :end (point event)))
+                (reset! press {:start (point event),
+                               :draw? draw?,
+                               :pan (:pan @camera)})))
             (mouseDragged [event] (drag event))
             (mouseReleased [event]
               (when @press
                 (drag event)
-                (when-not (:dragged? @press) (on-click (point event)))
+                (if (:draw? @press)
+                  (let [{:keys [start end finish]} @drawing
+                        world #(mapv (fn [x] (Math/round (double x)))
+                                 (unproject @camera
+                                            map-size
+                                            [(.getWidth component)
+                                             (.getHeight component)]
+                                            %))]
+                    (swap! drawing dissoc :start :end)
+                    (when (and finish (:dragged? @press))
+                      (let [a (world start)
+                            b (world end)]
+                        (finish (into (mapv min a b) (mapv max a b)))))
+                    (.repaint component))
+                  (when-not (:dragged? @press) (on-click (point event))))
                 (reset! press nil)))
             (mouseWheelMoved [^MouseWheelEvent event]
               (swap! camera zoom-at

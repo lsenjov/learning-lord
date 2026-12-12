@@ -86,3 +86,15 @@
         state (camera/zoom-at @(camera/create) world full [250 365] -25)]
     (is (= (camera/unproject state world full [610 365])
            (camera/unproject state world sidebar [403 365])))))
+
+(deftest drawing-grants-does-not-pan
+  (let [panel (doto (javax.swing.JPanel.) (.setSize 592 376))
+        cam (camera/create)
+        chosen (atom nil)
+        draw (atom {:finish #(reset! chosen %)})]
+    (camera/install-listeners! panel cam [504 288] (fn [_] (is false)) draw)
+    (doseq [[kind x y] [[501 244 144] [506 64 54] [502 64 54]]]
+      (.dispatchEvent panel
+                      (java.awt.event.MouseEvent. panel kind 0 0 x y 1 false)))
+    (is (= [20 10 200 100] @chosen))
+    (is (= [0.0 0.0] (:pan @cam)))))

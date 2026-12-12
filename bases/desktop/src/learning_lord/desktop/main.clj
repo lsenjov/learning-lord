@@ -1,5 +1,6 @@
 (ns learning-lord.desktop.main
-  (:require [learning-lord.desktop.ledger :as ledger]
+  (:require [learning-lord.desktop.domain :as domain]
+            [learning-lord.desktop.ledger :as ledger]
             [learning-lord.desktop.atlas :as atlas]
             [learning-lord.desktop.households :as households]
             [learning-lord.desktop.inspection :as inspection]
@@ -38,7 +39,10 @@
         last-refresh (volatile! 0)
         markers (volatile! nil)
         navigate (volatile! nil)
-        map-panel (atlas/panel current selected #(@navigate %))
+        drawing (atom {})
+        land (doto (JToggleButton. "Land")
+               (.setEnabled (boolean (seq (town/plots @current)))))
+        map-panel (atlas/panel current selected #(@navigate %) drawing)
         root (doto (JPanel. (BorderLayout.))
                (.add toolbar BorderLayout/NORTH)
                (.add body BorderLayout/CENTER)
@@ -46,6 +50,7 @@
     (letfn
       [(show! [title page sidebar?]
          (when-not sidebar? (vreset! selected {}))
+         (when page (.setSelected land false) (reset! drawing {}))
          (vreset! record page)
          (.removeAll body)
          (when (or sidebar? (nil? page))
@@ -82,7 +87,8 @@
              (vreset! current db)
              (.setText clock (inspection/clock-text (town/time-ms db)))
              (when (.isShowing map-panel)
-               (let [next-markers [(quot (town/time-ms db) 60000)
+               (let [next-markers [(town/plots db)
+                                   (quot (town/time-ms db) 60000)
                                    (mapv (juxt :name :position :activity)
                                      (town/peasants db))]]
                  (when (not= next-markers @markers)
@@ -97,6 +103,15 @@
                   false] ["Market" #(inspection/market current) false]]]
         (.add pages (theme/button title #(show! title (open) sidebar?))))
       (.add pages (theme/button "Households" #(open! {})))
+      (.add pages
+            (theme/control
+              land
+              (fn []
+                (show! nil nil false)
+                (reset! drawing (if (.isSelected land)
+                                  {:finish #(domain/grant! frame state %)}
+                                  {}))
+                (.repaint map-panel))))
       (let [button (javax.swing.JButton. "Dump town")]
         (.add pages
               (theme/control

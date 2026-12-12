@@ -1,7 +1,10 @@
 (ns learning-lord.town.world
   (:require [datascript.core :as d]
             [learning-lord.town.farming :as farming]
-            [learning-lord.town.household :as household]))
+            [learning-lord.town.household :as household]
+            [learning-lord.town.land :as land]))
+
+(declare initial-land-grants)
 
 (def ^:private schema
   {:town/id {:db/unique :db.unique/identity},
@@ -150,11 +153,25 @@
                          :citizen/hydration [thirsty-water-ml 0]
                          :citizen/activity :seeking-water)))]
           (if (= scenario :households)
-            (let [town (household/install town)]
-              (d/db-with town
+            (let [town (household/install town)
+                  town (d/db-with
+                         town
                          (for
                            [[name] residents
                             :let [citizen (d/entity town [:citizen/id name])]]
                            (assoc (sight town (:citizen/position citizen) nil)
-                             :db/id (:db/id citizen)))))
+                             :db/id (:db/id citizen))))]
+              (initial-land-grants town))
             (with-workstations town)))))))
+
+(defn initial-land-grants
+  [town]
+  (reduce-kv (fn [town household rect] (land/grant town household rect))
+             town
+             {:joan [55.0 105.0 125.0 155.0],
+              :will [340.0 105.0 410.0 155.0],
+              :alice [214.0 88.0 260.0 132.0],
+              :edith [142.0 184.0 188.0 246.0],
+              :robert [398.0 188.0 454.0 254.0],
+              :thomas [283.0 20.0 324.0 68.0],
+              :agnes [325.0 62.0 375.0 100.0]}))

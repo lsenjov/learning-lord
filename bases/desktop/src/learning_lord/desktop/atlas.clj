@@ -123,8 +123,37 @@
       (.setColor g (Color. 255 243 212))
       (.drawString g ^String text (int (+ left 10)) (int (+ top 18))))))
 
+(defn- boundary
+  [^Graphics2D g [x y] [u v] ^Color color]
+  (let [rect
+          (Rectangle2D$Double. (min x u) (min y v) (abs (- x u)) (abs (- y v)))]
+    (.setColor g (Color. (.getRed color) (.getGreen color) (.getBlue color) 32))
+    (.fill g rect)
+    (.setColor g color)
+    (.setStroke g (BasicStroke. 1.6))
+    (.draw g rect)))
+
+(defn- draw-land
+  [^Graphics2D g db {:keys [view scene]} {:keys [start end finish]} selected]
+  (when (or finish (:household selected))
+    (let [project (:project view)]
+      (doseq [[owner plots] (town/plots db)
+              :when (or finish (= owner (:household selected)))
+              [l t r b] plots]
+        (let [[x y :as corner] (project [l t])]
+          (boundary g
+                    corner
+                    (project [r b])
+                    (Color. (int (get-in scene [:arms owner :field] 0x422B19))))
+          (when finish
+            (.drawString g
+                         ^String (str/capitalize (name owner))
+                         (float (+ x 3))
+                         (float (+ y 14))))))
+      (when (and start end) (boundary g start end (Color. 0x883F28))))))
+
 (defn panel
-  [current-town selected select!]
+  [current-town selected select! & [drawing]]
   (let [camera (camera/create)
         cache (volatile! nil)
         painted (volatile! nil)
@@ -142,6 +171,7 @@
                       (cart/background cache db @camera size)
                       (vreset! painted snapshot))
                     (vreset! zones (draw g @cache (town/peasants db) @selected))
+                    (when drawing (draw-land g db @cache @drawing @selected))
                     (hover g size @zones @pointer))))
         motion (proxy [MouseAdapter] []
                  (mouseMoved [e]
@@ -158,4 +188,5 @@
                                (fn [point]
                                  (select! (select-keys (hit @zones point)
                                                        [:household :name]))
-                                 (.repaint panel)))))
+                                 (.repaint panel))
+                               drawing)))

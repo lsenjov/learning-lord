@@ -1,5 +1,6 @@
 (ns learning-lord.town.buildings
-  (:require [datascript.core :as d]
+  (:require [learning-lord.town.land :as land]
+            [datascript.core :as d]
             [learning-lord.town.room :as room]))
 
 (defn rooms [layout] (or (:rooms layout) (when layout [layout])))
@@ -86,7 +87,8 @@
 (defn expansion
   [town layout surrounding]
   (when (and layout (>= (:door-width layout) room/door-width))
-    (first (filter #(clear-site? town surrounding %)
+    (first (filter #(and (land/buildable? town (:owner layout) (:bounds %))
+                         (clear-site? town surrounding %))
              (concat (extensions layout) (detached layout))))))
 
 (defn occupied?

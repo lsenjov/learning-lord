@@ -1,5 +1,6 @@
 (ns learning-lord.town.interface
-  (:require [learning-lord.town.household :as household]
+  (:require [learning-lord.town.land :as land]
+            [learning-lord.town.household :as household]
             [learning-lord.town.inspection :as inspection]
             [learning-lord.town.memory :as memory]
             [learning-lord.town.simulation :as simulation]
@@ -34,3 +35,6 @@
 (def market-days inspection/market-days)
 (def completed-days inspection/completed-days)
 (def dump-town! inspection/dump-town!)
+
+(def plots land/grants)
+(def grant land/grant)
