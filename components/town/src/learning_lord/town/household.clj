@@ -7,22 +7,28 @@
             [learning-lord.town.navigation :as navigation]
             [learning-lord.town.room :as room]))
 
-(defn- furnish
-  [town owner]
-  (let [home (:citizen/home (d/entity town [:citizen/id owner]))
-        [x y] (:place/position (d/entity town [:place/id home]))
-        shared? (= owner :alice)
-        [w h] (if shared? [6 4] [4 3])
+(defn half-size [profession] (if (= profession :weaver) [6 4] [4 3]))
+
+(defn furnish
+  [owner home [x y] profession]
+  (let [shared? (= profession :weaver)
+        [w h] (half-size profession)
         furniture (if shared?
                     [[:bed -4 -2] [:chest -4 1.5] [:loom 3 -2] [:table 1 1]
-                     [:chair -0.5 1] [:chair 2.5 1 :hugh]]
+                     [:chair -0.5 1]
+                     [:chair 2.5 1
+                      (if (= owner :alice)
+                        :hugh
+                        (keyword (str (name owner) "-second")))]]
                     [[:bed -2.5 -1] [:chest -2.5 1.5] [:table 2 -1]
                      [:chair 0.5 -1]])]
     (into [{:place/id home,
             :place/owner owner,
             :home/room {:bounds [(- x w) (- y h) (+ x w) (+ y h)],
                         :door [x (+ y h)]}}
-           {:household/id owner, :household/home home}]
+           {:household/id owner,
+            :household/home home,
+            :household/profession profession}]
           (for [[kind dx dy resident] furniture]
             (cond-> {:place/id (keyword (str (name (or resident owner))
                                              "-"
@@ -52,7 +58,15 @@
     (d/db-with
       shared
       (concat
-        (mapcat #(furnish shared (:v %)) (d/datoms shared :aevt :household/id))
+        (mapcat (fn [{owner :v}]
+                  (let [citizen (d/entity shared [:citizen/id owner])
+                        home (:citizen/home citizen)]
+                    (furnish owner
+                             home
+                             (:place/position (d/entity shared
+                                                        [:place/id home]))
+                             (:citizen/profession citizen))))
+          (d/datoms shared :aevt :household/id))
         (mapcat (fn [owner] [{:citizen/id owner,
                               :citizen/inventory {:roots 4800},
                               :citizen/costs {:roots 320}}

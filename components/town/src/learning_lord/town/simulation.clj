@@ -72,7 +72,7 @@
                                          [:crop :growth :water :weeded?])))))
       (entities town :place/id))))
 
-(defn- sight
+(defn sight
   [town position citizen]
   (let [room (household/room-geometry town)
         in-view? (fn [point indoor?]

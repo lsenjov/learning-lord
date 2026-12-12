@@ -1,5 +1,6 @@
 (ns learning-lord.town.interface
   (:require [learning-lord.town.land :as land]
+            [learning-lord.town.settlement :as settlement]
             [learning-lord.town.household :as household]
             [learning-lord.town.inspection :as inspection]
             [learning-lord.town.memory :as memory]
@@ -38,3 +39,8 @@
 
 (def plots land/grants)
 (def grant land/grant)
+
+(def settle settlement/settle)
+(def professions settlement/professions)
+
+(def max-members settlement/max-members)

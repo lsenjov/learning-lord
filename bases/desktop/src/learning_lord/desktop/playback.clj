@@ -33,19 +33,18 @@
 (defn start!
   [initial]
   (let [state (atom {:rate 1, :db initial, :nanos (System/nanoTime)})
-        thread (Thread.
-                 (fn []
-                   (try (while (not (.isInterrupted (Thread/currentThread)))
-                          (let [before @state]
-                            ;; A pause or rate change invalidates the
-                            ;; in-flight step.
-                            (compare-and-set! state
-                                              before
-                                              (tick before (System/nanoTime)))
-                            (Thread/sleep
-                              (if (#{:ff :fff} (:rate before)) 1 30))))
-                        (catch InterruptedException _)))
-                 "Town simulation")]
+        thread
+          (Thread.
+            (fn []
+              (try (while (not (.isInterrupted (Thread/currentThread)))
+                     (let [before @state]
+                       ;; A pause or rate change invalidates the
+                       ;; in-flight step.
+                       (let [after (tick before (System/nanoTime))]
+                         (locking state (compare-and-set! state before after)))
+                       (Thread/sleep (if (#{:ff :fff} (:rate before)) 1 30))))
+                   (catch InterruptedException _)))
+            "Town simulation")]
     (.setDaemon thread true)
     (.start thread)
     {:state state, :stop #(.interrupt thread)}))

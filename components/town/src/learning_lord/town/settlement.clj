@@ -1,0 +1,106 @@
+(ns learning-lord.town.settlement
+  (:require [datascript.core :as d]
+            [learning-lord.town.buildings :as buildings]
+            [learning-lord.town.food :as food]
+            [learning-lord.town.growth :as growth]
+            [learning-lord.town.household :as household]
+            [learning-lord.town.land :as land]
+            [learning-lord.town.simulation :as sim]))
+
+(def max-members 100)
+
+(def professions [:farmer :weaver :woodcutter :carpenter :tailor])
+
+(defn- next-id
+  [town]
+  (first (remove #(d/entity town [:household/id %])
+           (map #(keyword (str "settlement-" %)) (iterate inc 1)))))
+
+(defn- home-site
+  [town owner [left top right bottom] profession]
+  (let [[w h] (household/half-size profession)
+        surrounding (household/room-geometry town)]
+    (first (for [x (range (+ left w 0.5) (- right w) 0.5)
+                 y (range (+ top h 0.5) (- bottom h) 0.5)
+                 :let [site {:bounds [(- x w) (- y h) (+ x w) (+ y h)]}]
+                 :when (and (land/buildable? town owner (:bounds site))
+                            (buildings/clear-site? town surrounding site)
+                            (not (buildings/occupied? town site)))]
+             [x y]))))
+
+(defn- resident
+  [id owner home profession position time]
+  {:citizen/id id,
+   :citizen/home home,
+   :citizen/household owner,
+   :citizen/profession profession,
+   :citizen/position position,
+   :citizen/inventory {:roots 8000, :berries 8000},
+   :citizen/costs {:roots (/ 8000 15), :berries (/ 8000 30)},
+   :citizen/clothing-until-ms (+ time (* 15 86400000)),
+   :citizen/energy-deadline-ms (food/initial-deadline time),
+   :citizen/hydration [300 time],
+   :citizen/activity :seeking-water})
+
+(defn- add-bench
+  [town owner]
+  (let [purse (d/entity town [:household/id owner])]
+    (if-let [site (household/object-site town purse :sawbench)]
+      (household/add-object town
+                            owner
+                            (keyword (str (name owner) "-sawbench"))
+                            :sawbench
+                            site)
+      (throw (ex-info "No sawbench site fits within this grant" {})))))
+
+(defn settle
+  [town rect profession member-count]
+  (when-not (and (some #{profession} professions)
+                 (pos-int? member-count)
+                 (<= member-count max-members))
+    (throw (ex-info "Choose a profession and a household size between 1 and 100"
+                    {})))
+  (when-not (land/free? town rect)
+    (throw (ex-info "Settlement needs ungranted land within the town"
+                    {:rect rect})))
+  (let [owner (next-id town)
+        home (keyword (str (name owner) "-home"))
+        town (-> town
+                 (d/db-with [{:household/id owner, :household/coins 3000}])
+                 (land/grant owner rect))
+        center (or (home-site town owner rect profession)
+                   (throw (ex-info "No clear home site fits within this grant"
+                                   {})))
+        ids (mapv #(keyword (str (name owner) "-" (inc %)))
+              (range member-count))
+        base
+          (d/db-with
+            town
+            (concat
+              [{:place/id home,
+                :place/kind :home,
+                :place/profession profession,
+                :place/position center}]
+              (household/furnish owner home center profession)
+              (for [id ids]
+                (resident id owner home profession center (sim/time-ms town)))))
+        base (cond-> base (= :woodcutter profession) (add-bench owner))
+        base (if (= profession :farmer)
+               (reduce (fn [db id]
+                         (let [result (growth/add-field
+                                        db
+                                        (d/entity db [:citizen/id id]))]
+                           (when (identical? result db)
+                             (throw
+                               (ex-info
+                                 "Each farmer needs space for a starter field"
+                                 {})))
+                           result))
+                 base
+                 ids)
+               base)]
+    (d/db-with base
+               (for [id ids
+                     :let [person (d/entity base [:citizen/id id])]]
+                 (assoc (sim/sight base center person)
+                   :db/id (:db/id person))))))
