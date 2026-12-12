@@ -66,18 +66,20 @@
       (.fillRect g (+ left px) (+ top py) step step))
     nil))
 
-(defn shield
-  "Draws an outlined flat shield centred at x,y."
-  [^Graphics2D g design x y size]
-  (let [shape (shield-polygon x y size)
-        old-clip (.getClip g)]
+(defn paint-pattern
+  [^Graphics2D g shape design x y size]
+  (let [old-clip (.getClip g)]
     (.setRenderingHint g
                        RenderingHints/KEY_ANTIALIASING
                        RenderingHints/VALUE_ANTIALIAS_ON)
     (.setColor g (rgb (:field design)))
-    (.fillPolygon g shape)
+    (.fill g shape)
     (draw-pattern g shape design x y size)
     (.setClip g old-clip)
     (.setColor g (Color. 29 26 24))
     (.setStroke g (java.awt.BasicStroke. (float (max 1.2 (/ size 18.0)))))
-    (.drawPolygon g shape)))
+    (.draw g shape)))
+
+(defn shield
+  [g design x y size]
+  (paint-pattern g (shield-polygon x y size) design x y size))

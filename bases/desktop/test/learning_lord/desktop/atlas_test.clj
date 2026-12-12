@@ -1,0 +1,34 @@
+(ns learning-lord.desktop.atlas-test
+  (:require [clojure.test :refer [deftest is]]
+            [learning-lord.desktop.atlas :as atlas]
+            [learning-lord.desktop.cartography :as cart]
+            [learning-lord.town.interface :as town]))
+
+(deftest crowded-settlement
+  (let [residents (for [i (range 60)]
+                    {:name i, :household i, :position [400 400]})
+        view {:project identity, :scale 1, :local? false, :size [800 800]}
+        zones (atlas/layout view [] residents)]
+    (is (= 60 (count zones)))
+    (is (every? (fn [zone] (= zone (atlas/hit zones (:center zone)))) zones))))
+
+(deftest selection-follows-projection
+  (let [db (town/initial-town)
+        homes (town/room-layouts db)]
+    (doseq [zoom [1 5]
+            :let [view (cart/view {:zoom zoom, :pan [0 0]}
+                                  (town/dimensions db)
+                                  [1400 900])
+                  zones (atlas/layout view homes (town/peasants db))]]
+      (is (= :alice (:household (atlas/hit zones ((:project view) [228 102])))))
+      (doseq [{:keys [center name]} zones
+              :when name]
+        (is (= name (:name (atlas/hit zones center))))))))
+
+(deftest crowd-near-edge
+  (let [zones (atlas/layout {:size [800 800], :project identity, :scale 1}
+                            []
+                            (map #(hash-map :name % :position [790 400])
+                              (range 3)))]
+    (is (= 3 (count (set (map :center zones)))))
+    (is (every? #(<= 0 (first (:center %)) 800) zones))))

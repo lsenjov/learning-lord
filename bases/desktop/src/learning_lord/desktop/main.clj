@@ -1,12 +1,10 @@
 (ns learning-lord.desktop.main
   (:require [clojure.string :as str]
-            [learning-lord.desktop.cartography :as cart]
-            [learning-lord.desktop.camera :as camera]
+            [learning-lord.desktop.atlas :as atlas]
             [learning-lord.desktop.inspection :as inspection]
             [learning-lord.town.interface :as town])
-  (:import (java.awt BorderLayout Color Dimension Graphics2D)
+  (:import (java.awt BorderLayout Dimension)
            (java.awt.event ActionListener WindowAdapter)
-           (java.awt.geom Ellipse2D$Double)
            (javax.swing BorderFactory
                         ButtonGroup
                         JButton
@@ -24,28 +22,6 @@
                         WindowConstants)))
 
 (defn- citizen-name [citizen] (str/capitalize (name (:name citizen))))
-
-(defn- town-map
-  ^JPanel [current-town]
-  (let [camera-state (camera/create)
-        cache (volatile! nil)
-        panel (proxy [JPanel] []
-                (paintComponent [^Graphics2D g]
-                  (let [size [(.getWidth ^JPanel this)
-                              (.getHeight ^JPanel this)]
-                        db @current-town
-                        {:keys [image view]}
-                          (cart/background cache db @camera-state size)]
-                    (.drawImage g image 0 0 nil)
-                    (.setColor g Color/DARK_GRAY)
-                    (doseq [{:keys [position]} (town/peasants db)
-                            :let [[x y] ((:project view) position)]]
-                      (.fill g (Ellipse2D$Double. (- x 4) (- y 4) 8 8))))))]
-    (.setPreferredSize panel (Dimension. 1152 710))
-    (camera/install-listeners! panel
-                               camera-state
-                               (town/dimensions @current-town)
-                               (fn [_]))))
 
 (def ^:private activity-labels
   {:seeking-water "seeking water",
@@ -155,6 +131,7 @@
     (when (not= (map :activity previous-citizens) (map :activity citizens))
       (show-activities status citizens))
     (when (or (not= (quot second 60) (quot previous-second 60))
+              (not= (map :activity previous-citizens) (map :activity citizens))
               (not= (map :position previous-citizens) (map :position citizens)))
       (.repaint map-panel))))
 
@@ -166,7 +143,8 @@
         clock (volatile! {:rate 1, :pending-nanos 0})
         frame (JFrame. "Learning Lord")
         clock-label (JLabel. "" SwingConstants/CENTER)
-        map-panel (town-map displayed-town)
+        selected (volatile! {})
+        map-panel (atlas/panel displayed-town selected #(vreset! selected %))
         status (JLabel. "" SwingConstants/CENTER)
         controls (JPanel.)
         footer (doto (JPanel. (BorderLayout.))
