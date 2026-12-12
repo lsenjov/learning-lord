@@ -112,6 +112,7 @@
                                   {:finish #(domain/grant! frame state %)}
                                   {}))
                 (.repaint map-panel))))
+      (.add pages (theme/button "Treasury" #(domain/treasury! frame state)))
       (let [button (javax.swing.JButton. "Dump town")]
         (.add pages
               (theme/control

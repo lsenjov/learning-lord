@@ -1,5 +1,6 @@
 (ns learning-lord.town.interface
   (:require [learning-lord.town.land :as land]
+            [learning-lord.town.treasury :as treasury]
             [learning-lord.town.settlement :as settlement]
             [learning-lord.town.household :as household]
             [learning-lord.town.inspection :as inspection]
@@ -44,3 +45,6 @@
 (def professions settlement/professions)
 
 (def max-members settlement/max-members)
+
+(def treasury treasury/balances)
+(def give treasury/give)
