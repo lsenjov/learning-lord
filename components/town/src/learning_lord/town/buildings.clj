@@ -50,14 +50,14 @@
   (or (<= r x) (<= xx l) (<= b y) (<= yy t)))
 
 (defn clear-site?
-  [town layout {:keys [bounds parent]}]
+  [town surrounding {:keys [bounds parent]}]
   (let [[l t r b :as area] (room/outset bounds)
         [w h] (:town/dimensions (d/entity town [:town/id :town]))]
     (and (<= 0 l r w)
          (<= 0 t b h)
          (every? #(or (= parent (:id %))
                       (separates? area (room/outset (:bounds %))))
-                 (rooms layout))
+                 (rooms surrounding))
          (not-any? #(room/interior? area (:v %))
                    (d/datoms town :aevt :place/position)))))
 
@@ -84,9 +84,9 @@
       (shell point))))
 
 (defn expansion
-  [town layout]
+  [town layout surrounding]
   (when (and layout (>= (:door-width layout) room/door-width))
-    (first (filter #(clear-site? town layout %)
+    (first (filter #(clear-site? town surrounding %)
              (concat (extensions layout) (detached layout))))))
 
 (defn occupied?

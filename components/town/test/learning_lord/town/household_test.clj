@@ -1,8 +1,10 @@
 (ns learning-lord.town.household-test
   (:require [clojure.test :refer [deftest is testing]]
             [datascript.core :as d]
+            [learning-lord.town.buildings :as buildings]
             [learning-lord.town.household :as household]
             [learning-lord.town.interface :as town]
+            [learning-lord.town.navigation :as navigation]
             [learning-lord.town.room :as room]))
 
 (defn- citizen [db id] (d/entity db [:citizen/id id]))
@@ -33,6 +35,87 @@
                       (not (household/usable? (citizen db :will) %))
                       (household/usable? (citizen db :will) (dissoc % :owner)))
                 (:fixtures room)))))
+
+(deftest neighbouring-homes-keep-their-own-rooms-and-meals
+  (let [base (town/initial-town)
+        db (d/db-with
+             base
+             [{:place/id :mia-home,
+               :place/position [270.0 98.0],
+               :place/owner :mia,
+               :home/room {:bounds [256.0 77.0 284.0 118.0],
+                           :door [270.0 118.0]}}
+              {:household/id :mia,
+               :household/home :mia-home,
+               :household/coins 10000}
+              {:citizen/id :mia,
+               :citizen/position [270.0 102.0],
+               :citizen/home :mia-home,
+               :citizen/household :mia,
+               :citizen/inventory {}}
+              {:place/id :mia-bed,
+               :place/kind :bed,
+               :place/position [263.0 89.0],
+               :place/owner :mia,
+               :fixture/home :mia-home}
+              {:place/id :mia-table,
+               :place/kind :table,
+               :place/position [271.0 95.0],
+               :place/owner :mia,
+               :fixture/home :mia-home}
+              {:place/id :mia-chair,
+               :place/kind :chair,
+               :place/position [269.5 95.0],
+               :place/owner :mia,
+               :fixture/home :mia-home}
+              {:place/id :mia-chest,
+               :place/kind :chest,
+               :place/position [277.0 89.0],
+               :place/owner :mia,
+               :fixture/home :mia-home,
+               :chest/inventory {:roots 9000},
+               :chest/costs {}}])
+        layouts (town/room-layouts db)
+        mia (citizen db :mia)
+        bed (d/entity db [:place/id :mia-bed])
+        target (household/sleep-target db
+                                       mia
+                                       0
+                                       {:id :mia-home, :position [270.0 98.0]})
+        alice-ready (d/db-with db
+                               [{:citizen/id :alice, :citizen/inventory {}}
+                                {:citizen/id :hugh, :citizen/inventory {}}])
+        alice-breakfast (household/breakfast-target
+                          alice-ready
+                          (citizen alice-ready :alice)
+                          [(citizen alice-ready :alice)
+                           (citizen alice-ready :hugh)])
+        mia-breakfast (household/breakfast-target db mia [mia])]
+    (is (= #{:alice-home :mia-home} (set (map :home layouts))))
+    (is (= :alice-home (:home (town/room-layout db))))
+    (is (= :mia-home (:home (town/room-layout db :mia-home))))
+    (let [world (household/room-geometry db)
+          from (:citizen/position (citizen db :alice))
+          to (:citizen/position mia)
+          route (navigation/route world from to)]
+      (is (not (navigation/direct? world from to)))
+      (is (some #{[270.0 117.5]} route))
+      (is (= to (last route)))
+      (is (not (buildings/clear-site? db
+                                      world
+                                      {:bounds [258.0 102.0 262.0 108.0]})))
+      (is (not= [263.0 89.0]
+                (household/workshop-position world
+                                             {:id :mia-home,
+                                              :position [263.0 89.0]})))
+      (is (not (household/site-valid? db
+                                      (d/entity db [:household/id :alice])
+                                      :bed
+                                      [275.0 105.0]))))
+    (is (= :mia-bed (get-in target [:outcome :fixture])))
+    (is (some? (household/workstation-position db mia bed)))
+    (is (nil? alice-breakfast))
+    (is (= :mia-chest (:chest mia-breakfast)))))
 
 (deftest walls-hide-indoor-fixtures
   (let [db (town/initial-town)

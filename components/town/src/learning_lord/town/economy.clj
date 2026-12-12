@@ -75,8 +75,9 @@
                                        sell-prices
                                        0)
         home (get (:citizen/discovered-places citizen) (:citizen/home citizen))
-        work-position
-          (household/workshop-position (household/room-geometry town) home)
+        work-position (household/workshop-position
+                        (household/room-geometry town (:citizen/home citizen))
+                        home)
         choices
           (keep
             (fn [target]

@@ -109,11 +109,9 @@
 
 (defn- space-project
   [town purse need]
-  (let [layout (household/room-geometry town)]
-    (when (and (:household/home purse)
-               (= (:home layout) (:household/home purse))
-               (not (household/outdoor? need)))
-      (when-let [shell (buildings/expansion town layout)]
+  (let [home (:household/home purse)]
+    (when (and home (not (household/outdoor? need)))
+      (when-let [shell (household/expansion-site town home)]
         (let [kind (if (:parent shell) :extension :building)]
           {:kind kind,
            :need need,
@@ -185,7 +183,7 @@
   [town purse {:keys [kind need shell position]}]
   (if shell
     (and (not (household/object-site town purse need))
-         (= shell (buildings/expansion town (household/room-geometry town))))
+         (= shell (household/expansion-site town (:household/home purse))))
     (or (= position (household/object-site town purse kind))
         (household/site-valid? town purse kind position))))
 

@@ -64,11 +64,6 @@
   (->> (d/datoms town :aevt :fixture/home)
        (keep #(when (= home (:v %)) (d/entity town (:e %))))))
 
-(defn- room-home
-  [town]
-  (when-let [id (:v (first (d/datoms town :aevt :town/room-home)))]
-    (d/entity town [:place/id id])))
-
 (defn- furniture
   [{:place/keys [id kind position owner], :as fixture}]
   (when-let [bounds (room/furniture-bounds kind position)]
@@ -79,26 +74,53 @@
      :room (:fixture/room fixture),
      :owner owner}))
 
-(defn room-layout
+(defn room-layouts
   [town]
-  (when-let [home (room-home town)]
-    (buildings/layout home (keep furniture (fixtures town (:place/id home))))))
+  (let [by-home (group-by :v (d/datoms town :aevt :fixture/home))]
+    (mapv (fn [{:keys [e]}]
+            (let [home (d/entity town e)]
+              (buildings/layout home
+                                (keep #(furniture (d/entity town (:e %)))
+                                      (by-home (:place/id home))))))
+      (d/datoms town :aevt :home/room))))
 
-(defn room-geometry [town] (buildings/geometry (room-layout town)))
+(defn room-layout
+  ([town] (room-layout town (:v (first (d/datoms town :aevt :town/room-home)))))
+  ([town home-id]
+   (when home-id
+     (let [home (d/entity town [:place/id home-id])]
+       (when (:home/room home)
+         (buildings/layout home (keep furniture (fixtures town home-id))))))))
+
+(defn room-geometry
+  ([town]
+   (let [layouts (mapv buildings/geometry (room-layouts town))]
+     (case (count layouts)
+       0 nil
+       1 (first layouts)
+       {:rooms (into [] (mapcat buildings/rooms) layouts)})))
+  ([town home-id]
+   (some-> (room-layout town home-id)
+           buildings/geometry)))
+
+(defn expansion-site
+  [town home-id]
+  (buildings/expansion town (room-geometry town home-id) (room-geometry town)))
 
 (defn room-at [town point] (buildings/containing (room-geometry town) point))
 
 (defn workshop-position
   [room {:keys [id position]}]
-  (if (and room (= id (:home room)))
-    (room/work-position room position)
+  (if-let [home (some #(when (= id (:id %)) %) (buildings/rooms room))]
+    (room/work-position home position)
     position))
 
 (defn migrate-furniture-grid
   [town citizens]
   (let [entity (d/entity town [:town/id :town])]
     (if (and (:town/room-home entity) (not (:town/furniture-grid? entity)))
-      (let [{:keys [bounds], :as room} (room-geometry town)]
+      (let [{:keys [bounds], :as room} (some-> (room-layout town)
+                                               buildings/geometry)]
         (d/db-with
           town
           (into [{:town/id :town, :town/furniture-grid? true}]
@@ -251,17 +273,16 @@
   [town purse kind]
   (if (outdoor? kind)
     (first (outdoor-sites town purse))
-    (let [layout (room-geometry town)]
-      (when (and layout (= (:home layout) (:household/home purse)))
+    (let [layout (room-geometry town (:household/home purse))]
+      (when layout
         (some #(room/object-site % kind) (buildings/rooms layout))))))
 
 (defn site-valid?
   [town purse kind position]
   (if (outdoor? kind)
     (some #{position} (outdoor-sites town purse))
-    (let [layout (room-geometry town)]
+    (let [layout (room-geometry town (:household/home purse))]
       (and layout
-           (= (:home layout) (:household/home purse))
            (when-let [r (buildings/containing layout position)]
              (room/fits-object? r kind position))))))
 
@@ -360,17 +381,17 @@
 (defn workstation-position
   [town citizen fixture]
   (when (and fixture (usable? citizen {:owner (:place/owner fixture)}))
-    (let [layout (room-geometry town)
+    (let [world (room-geometry town)
           from (:citizen/position citizen)
           choices (if (:fixture/home fixture)
-                    (access-points layout fixture)
+                    (access-points world fixture)
                     [(:place/position fixture)])]
-      (second
-        (first (sort (for [point choices
-                           :let [distance
-                                   (navigation/path-distance layout from point)]
-                           :when (< distance ##Inf)]
-                       [distance point])))))))
+      (second (first
+                (sort (for [point choices
+                            :let [distance
+                                    (navigation/path-distance world from point)]
+                            :when (< distance ##Inf)]
+                        [distance point])))))))
 
 (defn sleep-target
   [town citizen time home]
@@ -382,11 +403,12 @@
             (concat (usable-fixtures town citizen :bed)
                     (known-public-fixtures town citizen #{:bed})))
       (if (:home/room (d/entity town [:place/id (:id home)]))
-        (let [room (room-geometry town)
+        (let [room (room-geometry town (:citizen/home citizen))
+              world (room-geometry town)
               from (:citizen/position citizen)
               preferred (room/work-position room (:position home))
               floor (or (when (and preferred
-                                   (navigation/route room from preferred))
+                                   (navigation/route world from preferred))
                           preferred)
                         from)]
           {:position floor, :outcome {:surface :floor, :reason :no-free-bed}})
@@ -398,8 +420,9 @@
 
 (defn breakfast-target
   [town citizen members]
-  (let [layout (room-geometry town)
-        home (:household/home (purse town citizen))
+  (let [home (:household/home (purse town citizen))
+        layout (room-geometry town home)
+        world (room-geometry town)
         n (count members)
         shortage (- (breakfast-kcal members)
                     (transduce (map pack-kcal) + members))]
@@ -417,8 +440,7 @@
                                   {:keys [position], :as spot}]
                                (assoc spot
                                  :from from
-                                 :route
-                                   (navigation/route layout from position)))
+                                 :route (navigation/route world from position)))
                          members
                          spots)]
              (when (and (= n (count walks)) (every? :route walks))
@@ -439,7 +461,7 @@
             (when (>= (transduce (map :withdraw) + sources) shortage)
               (update (first sources) :withdraw min shortage)))
           (let [reachable? (fn [point]
-                             (every? #(navigation/route layout
+                             (every? #(navigation/route world
                                                         (:citizen/position %)
                                                         point)
                                      members))

@@ -8,6 +8,7 @@
 (def dimensions simulation/dimensions)
 (def places simulation/places)
 (def room-layout household/room-layout)
+(def room-layouts household/room-layouts)
 (def add-bed household/add-bed)
 (def add-object household/add-object)
 (def initial-town simulation/initial-town)
