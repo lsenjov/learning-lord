@@ -27,6 +27,10 @@ cd projects/learning-lord
 clojure -M:run
 ```
 
+## Artwork
+
+See the [art style guide](docs/art-style.md) for visual references, household heraldry, sprite layouts and review checks.
+
 ## Development REPL
 
 From the repository root, run `clojure -M:dev` or `bin/dev.sh`. This opens the Swing window and starts a terminal REPL and an nREPL server with CIDER middleware in the same JVM. In Emacs, run `M-x cider-connect-clj` and connect to `127.0.0.1:7000`. Closing the window or sending Ctrl+D leaves nREPL running. Press Ctrl+C in the terminal to stop the development session.
