@@ -126,32 +126,46 @@
   (and (= kind (:place/kind fixture))
        (household/usable? citizen {:owner (:place/owner fixture)})))
 
+(defn- workstation-busy?
+  [town citizen workstation]
+  (some (fn [{other-id :e, action :v}]
+          (and (not= other-id (:db/id citizen))
+               (= workstation (:workstation action))
+               (:complete-ms action)
+               (#{:loom :sawbench}
+                (:workstation (production/recipes (:good action))))))
+        (d/datoms town :aevt :citizen/action)))
+
 (defn- workstation-job
-  [town citizen good activity]
-  (let [{:keys [workstation]} (production/recipes good)
-        sites
-          (for [[id {:keys [kind position]}] (:citizen/discovered-places
-                                               citizen)
-                :when (= workstation kind)
-                :let [fixture (d/entity town [:place/id id])]
-                :when (and fixture
-                           (= position (:place/position fixture))
-                           (usable-workstation? citizen fixture workstation))
-                :let [approach
-                        (household/workstation-position town citizen fixture)]
-                :when approach
-                :let [distance (navigation/path-distance
-                                 (household/room-geometry town)
-                                 (:citizen/position citizen)
-                                 approach)]
-                :when (< distance ##Inf)]
-            [distance id approach])]
-    (when-let [[_ id position] (first (sort sites))]
-      {:kind :craft,
-       :activity activity,
-       :good good,
-       :workstation id,
-       :position position})))
+  ([town citizen good activity]
+   (workstation-job town citizen good activity true))
+  ([town citizen good activity available?]
+   (let [{:keys [workstation]} (production/recipes good)
+         sites
+           (for [[id {:keys [kind position]}] (:citizen/discovered-places
+                                                citizen)
+                 :when (= workstation kind)
+                 :let [fixture (d/entity town [:place/id id])]
+                 :when (and fixture
+                            (= position (:place/position fixture))
+                            (usable-workstation? citizen fixture workstation)
+                            (or (not available?)
+                                (not (workstation-busy? town citizen id))))
+                 :let [approach
+                         (household/workstation-position town citizen fixture)]
+                 :when approach
+                 :let [distance (navigation/path-distance
+                                  (household/room-geometry town)
+                                  (:citizen/position citizen)
+                                  approach)]
+                 :when (< distance ##Inf)]
+             [distance id approach])]
+     (when-let [[_ id position] (first (sort sites))]
+       {:kind :craft,
+        :activity activity,
+        :good good,
+        :workstation id,
+        :position position}))))
 
 (defn- needs-planks?
   [inventory]
@@ -182,12 +196,14 @@
                                              (prices citizen :buy)
                                              (prices citizen :sell)
                                              0))
-               (nil? (workstation-job town citizen :cloth :weaving-cloth)))
+               (nil?
+                 (workstation-job town citizen :cloth :weaving-cloth false)))
             :loom
           (and (= :woodcutter (:citizen/profession citizen))
                (pos? (:logs inventory 0))
                (needs-planks? inventory)
-               (nil? (workstation-job town citizen :planks :sawing-planks)))
+               (nil?
+                 (workstation-job town citizen :planks :sawing-planks false)))
             :sawbench)))
 
 (defn decision
@@ -237,7 +253,18 @@
                                                        (prices citizen :buy)
                                                        good
                                                        input-cost)]
-            [(finish-action town citizen stock basis {}) complete-ms]))
+            [(cond-> (finish-action town citizen stock basis {})
+               ;; Later citizens can still be at the beginning of this
+               ;; slice.
+               (and workstation
+                    (#{:loom :sawbench}
+                     (:workstation (production/recipes good)))
+                    (d/entity town [:place/id workstation]))
+                 (d/db-with [[:db/add [:place/id workstation] :place/released-ms
+                              (max complete-ms
+                                   (:place/released-ms
+                                     (d/entity town [:place/id workstation])
+                                     0))]])) complete-ms]))
       (not= position (:citizen/position citizen))
         (let [[moved next-time] (move-towards town citizen position time end)]
           (if (and (< time end)
@@ -258,6 +285,13 @@
                         (= position approach)
                         (= position (:citizen/position citizen)))))))
         [(d/db-with town [[:db/retract (:db/id citizen) :citizen/action]]) time]
+      (and workstation (workstation-busy? town citizen workstation))
+        [(d/db-with town [[:db/retract (:db/id citizen) :citizen/action]]) time]
+      (and workstation
+           (< time
+              (:place/released-ms (d/entity town [:place/id workstation]) 0)))
+        [town
+         (min end (:place/released-ms (d/entity town [:place/id workstation])))]
       :else (let [{:keys [inputs hours]} (production/recipes good)
                   [stock basis cost] (production/commit-inputs
                                        inventory

@@ -81,6 +81,78 @@
     (is (= 2 (:cloth (:citizen/inventory (citizen finished :alice)))))
     (is (= 32 (:cloth (:citizen/costs (citizen finished :alice)))))))
 
+(deftest one-worker-at-a-time-uses-a-loom
+  (let [db (loom-town true)
+        loom (d/entity db [:place/id :alice-loom])
+        db (d/db-with db [[:db/retract [:place/id :alice-loom] :place/owner]])
+        alice (citizen db :alice)
+        hugh (citizen db :hugh)
+        action (economy/decision db alice 0 false)
+        position (:position action)
+        shared-action (assoc action :position position)
+        hugh-knowledge (assoc (:citizen/discovered-places hugh)
+                         :alice-loom {:id :alice-loom,
+                                      :kind :loom,
+                                      :position (:place/position loom)})
+        ready (d/db-with db
+                         [{:citizen/id :alice,
+                           :citizen/position position,
+                           :citizen/action shared-action}
+                          {:citizen/id :hugh,
+                           :citizen/position position,
+                           :citizen/discovered-places hugh-knowledge,
+                           :citizen/inventory {:thread 6, :roots 4800},
+                           :citizen/costs {:thread 12, :roots 400},
+                           :citizen/action shared-action}])
+        after (town/advance ready 1)
+        alice-action (:citizen/action (citizen after :alice))
+        hugh-action (:citizen/action (citizen after :hugh))]
+    (is (= :alice-loom (:workstation alice-action)))
+    (is (some? (:complete-ms alice-action)))
+    (is (zero? (get (:citizen/inventory (citizen after :alice)) :thread 0)))
+    (is (= 6 (:thread (:citizen/inventory (citizen after :hugh)))))
+    (is (nil? (:complete-ms hugh-action)))
+    (is (nil? (economy/missing-workstation after (citizen after :hugh))))
+    (let [finishing (d/db-with ready
+                               [{:citizen/id :alice,
+                                 :citizen/action (assoc alice-action
+                                                   :complete-ms 500),
+                                 :citizen/inventory {:roots 4800}}])
+          result (town/advance finishing 1000)]
+      (is (= 3600500
+             (:complete-ms (:citizen/action (citizen result :hugh))))))))
+
+(deftest a-busy-loom-is-skipped-when-another-is-available
+  (let [db (d/db-with (loom-town true)
+                      [[:db/retract [:place/id :alice-loom] :place/owner]])
+        alice (citizen db :alice)
+        loom (d/entity db [:place/id :alice-loom])
+        hugh (citizen db :hugh)
+        second-loom {:id :hugh-loom, :kind :loom, :position [240.0 110.0]}
+        busy (assoc (economy/decision db alice 0 false) :complete-ms 3600000)
+        db (d/db-with db
+                      [{:place/id :hugh-loom,
+                        :place/kind :loom,
+                        :place/position (:position second-loom),
+                        :place/owner :alice}
+                       {:citizen/id :alice, :citizen/action busy}
+                       {:citizen/id :hugh,
+                        :citizen/discovered-places
+                          (assoc (:citizen/discovered-places hugh)
+                            :alice-loom {:id :alice-loom,
+                                         :kind :loom,
+                                         :position (:place/position loom)}
+                            :hugh-loom second-loom),
+                        :citizen/inventory {:thread 6, :roots 4800},
+                        :citizen/costs {:thread 12, :roots 400}}])
+        action (economy/decision db (citizen db :hugh) 0 false)]
+    (let [free (d/db-with db
+                          [[:db/retract [:citizen/id :alice] :citizen/action]])]
+      (is (= :alice-loom
+             (:workstation
+               (economy/decision free (citizen free :hugh) 0 false)))))
+    (is (= :hugh-loom (:workstation action)))))
+
 (deftest private-well-can-only-be-used-by-its-owners
   (let [db (town/add-object (town/initial-town)
                             :alice :garden-well
