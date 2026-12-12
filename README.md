@@ -1,8 +1,10 @@
 # Learning Lord
 
-Learning Lord is a Clojure desktop game prototype. The Swing town starts at 06:00 with two farmers, two weavers, two tailors, a carpenter and a woodcutter. Citizens act on their own observations, tend fields, make clothing and trade for coins. Open **Trade ledger** to inspect a snapshot of purchases and failed negotiations. Select a row to read its offers and replies.
+Learning Lord is a Clojure desktop game prototype. The Swing town starts at 06:00 with two farmers, two weavers, two tailors, a carpenter and a woodcutter. Citizens act on their own observations, tend fields, make clothing and trade for coins. Open **Trade ledger** for a snapshot of completed goods purchases. Tick **Show failed haggles** to include unsuccessful attempts. Select a row to read its offers and replies.
 
-Alice and Hugh share a home, a purse, a food chest and one bed. They shop for the household and carry food away from home. When their wake times are within an hour and they have food for two, they meet for a 15-minute breakfast. They prefer seats at the same table and can eat standing. Missing a table or a chair on two of three mornings prompts a furniture request. At bedtime, the first resident to reach the free bed can use it. The other can sleep on the floor. After a recurring shortage, the household can commission Thomas to build another bed. Thomas buys planks from Agnes, who cuts logs in the forest and saws them at her bench. Open **Citizens** to inspect a resident's needs and inventory. Select Alice or Hugh to see the shared purse, stored food, sleeping arrangements and open orders.
+Drag to pan and use the mouse wheel to zoom from the estate survey into floor plans. Each household has a two-colour pattern shared by its shield and residents. Hover over a citizen to see their activity. Select a piece to inspect that citizen or a home to inspect the household.
+
+Alice and Hugh share a home, a purse, a food chest and one bed. They shop for the household and carry food away from home. When their wake times are within an hour and they have food for two, they meet for a 15-minute breakfast. They prefer seats at the same table and can eat standing. Missing a table or a chair on two of three mornings prompts a furniture request. At bedtime, the first resident to reach the free bed can use it. The other can sleep on the floor. After a recurring shortage, the household can commission Thomas to build another bed. Thomas buys planks from Agnes, who cuts logs in the forest and saws them at her bench. Open **Households** to see each household's members, purse, property, stock and orders. Select a member to see personal needs, sleep and carried goods.
 
 Weavers need a reachable loom to turn thread into cloth. Chests and wardrobes hold shared food. Public objects are available to everyone, and private objects belong to one household. Repeated shortages of storage, water or workstations can prompt a paid order. Households set aside money for food before ordering.
 
@@ -14,7 +16,7 @@ Furniture sits on a half-meter grid with a meter of walking clearance. If an ind
 
 Open **Market** and select a good to see daily unit prices, units sold, and failed deals for up to 90 simulation days, including today. **Dump town** overwrites `town-dump.edn` at the repository root with the current database, including citizen memories and the trade ledger.
 
-Use the playback buttons below the map to run the town at 1×, 5× or 10× real time. FF advances one simulated second between yields to the interface. FFF advances in one-second steps for about 10 milliseconds before each yield. Switching speeds preserves the simulation time already elapsed.
+Use **Pause**, **1×**, **5×** or **10×** above the map to control playback. FF advances a second at a time. FFF batches one-second steps for about 10 milliseconds. Both run on a separate simulation thread.
 
 ## Run the desktop app
 

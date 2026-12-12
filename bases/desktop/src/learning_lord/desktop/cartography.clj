@@ -370,3 +370,17 @@
         (try (draw g scene viewport) (finally (.dispose g)))
         (vreset! cache {:key key, :image image, :scene scene, :view viewport})))
     @cache))
+
+(defn home-preview
+  [^Graphics2D g home width height]
+  (let [bounds (map :bounds (rooms home))
+        [l t r b] (mapv (fn [f i] (apply f (map #(nth % i) bounds)))
+                    [min min max max]
+                    (range 4))
+        scale (min (/ width (+ 2 (- r l))) (/ height (+ 2 (- b t))))
+        project (fn [[x y]] [(+ (/ width 2) (* scale (- x (/ (+ l r) 2))))
+                             (+ (/ height 2) (* scale (- y (/ (+ t b) 2))))])]
+    (draw
+      g
+      {:homes [home]}
+      {:project project, :scale scale, :local? true, :size [width height]})))

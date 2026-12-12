@@ -1,6 +1,7 @@
 (ns learning-lord.desktop.main
   (:require [learning-lord.desktop.ledger :as ledger]
             [learning-lord.desktop.atlas :as atlas]
+            [learning-lord.desktop.households :as households]
             [learning-lord.desktop.inspection :as inspection]
             [learning-lord.desktop.playback :as playback]
             [learning-lord.desktop.theme :as theme]
@@ -36,13 +37,15 @@
         group (ButtonGroup.)
         last-refresh (volatile! 0)
         markers (volatile! nil)
-        map-panel (atlas/panel current selected #(vreset! selected %))
+        navigate (volatile! nil)
+        map-panel (atlas/panel current selected #(@navigate %))
         root (doto (JPanel. (BorderLayout.))
                (.add toolbar BorderLayout/NORTH)
                (.add body BorderLayout/CENTER)
                (.setPreferredSize (Dimension. 1220 780)))]
     (letfn
       [(show! [title page sidebar?]
+         (when-not sidebar? (vreset! selected {}))
          (vreset! record page)
          (.removeAll body)
          (when (or sidebar? (nil? page))
@@ -65,6 +68,13 @@
                    (if sidebar? BorderLayout/EAST BorderLayout/CENTER))))
          (.revalidate body)
          (.repaint body))
+       (open! [selection]
+         (vreset! selected selection)
+         (show! (cond (:name selection) "Citizen"
+                      (:household selection) "Household"
+                      :else "Households")
+                (households/record current selection open!)
+                true))
        (refresh! []
          (let [db (:db @state)
                now (System/nanoTime)]
@@ -81,11 +91,12 @@
            (when (> (- now @last-refresh) 250000000)
              (vreset! last-refresh now)
              (when-let [refresh (:refresh @record)] (refresh)))))]
+      (vreset! navigate #(if (seq %) (open! %) (show! nil nil false)))
       (doseq [[title open sidebar?]
                 [["Trade ledger" #(hash-map :panel (ledger/panel (:db @state)))
-                  false] ["Market" #(inspection/market current) false]
-                 ["Citizens" #(inspection/citizens current) true]]]
+                  false] ["Market" #(inspection/market current) false]]]
         (.add pages (theme/button title #(show! title (open) sidebar?))))
+      (.add pages (theme/button "Households" #(open! {})))
       (let [button (javax.swing.JButton. "Dump town")]
         (.add pages
               (theme/control
