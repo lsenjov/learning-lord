@@ -1,5 +1,6 @@
 (ns learning-lord.town.simulation
-  (:require [datascript.core :as d]
+  (:require [learning-lord.town.growth :as growth]
+            [datascript.core :as d]
             [learning-lord.town.construction :as construction]
             [learning-lord.town.food :as food]
             [learning-lord.town.memory :as memory]
@@ -755,18 +756,53 @@
         town))
     town))
 
-(defn- track-carpentry
+(defn- blocked-field?
+  [town citizen time]
+  (let [fields (:citizen/fields citizen)
+        well (water-target town citizen (:citizen/position citizen))]
+    (and well
+         (every? #(get-in % [:state :crop]) (vals fields))
+         (seq (economy/crop-order
+                citizen
+                time
+                (merge-with
+                  +
+                  (farming/expected-inventory citizen)
+                  (household/storage-total town citizen :chest/inventory))
+                (expected-hauling-hours
+                  citizen
+                  well
+                  (partial travel-ms (household/room-geometry town))))))))
+
+(defn- track-time
   [town citizen start end activity]
-  (if (= :carpenter (:citizen/profession citizen))
-    (workload/record-time town
-                          citizen
-                          start
-                          end
-                          (case activity
-                            (:build-bed :build-object :buying-planks) :busy
-                            :idle :idle
-                            :personal))
-    town))
+  (cond (= :carpenter (:citizen/profession citizen))
+          (workload/record-time town
+                                citizen
+                                start
+                                end
+                                (case activity
+                                  (:build-bed :build-object :buying-planks)
+                                    :busy
+                                  :idle :idle
+                                  :personal))
+        (and (< start end)
+             (#{:farmer :weaver :woodcutter} (:citizen/profession citizen))
+             (household/managed? town citizen))
+          (growth/record-time
+            town
+            citizen
+            start
+            end
+            (case activity
+              (:farm :craft :shopping :collect :household-stock) :busy
+              :idle (or (when-not (household/provisioner? town citizen)
+                          (if (= :farmer (:citizen/profession citizen))
+                            (when (blocked-field? town citizen start) :field)
+                            (economy/blocked-station town citizen)))
+                        :idle)
+              :personal))
+        :else town))
 
 (defn- advance-citizen
   [town entity-id start end]
@@ -776,11 +812,7 @@
             (d/entity town entity-id)]
       (cond
         (and wake-ms (< time wake-ms))
-          (let [town (track-carpentry town
-                                      citizen
-                                      time
-                                      (min end wake-ms)
-                                      :sleeping)]
+          (let [town (track-time town citizen time (min end wake-ms) :sleeping)]
             (if (<= wake-ms end) (recur town wake-ms) town))
         wake-ms (recur (trade/wake (d/db-with town
                                               [[:db/retract entity-id
@@ -824,41 +856,38 @@
                             next-town)]
             (if (and (= time end) (identical? next-town town))
               town
-              (recur (track-carpentry
-                       next-town
-                       citizen
-                       time
-                       next-time
-                       (cond (< time (:ordered-ms action time)) :idle
-                             (or (and (= :collect (:kind action))
-                                      (= :planks (:good action)))
-                                 (= :planks (:fetch action)))
-                               :buying-planks
-                             (= :trade (:kind action)) (:activity action)
-                             :else (:kind action)))
+              (recur (track-time next-town
+                                 citizen
+                                 time
+                                 next-time
+                                 (cond (< time (:ordered-ms action time)) :idle
+                                       (or (and (= :collect (:kind action))
+                                                (= :planks (:good action)))
+                                           (= :planks (:fetch action)))
+                                         :buying-planks
+                                       (= :trade (:kind action)) (:activity
+                                                                   action)
+                                       :else (:kind action)))
                      next-time)))
-        foraging (let [[forest-id started] foraging
-                       batch (inc (quot (- time started) food/batch-ms))
-                       next-time (+ started (* batch food/batch-ms))
-                       town (track-carpentry town
-                                             citizen
-                                             time
-                                             (min end next-time)
-                                             :foraging)]
-                   (if (<= next-time end)
-                     (recur (if (< (goods/pack-space citizen :roots)
-                                   (goods/weight food/harvest))
-                              (d/db-with town
-                                         [[:db/retract entity-id
-                                           :citizen/foraging]])
-                              (harvest town
-                                       citizen
-                                       forest-id
-                                       next-time
-                                       (= batch 1)
-                                       (= next-time (+ started food/block-ms))))
-                            next-time)
-                     town))
+        foraging
+          (let [[forest-id started] foraging
+                batch (inc (quot (- time started) food/batch-ms))
+                next-time (+ started (* batch food/batch-ms))
+                town
+                  (track-time town citizen time (min end next-time) :foraging)]
+            (if (<= next-time end)
+              (recur (if (< (goods/pack-space citizen :roots)
+                            (goods/weight food/harvest))
+                       (d/db-with town
+                                  [[:db/retract entity-id :citizen/foraging]])
+                       (harvest town
+                                citizen
+                                forest-id
+                                next-time
+                                (= batch 1)
+                                (= next-time (+ started food/block-ms))))
+                     next-time)
+              town))
         ;; Publish every carpenter's rate together before any midnight
         ;; quotes.
         (and (= time end)
@@ -902,14 +931,14 @@
               (and destination (< time deadline))
                 (let [[next-town next-time]
                         (move-towards town citizen destination time deadline)]
-                  (recur (track-carpentry next-town
-                                          citizen
-                                          time
-                                          next-time
-                                          (or (:purpose target) activity))
+                  (recur (track-time next-town
+                                     citizen
+                                     time
+                                     next-time
+                                     (or (:purpose target) activity))
                          next-time))
               (< time deadline)
-                (recur (track-carpentry town citizen time deadline activity)
+                (recur (track-time town citizen time deadline activity)
                        deadline)
               :else
                 (update-citizen town citizen {:citizen/activity activity})))))))
@@ -969,7 +998,8 @@
   (let [[snapshot stop] (advance-to-event town citizens start end)]
     [(cond-> (serve-breakfasts snapshot stop)
        (and (> stop start) (zero? (mod (civil-time-ms stop) day-ms)))
-         (workload/finish-day stop)) stop]))
+         (-> (workload/finish-day stop)
+             (growth/finish-day stop))) stop]))
 
 (defn- migrate-food
   [town citizens start]

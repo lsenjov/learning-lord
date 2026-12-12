@@ -275,13 +275,30 @@
                                (d/datoms town :aevt :place/position)))]
       site)))
 
+(defn- purpose
+  [kind]
+  (case kind
+    :bed :sleep
+    (:chest :wardrobe) :storage
+    (:chair :table) :common
+    :work))
+
+(defn- preference
+  [kind room]
+  (let [uses (set (map (comp purpose :kind) (:fixtures room)))]
+    (cond (= uses #{(purpose kind)}) 0
+          (empty? uses) 1
+          (uses (purpose kind)) 2
+          :else 3)))
+
 (defn object-site
   [town purse kind]
   (if (outdoor? kind)
     (first (outdoor-sites town purse))
     (let [layout (room-geometry town (:household/home purse))]
       (when layout
-        (some #(room/object-site % kind) (buildings/rooms layout))))))
+        (some #(room/object-site % kind)
+              (sort-by (partial preference kind) (buildings/rooms layout)))))))
 
 (defn site-valid?
   [town purse kind position]
@@ -311,42 +328,46 @@
                   [:place/kind :place/position :place/owner :fixture/home])
         town
         (throw (ex-info "The object ID is already in use" {:id object-id})))
-      (do
-        (when-not (site-valid? town purse kind position)
-          (throw (ex-info "The object needs a usable site"
-                          {:household household-id, :position position})))
-        (when-not (outdoor? kind)
-          (when-let [blocked (installation-blocker town
-                                                   (room/with-object
-                                                     (room-at town position)
-                                                     kind
-                                                     position))]
-            (throw (ex-info "The object would block a citizen in the room"
-                            {:citizen blocked, :position position}))))
-        (d/db-with
-          town
-          (if (= kind :bed)
-            [fixture
-             [:db/add (:db/id purse) :household/bed-shortage-reset-count
-              (count (:household/bed-shortage-nights purse))]
-             [:db/retract (:db/id purse) :household/needs-bed?]]
-            (into
+      (do (when-not (site-valid? town purse kind position)
+            (throw (ex-info "The object needs a usable site"
+                            {:household household-id, :position position})))
+          (when-not (outdoor? kind)
+            (when-let [blocked (installation-blocker town
+                                                     (room/with-object
+                                                       (room-at town position)
+                                                       kind
+                                                       position))]
+              (throw (ex-info "The object would block a citizen in the room"
+                              {:citizen blocked, :position position}))))
+          (d/db-with
+            town
+            (if (= kind :bed)
               [fixture
-               {:db/id (:db/id purse),
-                :household/needs (disj (:household/needs purse #{}) kind),
-                :household/shortage-counts
-                  (dissoc (:household/shortage-counts purse {}) kind),
-                :household/shortages (dissoc (:household/shortages purse {})
-                                       kind)}]
-              (when (#{:loom :well :sawbench} kind)
-                (for [resident (members town household-id)]
-                  {:db/id (:db/id resident),
-                   :citizen/discovered-places
-                     (assoc (:citizen/discovered-places resident)
-                       object-id
-                         (cond-> {:id object-id, :kind kind, :position position}
-                           (:fixture/home fixture)
-                             (assoc :home (:fixture/home fixture))))})))))))))
+               [:db/add (:db/id purse) :household/bed-shortage-reset-count
+                (count (:household/bed-shortage-nights purse))]
+               [:db/retract (:db/id purse) :household/needs-bed?]]
+              (into [fixture
+                     {:db/id (:db/id purse),
+                      :household/needs (disj (:household/needs purse #{}) kind),
+                      :household/shortage-counts
+                        (dissoc (:household/shortage-counts purse {}) kind),
+                      :household/shortages
+                        (dissoc (:household/shortages purse {}) kind)}]
+                    (when (#{:loom :well :sawbench} kind)
+                      (concat (when (#{:loom :sawbench} kind)
+                                [[:db/retract (:db/id purse)
+                                  :household/workdays]])
+                              (for [resident (members town household-id)]
+                                {:db/id (:db/id resident),
+                                 :citizen/discovered-places
+                                   (assoc (:citizen/discovered-places resident)
+                                     object-id (cond-> {:id object-id,
+                                                        :kind kind,
+                                                        :position position}
+                                                 (:fixture/home fixture)
+                                                   (assoc :home
+                                                     (:fixture/home
+                                                       fixture))))}))))))))))
 
 (defn add-bed
   [town household-id bed-id position]

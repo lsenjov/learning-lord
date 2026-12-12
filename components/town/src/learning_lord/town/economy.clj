@@ -36,7 +36,7 @@
   (when (pos? (balance town citizen))
     (trade/decision town citizen time good quantity)))
 
-(declare workstation-job)
+(declare workstation-job blocked-station)
 
 (defn- food-purchase
   [town citizen time]
@@ -117,7 +117,8 @@
                                  [:people seller])))]
     (or (first (filter confirmed? choices))
         (first choices)
-        (when (seq ranked) {:activity :explore-commerce, :fallback :forage}))))
+        (when (and (seq ranked) (not (blocked-station town citizen)))
+          {:activity :explore-commerce, :fallback :forage}))))
 
 (defn- usable-workstation?
   [citizen fixture kind]
@@ -183,28 +184,41 @@
               (or (workstation-job town citizen :logs :cutting-logs)
                   {:activity :explore-forest})))))
 
+(defn- station-demand
+  [town citizen]
+  (when (#{:weaver :woodcutter} (:citizen/profession citizen))
+    (let [inventory (household/stock town citizen)]
+      (case (:citizen/profession citizen)
+        :weaver (when (and (>= (:thread inventory 0)
+                               (get-in production/recipes
+                                       [:cloth :inputs :thread]))
+                           (some #{:cloth}
+                                 (production/ranked-jobs
+                                   :weaver
+                                   inventory
+                                   (household/stock-costs town citizen)
+                                   (prices citizen :buy)
+                                   (prices citizen :sell)
+                                   0)))
+                  :cloth)
+        :woodcutter (when (and (pos? (:logs inventory 0))
+                               (needs-planks? inventory))
+                      :planks)))))
+
 (defn missing-workstation
   [town citizen]
-  (let [inventory (household/stock town citizen)]
-    (cond (and (= :weaver (:citizen/profession citizen))
-               (>= (:thread inventory 0)
-                   (get-in production/recipes [:cloth :inputs :thread]))
-               (some #{:cloth}
-                     (production/ranked-jobs :weaver
-                                             inventory
-                                             (:citizen/costs citizen {})
-                                             (prices citizen :buy)
-                                             (prices citizen :sell)
-                                             0))
-               (nil?
-                 (workstation-job town citizen :cloth :weaving-cloth false)))
-            :loom
-          (and (= :woodcutter (:citizen/profession citizen))
-               (pos? (:logs inventory 0))
-               (needs-planks? inventory)
-               (nil?
-                 (workstation-job town citizen :planks :sawing-planks false)))
-            :sawbench)))
+  (when-let [good (station-demand town citizen)]
+    (when-not (workstation-job town citizen good :crafting false)
+      (:workstation (production/recipes good)))))
+
+(defn blocked-station
+  [town citizen]
+  (when-let [good (station-demand town citizen)]
+    (when (and (empty? (production/missing-inputs good
+                                                  (:citizen/inventory citizen)))
+               (workstation-job town citizen good :crafting false)
+               (not (workstation-job town citizen good :crafting)))
+      (:workstation (production/recipes good)))))
 
 (defn decision
   [town citizen time provision?]
