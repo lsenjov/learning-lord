@@ -1,6 +1,7 @@
 (ns learning-lord.town.woodcutting-test
   (:require [clojure.test :refer [deftest is]]
             [datascript.core :as d]
+            [learning-lord.town.economy :as economy]
             [learning-lord.town.interface :as town]))
 
 (defn- agnes [db] (d/entity db [:citizen/id :agnes]))
@@ -45,21 +46,42 @@
     (is (zero? (inventory planks :logs)))
     (is (= 2 (inventory planks :planks)))))
 
-(deftest a-log-is-sawn-at-the-bench-into-one-batch
+(deftest a-woodcutter-keeps-sawing-available-logs
   (let [initial (stocked)
         bench (:place/position (d/entity initial [:place/id :agnes-sawbench]))
         walking (town/advance initial 1000)
         working (town/advance walking 29000)
         completed (town/advance working 900000)
-        later (town/advance completed 1800000)]
+        later (town/advance completed 900000)]
     (is (= 6 (inventory initial :logs) (inventory walking :logs)))
     (is (= 0 (inventory initial :planks) (inventory working :planks)))
     (is (= :sawing-planks (:citizen/activity (agnes walking))))
     (is (not= bench (:citizen/position (agnes walking))))
     (is (= bench (:citizen/position (agnes working))))
-    (is (= 5 (inventory working :logs) (inventory later :logs)))
-    (is (= 2 (inventory completed :planks) (inventory later :planks)))
-    (is (= 10 (get (:citizen/costs (agnes completed)) :planks)))))
+    (is (= [5 4 3] (mapv #(inventory % :logs) [working completed later])))
+    (is (= 2 (inventory completed :planks)))
+    (is (= 4 (inventory later :planks)))
+    (is (= 20 (get (:citizen/costs (agnes later)) :planks)))))
+
+(defn- with-planks
+  [db quantity]
+  (let [citizen (agnes db)]
+    (d/db-with db
+               [{:citizen/id :agnes,
+                 :citizen/inventory (assoc (:citizen/inventory citizen)
+                                      :planks quantity),
+                 :citizen/costs (assoc (:citizen/costs citizen)
+                                  :planks (* 5 quantity))}])))
+
+(deftest eight-hours-of-logging-and-sawing-sets-the-plank-target
+  (let [full (town/advance (with-planks (stocked) 32) 1000)]
+    (is (= 6 (inventory full :logs)))
+    (is (= :idle (:citizen/activity (agnes full))))
+    (doseq [quantity [30 31]]
+      (let [after (town/advance (with-planks full quantity) 960000)]
+        (is (= (+ quantity 2) (inventory after :planks)))
+        (is (= 5 (inventory after :logs)))
+        (is (= :idle (:citizen/activity (agnes after))))))))
 
 (deftest a-log-without-recorded-cost-uses-its-baseline
   (let [initial (stocked)
@@ -82,4 +104,8 @@
     (doseq [db [no-access lost-access]]
       (let [after (town/advance db 960000)]
         (is (zero? (inventory after :planks)))
-        (is (= (inventory db :logs) (inventory after :logs)))))))
+        (is (= (inventory db :logs) (inventory after :logs)))))
+    (let [short (with-planks no-access 31)
+          full (with-planks no-access 32)]
+      (is (= :sawbench (economy/missing-workstation short (agnes short))))
+      (is (nil? (economy/missing-workstation full (agnes full)))))))

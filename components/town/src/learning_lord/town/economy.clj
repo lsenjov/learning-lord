@@ -152,11 +152,17 @@
        :workstation id,
        :position position})))
 
+(defn- needs-planks?
+  [inventory]
+  (let [{:keys [inputs quantity hours]} (production/recipes :planks)
+        batch-hours (+ hours (production/stock-hours :logs (:logs inputs)))
+        stock-hours (* batch-hours (/ (get inventory :planks 0) quantity))]
+    (< stock-hours production/stock-target-hours)))
+
 (defn- woodcutter-job
   [town citizen]
-  (let [inventory (:citizen/inventory citizen {})
-        {:keys [quantity]} (production/recipes :planks)]
-    (when (< (get inventory :planks 0) quantity)
+  (let [inventory (:citizen/inventory citizen {})]
+    (when (needs-planks? inventory)
       (if (contains? (production/missing-inputs :planks inventory) :logs)
         (or (workstation-job town citizen :logs :cutting-logs)
             {:activity :explore-forest})
@@ -179,8 +185,7 @@
             :loom
           (and (= :woodcutter (:citizen/profession citizen))
                (pos? (:logs inventory 0))
-               (< (:planks inventory 0)
-                  (get-in production/recipes [:planks :quantity]))
+               (needs-planks? inventory)
                (nil? (workstation-job town citizen :planks :sawing-planks)))
             :sawbench)))
 
