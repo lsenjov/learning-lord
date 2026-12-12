@@ -1,0 +1,4 @@
+# Household construction and buildings
+
+1. Shared meals and furniture (5-7, domestic part of 9). Use the breakfast plan and tests, give the household a table and chairs, and turn recurring missing dining furniture into paid carpentry orders. Generalise site, material, labour and settlement rules. Verify timing, access, partial seating, evidence, spending and the existing bed economy. Review and commit.
+2. Buildings, physical work and expansion (8-11). Support multiple buildings, rooms and door routing. Use physical storage and workstations with public and household access, and commission missing equipment. When the requested furniture cannot fit, commission a suitable extension or separate building and retain the original need. Verify routing, production, construction, affordability, blocked sites and the full town simulation. Review and commit.

@@ -232,7 +232,7 @@
    time end move-towards]
   (case kind
     :trade (if (and (= :buying-planks activity)
-                    (not (construction/bed-demand? town citizen)))
+                    (not (construction/demand? town citizen)))
              [(d/db-with town [[:db/retract (:db/id citizen) :citizen/action]])
               time]
              (trade/step town

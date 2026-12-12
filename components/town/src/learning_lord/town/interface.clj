@@ -9,6 +9,7 @@
 (def places simulation/places)
 (def room-layout household/room-layout)
 (def add-bed household/add-bed)
+(def add-object household/add-object)
 (def initial-town simulation/initial-town)
 (def time-ms simulation/time-ms)
 (def clock-minute simulation/clock-minute)

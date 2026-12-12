@@ -9,6 +9,10 @@
   (case kind
     :bed [(- x 0.5) (- y 1.0) (+ x 0.5) (+ y 1.0)]
     :chest [(- x 0.5) (- y 0.5) (+ x 0.5) y]
+    :table [(- x 1.0) (- y 0.5) (+ x 1.0) (+ y 0.5)]
+    :chair [(- x 0.5) (- y 0.5) (+ x 0.5) (+ y 0.5)]
+    :wardrobe [(- x 0.5) (- y 1.0) (+ x 0.5) (+ y 1.0)]
+    :loom [(- x 1.0) (- y 0.5) (+ x 1.0) (+ y 0.5)]
     nil))
 
 (defn- expand
@@ -67,6 +71,10 @@
   (and (walkable? room from)
        (walkable? room to)
        (not-any? #(crosses-interior? % from to) obstacles)))
+
+(defn route-clear?
+  [room from route]
+  (every? (fn [[a b]] (straight? room a b)) (partition 2 1 (cons from route))))
 
 (defn with-furniture
   [{:keys [fixtures], :as room}]
@@ -137,17 +145,53 @@
             (conj (pop path) to)
             (conj path to)))))))
 
+(defn- seats
+  [[x y]]
+  (concat [[[(- x 1.5) y] [(- x 2.5) y]] [[(+ x 1.5) y] [(+ x 2.5) y]]]
+          (for [dx [-0.5 0.5]
+                dy [-1.0 1.0]]
+            [[(+ x dx) (+ y dy)] [(+ x dx) (+ y (* 2 dy))]])))
+
+(defn- usable?
+  [owner fixture]
+  (or (nil? (:owner fixture)) (= owner (:owner fixture))))
+
+(defn- tables
+  [room owner]
+  (filter #(and (= :table (:kind %)) (usable? owner %)) (:fixtures room)))
+
 (defn access-points
   "Return the grid points where a citizen can stand to use a fixture."
-  [room {:keys [kind bounds]}]
+  [room {:keys [kind bounds position]}]
   (let [[left top right bottom] bounds
-        points (case kind
-                 :bed (for [x [(- left clearance) (+ right clearance)]
-                            y (range (+ top clearance)
-                                     (+ (- bottom clearance) cell)
-                                     cell)]
-                        [x y])
-                 :chest [[(/ (+ left right) 2.0) (+ bottom clearance)]])]
+        points
+          (case kind
+            :bed (for [x [(- left clearance) (+ right clearance)]
+                       y (range (+ top clearance)
+                                (+ (- bottom clearance) cell)
+                                cell)]
+                   [x y])
+            :chest [[(/ (+ left right) 2.0) (+ bottom clearance)]]
+            :chair (or (seq (for [table (:fixtures room)
+                                  :when (= :table (:kind table))
+                                  [seat access] (seats (:position table))
+                                  :when (= seat position)]
+                              access))
+                       (let [[x y] position]
+                         [[(dec x) y] [(inc x) y] [x (dec y)] [x (inc y)]]))
+            :table (concat (for [x (range (+ left clearance) right cell)]
+                             [x (- top clearance)])
+                           (for [x (range (+ left clearance) right cell)]
+                             [x (+ bottom clearance)])
+                           (for [y (range (+ top clearance) bottom cell)]
+                             [(- left clearance) y])
+                           (for [y (range (+ top clearance) bottom cell)]
+                             [(+ right clearance) y]))
+            :wardrobe
+              (for [y (range (+ top clearance) (- bottom clearance) cell)]
+                [(+ right clearance) y])
+            :loom (for [x (range (+ left clearance) (- right clearance) cell)]
+                    [x (+ bottom clearance)]))]
     (filter #(walkable? room %) points)))
 
 (defn- fits?
@@ -167,28 +211,92 @@
          (every? #(some (partial route room entry) (access-points room %))
                  fixtures))))
 
-(defn with-bed
-  [room position]
-  (with-furniture (update room
-                          :fixtures
-                          conj
-                          {:kind :bed,
-                           :bounds (furniture-bounds :bed position)})))
+(defn- positioned-fixture
+  [kind position]
+  {:kind kind, :position position, :bounds (furniture-bounds kind position)})
 
-(defn bed-fits?
-  [room position]
-  (let [bed {:kind :bed, :bounds (furniture-bounds :bed position)}]
-    (and (fits? room position bed)
-         (accessible-furniture? (with-bed room position)))))
+(defn with-object
+  [room kind position]
+  (with-furniture
+    (update room :fixtures conj (positioned-fixture kind position))))
 
-(defn bed-site
-  [{[left top right bottom] :bounds, :as room}]
+(defn fits-object?
+  [room kind position]
+  (let [fixture (positioned-fixture kind position)]
+    (and (:bounds fixture)
+         (fits? room position fixture)
+         (or (not= kind :chair)
+             (some #(some #{position} (map first (seats (:position %))))
+                   (tables room (:owner room))))
+         (accessible-furniture? (with-object room kind position)))))
+
+(defn- table-site?
+  [room position]
+  (when (fits-object? room :table position)
+    (let [layout (with-object room :table position)
+          spots (map first (seats position))]
+      (some (fn [seat]
+              (when (fits-object? layout :chair seat)
+                (let [with-chair (with-object layout :chair seat)]
+                  (some #(fits-object? with-chair :chair %) spots))))
+            spots))))
+
+(defn- find-site
+  [{[left top right bottom] :bounds, :as room} kind]
   (when (accessible-furniture? room)
-    (first (for [y (range (+ top 1.0) bottom cell)
-                 x (range (+ left 0.5) right cell)
-                 :let [position [x y]]
-                 :when (bed-fits? room position)]
-             position))))
+    (let [candidates (if (= kind :chair)
+                       (for [table (tables room (:owner room))
+                             [seat _] (seats (:position table))]
+                         seat)
+                       (for [y (range (+ top cell) bottom cell)
+                             x (range (+ left cell) right cell)]
+                         [x y]))]
+      (first (filter #(if (= kind :table)
+                        (table-site? room %)
+                        (fits-object? room kind %))
+               candidates)))))
+
+(def ^:private last-sites (atom {}))
+
+(defn object-site
+  [room kind]
+  ;; Repeated decisions while saving or fetching planks see the same
+  ;; layout.
+  (let [[previous site] (get @last-sites kind)]
+    (if (= room previous)
+      site
+      (let [site (find-site room kind)]
+        (swap! last-sites assoc kind [room site])
+        site))))
+
+(defn with-bed [room position] (with-object room :bed position))
+(defn bed-fits? [room position] (fits-object? room :bed position))
+(defn bed-site [room] (object-site room :bed))
+
+(defn dining-options
+  [room household-id reachable?]
+  (let [chairs (into {}
+                     (for [f (:fixtures room)
+                           :when (and (= :chair (:kind f))
+                                      (usable? household-id f))]
+                       [(:position f) (:id f)]))
+        places (fn [table]
+                 (let [seated
+                         (for [[seat access] (seats (:position table))
+                               :let [chair (chairs seat)]
+                               :when (and chair (reachable? access))]
+                           {:position access, :table (:id table), :chair chair})
+                       standing (for [point (access-points room table)
+                                      :when (reachable? point)]
+                                  {:position point, :table (:id table)})]
+                   (vec (concat seated standing))))]
+    (remove empty? (map places (tables room household-id)))))
+
+(defn dining-spots
+  [room household-id n]
+  (let [options
+          (dining-options room household-id #(route room (inner-door room) %))]
+    (vec (take n (first (sort-by #(- (count (keep :chair %))) options))))))
 
 (defn- floor-points
   [{[left top right bottom] :bounds, :as room} position]

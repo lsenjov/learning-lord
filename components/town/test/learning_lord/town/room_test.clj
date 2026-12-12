@@ -49,3 +49,50 @@
     (is (> (navigation/route-length from path) (navigation/distance from to)))
     (is (every? (partial room/walkable? layout)
                 (map #(navigation/walk from path %) (range 0.0 7.0 0.125))))))
+
+(deftest half-meter-furniture-geometry-and-placement
+  (let [layout (room/with-furniture {:bounds [0.0 0.0 8.0 8.0],
+                                     :door [4.0 8.0],
+                                     :door-width 1.0,
+                                     :fixtures []})]
+    (is (= [231.0 94.5 233.0 95.5] (room/furniture-bounds :table [232.0 95.0])))
+    (is (= [230.0 94.5 231.0 95.5] (room/furniture-bounds :chair [230.5 95.0])))
+    (is (room/fits-object? layout :bed [2.5 2.0]))
+    (is (some? (room/with-object layout :bed [2.5 2.0])))))
+
+(deftest a-table-keeps-two-independent-dining-accesses
+  (let [table {:id :table,
+               :kind :table,
+               :position [4.0 3.0],
+               :owner :home-a,
+               :bounds (room/furniture-bounds :table [4.0 3.0])}
+        left-chair {:id :left,
+                    :kind :chair,
+                    :position [2.5 3.0],
+                    :owner :home-a,
+                    :bounds (room/furniture-bounds :chair [2.5 3.0])}
+        right-chair {:id :right,
+                     :kind :chair,
+                     :position [5.5 3.0],
+                     :owner :home-a,
+                     :bounds (room/furniture-bounds :chair [5.5 3.0])}
+        layout (room/with-furniture {:bounds [0.0 0.0 8.0 8.0],
+                                     :door [4.0 8.0],
+                                     :door-width 1.0,
+                                     :fixtures [table left-chair right-chair]})
+        spots (room/dining-spots layout :home-a 2)]
+    (is (= #{:left :right} (set (map :chair spots))))
+    (is (= 2 (count (set (map :position spots)))))
+    (is (every? #(room/route layout (room/inner-door layout) (:position %))
+                spots))
+    (is (= [] (room/dining-spots layout :home-b 2)))))
+
+(deftest orphaned-chairs-do-not-prevent-replacement
+  (let [layout (-> {:bounds [0.0 0.0 8.0 8.0],
+                    :door [4.0 8.0],
+                    :door-width 1.0,
+                    :fixtures []}
+                   (room/with-object :chair [2.5 3.0])
+                   (room/with-object :chair [5.5 3.0]))]
+    (is (room/object-site layout :table))
+    (is (room/object-site layout :bed))))

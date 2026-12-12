@@ -23,6 +23,14 @@
                                       :planks 2),
                  :citizen/costs (assoc (:citizen/costs thomas) :planks 20)}])))
 
+(defn- stocked-for
+  [db quantity]
+  (let [thomas (citizen db :thomas)]
+    (d/db-with db
+               [{:citizen/id :thomas,
+                 :citizen/inventory (assoc (:citizen/inventory thomas)
+                                      :planks quantity)}])))
+
 (deftest the-order-reserves-money-for-food-and-is-shared
   (let [short (d/db-with (stocked-carpenter (needs-bed))
                          [{:citizen/id :alice, :citizen/inventory {}}
@@ -143,3 +151,50 @@
     (is (zero? (planks later)))
     (is (= 10000 (:household/coins (purse later :thomas))))
     (is (not-any? #(= :planks (:good %)) (town/ledger later)))))
+
+(deftest non-bed-projects-use-generic-orders
+  (let [ready (d/db-with (stocked-for (town/initial-town) 5)
+                         [{:household/id :alice, :household/needs #{:loom}}])
+        ordered (construction/commission ready (citizen ready :alice) 1234)
+        order (:household/order (purse ordered :alice))
+        duplicate
+          (construction/commission ordered (citizen ordered :hugh) 1235)]
+    (is (= #{:kind :object :position :carpenter :coins :ordered-ms}
+           (set (keys order))))
+    (is (= :loom (:kind order)))
+    (is (= 250 (:coins order)))
+    (is (= 1234 (:ordered-ms order)))
+    (is (= :build-object
+           (:kind (construction/decision ordered (citizen ordered :thomas)))))
+    (is (= 19750 (:household/coins (purse ordered :alice))))
+    (is (identical? ordered duplicate))))
+
+(deftest outdoor-projects-also-use-generic-orders
+  (let [ready (d/db-with (stocked-for (town/initial-town) 8)
+                         [{:household/id :alice, :household/needs #{:well}}])
+        ordered (construction/commission ready (citizen ready :alice) 9)
+        order (:household/order (purse ordered :alice))]
+    (is (= :well (:kind order)))
+    (is (= 480 (:coins order)))
+    (is (= :build-object
+           (:kind (construction/decision ordered (citizen ordered :thomas)))))))
+
+(deftest chair-construction-clears-only-the-completed-shortage
+  (let [ready (d/db-with (stocked-for (town/initial-town) 1)
+                         [[:db/retractEntity [:place/id :hugh-chair]]
+                          {:household/id :alice,
+                           :household/needs #{:chair},
+                           :household/shortages {:chair 2, :table 1}}])
+        ordered (construction/commission ready (citizen ready :alice) 0)
+        request (:household/order (purse ordered :alice))
+        result (town/advance ordered 3900000)
+        customer (purse result :alice)]
+    (is (= :chair (:kind request)))
+    (is (= 50 (:coins request)))
+    (is (= :chair
+           (:place/kind (d/entity result [:place/id (:object request)]))))
+    (is (empty? (:household/needs customer)))
+    (is (= {:table 1} (:household/shortages customer)))
+    (is (nil? (:household/order customer)))
+    (is (= 10050 (:household/coins (purse result :thomas))))
+    (is (zero? (planks result)))))

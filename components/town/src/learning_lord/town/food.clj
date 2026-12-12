@@ -1,4 +1,5 @@
-(ns learning-lord.town.food)
+(ns learning-lord.town.food
+  (:require [learning-lord.town.goods :as stock]))
 
 (def ^:private goods
   {:roots {:grams-per-unit 1, :kcal-per-gram 1},
@@ -10,7 +11,7 @@
 (def batch-ms (* 15 60 1000))
 (def block-ms (* 4 batch-ms))
 (def provision-kcal 2400)
-(def ^:private meal-kcal 600)
+(def meal-kcal 600)
 
 (def ^:private ms-per-kcal 36000)
 
@@ -29,27 +30,28 @@
              +
              (keys goods)))
 
-(defn- eat-meal
-  [inventory]
-  (let [[inventory remaining]
-          (reduce (fn [[inventory remaining] good]
-                    (let [kcal (kcal-per-unit good)
-                          available (get inventory good 0)
-                          eaten (min available (long (quot remaining kcal)))]
-                      [(if (= eaten available)
-                         (dissoc inventory good)
-                         (assoc inventory good (- available eaten)))
-                       (- remaining (* eaten kcal))]))
-            [inventory meal-kcal]
-            [:roots :berries :potatoes :onions])]
-    [inventory (long (* ms-per-kcal (- meal-kcal remaining)))]))
+(defn replenish [deadline kcal] (+ deadline (long (* kcal ms-per-kcal))))
+
+(defn portion
+  "Return the remaining stock and unfilled calories."
+  [source kcal-needed]
+  (reduce (fn [[[inventory costs :as source] needed] good]
+            (let [kcal (kcal-per-unit good)
+                  eaten (min (get inventory good 0) (long (quot needed kcal)))]
+              (if (pos? eaten)
+                (let [[inventory costs]
+                        (stock/remove-stock inventory costs good eaten)]
+                  [[inventory costs] (- needed (* eaten kcal))])
+                [source needed])))
+    [source kcal-needed]
+    [:roots :berries :potatoes :onions]))
 
 (defn eat-while-hungry
   "Settle hunger in portions of up to 600 kcal at the same decision."
-  [inventory deadline time]
-  (loop [inventory inventory
+  [stock deadline time]
+  (loop [stock stock
          deadline deadline]
-    (if (and (<= deadline time) (pos? (carried-kcal inventory)))
-      (let [[remaining replenished-ms] (eat-meal inventory)]
-        (recur remaining (+ deadline replenished-ms)))
-      [inventory deadline])))
+    (if (and (<= deadline time) (pos? (carried-kcal (first stock))))
+      (let [[stock needed] (portion stock meal-kcal)]
+        (recur stock (replenish deadline (- meal-kcal needed))))
+      [stock deadline])))

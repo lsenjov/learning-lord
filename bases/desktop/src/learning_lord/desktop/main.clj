@@ -76,6 +76,14 @@
 (defn- draw-fixture
   [^Graphics2D graphics [x y] kind]
   (case kind
+    (:chair :table :loom :wardrobe)
+      (let [[w h color] (case kind
+                          :chair [4 4 (Color. 123 83 52)]
+                          :table [10 6 (Color. 190 140 88)]
+                          :loom [10 6 (Color. 115 88 153)]
+                          :wardrobe [6 10 (Color. 128 91 66)])]
+        (.setColor graphics color)
+        (.fillRect graphics (- x (quot w 2)) (- y (quot h 2)) w h))
     :bed (do (.setColor graphics (Color. 111 151 180))
              (.fillRect graphics (- x 4) (- y 6) 9 13)
              (.setColor graphics Color/WHITE)
@@ -194,6 +202,9 @@
    :shopping-for-home "shopping for home",
    :stocking-home "using the chest",
    :building-bed "building a bed",
+   :building-object "building furniture",
+   :gathering-for-breakfast "gathering for breakfast",
+   :eating-breakfast "eating breakfast",
    :buying-planks "buying planks",
    :sawing-planks "sawing planks",
    :cutting-logs "cutting logs",

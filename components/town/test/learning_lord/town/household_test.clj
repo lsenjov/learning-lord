@@ -154,7 +154,10 @@
         site (:bed-site (inspect db))
         small-room (d/db-with
                      db
-                     [{:place/id :alice-home,
+                     [[:db/retractEntity [:place/id :alice-table]]
+                      [:db/retractEntity [:place/id :alice-chair]]
+                      [:db/retractEntity [:place/id :hugh-chair]]
+                      {:place/id :alice-home,
                        :home/room {:bounds [0.0 0.0 2.0 4.0], :door [1.0 4.0]}}
                       {:place/id :alice-bed, :place/position [0.5 1.0]}
                       {:place/id :alice-chest, :place/position [1.5 0.5]}])
@@ -176,6 +179,20 @@
           clojure.lang.ExceptionInfo
           #"needs a usable site"
           (town/add-bed small-room :alice :second-bed [0.5 3.0])))))
+
+(deftest bed-installation-preserves-an-in-flight-breakfast-route
+  (let [db (d/db-with (town/initial-town)
+                      [{:household/id :alice,
+                        :household/breakfast {:position [235.0 102.0],
+                                              :serve-ms 1000}}
+                       {:citizen/id :alice,
+                        :citizen/action {:kind :breakfast,
+                                         :from [224.0 102.0],
+                                         :route [[235.0 102.0]],
+                                         :position [235.0 102.0]}}])]
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo
+                          #"would block a citizen"
+                          (town/add-bed db :alice :second-bed [228.0 102.0])))))
 
 (deftest floor-sleep-remains-indoors-when-a-bed-covers-the-home-marker
   (let [db (town/add-bed (town/initial-town) :alice :second-bed [228.0 102.0])

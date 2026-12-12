@@ -292,6 +292,15 @@
           [(str "Needs another bed."
                 (when-not bed-site " No room for it.")
                 " Someone slept on the floor on two of three nights.")])
+        (for [kind (remove #{:bed} (:needs household))]
+          (str "Needs a " (name kind) "."))
+        (when-let [order (:order household)]
+          [(str (label (:kind order))
+                " ordered from "
+                (label (:carpenter order))
+                " for "
+                (:coins order)
+                " coins.")])
         (when bed-order
           [(str "Bed ordered from "
                 (label (:carpenter bed-order))

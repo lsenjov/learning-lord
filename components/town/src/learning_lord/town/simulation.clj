@@ -25,6 +25,7 @@
 (def ^:private thirsty-water-ml 300)
 (def ^:private ms-per-ml (/ hour-ms 100))
 (def ^:private sleep-ms (* 8 hour-ms))
+(def ^:private breakfast-ms (* 15 60 1000))
 ;; The half-diagonal must fit within sight so every center can certify its
 ;; region.
 (def ^:private region-size 96.0)
@@ -282,11 +283,13 @@
                    (vals (:citizen/discovered-places citizen)))))
         (explore-target town citizen position))))
 
+(defn- walking-ms
+  [distance]
+  (long (Math/ceil (* 1000.0 (/ distance walking-speed)))))
+
 (defn- travel-ms
   [room from to]
-  (long (Math/ceil (* 1000.0
-                      (/ (navigation/path-distance room from to)
-                         walking-speed)))))
+  (walking-ms (navigation/path-distance room from to)))
 
 (defn- farming-only?
   [town]
@@ -409,26 +412,16 @@
 (defn- eat
   [town citizen time]
   (let [deadline (energy-deadline town citizen)
-        inventory (:citizen/inventory citizen {})
-        [remaining replenished-deadline]
-          (food/eat-while-hungry inventory deadline time)]
+        stock [(:citizen/inventory citizen {}) (:citizen/costs citizen)]
+        [[inventory costs] replenished-deadline]
+          (food/eat-while-hungry stock deadline time)]
     (if (= deadline replenished-deadline)
       town
-      (update-citizen
-        town
-        citizen
-        (cond-> {:citizen/inventory remaining,
-                 :citizen/energy-deadline-ms replenished-deadline}
-          (:citizen/costs citizen)
-            (assoc :citizen/costs
-              (reduce-kv (fn [costs good quantity]
-                           (let [used (- quantity (get remaining good 0))]
-                             (if (pos? used)
-                               (second
-                                 (goods/remove-stock inventory costs good used))
-                               costs)))
-                         (:citizen/costs citizen)
-                         inventory)))))))
+      (update-citizen town
+                      citizen
+                      (cond-> {:citizen/inventory inventory,
+                               :citizen/energy-deadline-ms replenished-deadline}
+                        costs (assoc :citizen/costs costs))))))
 
 (defn- harvest
   [town citizen forest-id time first-batch? completed?]
@@ -517,8 +510,7 @@
                                      position
                                      destination)]
       (let [distance (navigation/route-length position route)
-            arrival (+ time
-                       (long (Math/ceil (* 1000.0 (/ distance walking-speed)))))
+            arrival (+ time (walking-ms distance))
             next-time (min end arrival)
             next-position (if (<= arrival end)
                             destination
@@ -586,6 +578,136 @@
                      (change-action town action)))
                  (clear-action town)) time]))))
 
+(defn- gather
+  [town members time {:keys [walks], :as plan}]
+  (let [walks (mapv (fn [{:keys [from route], :as walk}]
+                      (assoc walk
+                        :arrival-ms (+ time
+                                       (walking-ms (navigation/route-length
+                                                     from
+                                                     route)))))
+                walks)
+        serve-ms (apply max (map :arrival-ms walks))
+        action {:kind :breakfast,
+                :started-ms time,
+                :serve-ms serve-ms,
+                :complete-ms (+ serve-ms breakfast-ms)}
+        household-id (:citizen/household (first members))]
+    (d/db-with town
+               (into [{:household/id household-id,
+                       :household/breakfast (assoc (dissoc plan :walks)
+                                              :members (mapv :db/id members)
+                                              :serve-ms serve-ms)}]
+                     (map (fn [member walk]
+                            (cond-> {:db/id (:db/id member),
+                                     :citizen/action (merge action walk)}
+                              (:citizen/wake-ms member) (assoc :citizen/wake-ms
+                                                          time)))
+                       members
+                       walks)))))
+
+(defn- schedule-breakfast
+  [town citizen time]
+  (let [household-id (:citizen/household citizen)
+        night (:night-ms (:citizen/sleep-outcome citizen))
+        members (when (and night household-id)
+                  (sort-by :citizen/id (household/members town household-id)))]
+    (if-let [plan (when (and (< 1 (count members))
+                             (every? (fn [{:citizen/keys [wake-ms sleep-outcome
+                                                          action foraging]}]
+                                       (and wake-ms
+                                            (<= time wake-ms (+ time hour-ms))
+                                            (= night (:night-ms sleep-outcome))
+                                            (nil? action)
+                                            (nil? foraging)))
+                                     members))
+                    (household/breakfast-target town citizen members))]
+      (gather town members time plan)
+      town)))
+
+(defn- schedule-breakfasts
+  [town start stop]
+  (reduce (fn [town {:keys [e v]}]
+            (if (<= start v stop)
+              (schedule-breakfast town (d/entity town e) v)
+              town))
+    town
+    (d/datoms town :aevt :citizen/wake-ms)))
+
+(defn- breakfast-step
+  [town citizen
+   {:keys [from route started-ms arrival-ms position serve-ms complete-ms]} time
+   end]
+  (if (>= time complete-ms)
+    [(d/db-with town [[:db/retract (:db/id citizen) :citizen/action]]) time]
+    (let [until (min end complete-ms)
+          here (if (>= until arrival-ms)
+                 position
+                 (navigation/walk from
+                                  route
+                                  (* walking-speed
+                                     (/ (- until started-ms) 1000.0))))
+          activity
+            (if (< until serve-ms) :gathering-for-breakfast :eating-breakfast)]
+      [(update-citizen town
+                       citizen
+                       (cond-> {:citizen/activity activity}
+                         (and route (>= until arrival-ms))
+                           (assoc :citizen/action
+                             (dissoc (:citizen/action citizen) :route :from))
+                         (not= here (:citizen/position citizen))
+                           (merge (sight town here citizen)
+                                  {:citizen/position here}))) until])))
+
+(defn- cancel-breakfast
+  [town members]
+  (d/db-with
+    town
+    (mapcat (fn [citizen] [[:db/retract (:db/id citizen) :citizen/action]
+                           [:db/add (:db/id citizen) :citizen/activity :idle]])
+      members)))
+
+(defn- serve-breakfast
+  [town purse-id {:keys [members chest serve-ms], :as plan}]
+  (let [town (d/db-with town [[:db/retract purse-id :household/breakfast]])
+        residents (mapv #(d/entity town %) members)
+        citizen (first residents)
+        household-id (:citizen/household citizen)]
+    (if chest
+      (if-let [stocked (household/collect-breakfast town citizen plan)]
+        (let [residents (mapv #(d/entity stocked %) members)
+              meal (household/breakfast-target stocked
+                                               (first residents)
+                                               residents)]
+          (if (and meal (not (:chest meal)))
+            (gather stocked residents serve-ms meal)
+            (cancel-breakfast stocked residents)))
+        (cancel-breakfast town residents))
+      (if-let [{:keys [served changes]} (household/breakfast-food residents)]
+        (let [places (map :citizen/action residents)
+              missing (cond (not-any? :table places) :table
+                            (not-every? :chair places) :chair)
+              changes (mapv (fn [attrs citizen kcal]
+                              (assoc attrs
+                                :citizen/energy-deadline-ms
+                                  (food/replenish (energy-deadline town citizen)
+                                                  kcal)))
+                        changes
+                        residents
+                        served)]
+          (household/record-shortage (d/db-with town changes)
+                                     household-id
+                                     missing
+                                     (calendar-day serve-ms)))
+        (cancel-breakfast town residents)))))
+
+(defn- serve-breakfasts
+  [town time]
+  (reduce (fn [town {:keys [e v]}]
+            (if (= time (:serve-ms v)) (serve-breakfast town e v) town))
+    town
+    (d/datoms town :aevt :household/breakfast)))
+
 (defn- advance-citizen
   [town entity-id start end]
   (loop [town town
@@ -603,13 +725,14 @@
         action
           (let [[next-town next-time]
                   (case (:kind action)
+                    :breakfast (breakfast-step town citizen action time end)
                     :farm (farm-step town citizen action time end)
-                    :build-bed (construction/step town
-                                                  citizen
-                                                  action
-                                                  time
-                                                  end
-                                                  move-towards)
+                    (:build-bed :build-object) (construction/step town
+                                                                  citizen
+                                                                  action
+                                                                  time
+                                                                  end
+                                                                  move-towards)
                     :household-stock
                       (if (= position (:position action))
                         [(household/transfer town citizen action) time]
@@ -647,16 +770,17 @@
                 town (update-restocking town (d/entity town entity-id))
                 town (if well
                        town
-                       (construction/commission-bed town
-                                                    (d/entity town entity-id)
-                                                    time))
+                       (construction/commission town
+                                                (d/entity town entity-id)
+                                                time))
                 citizen (d/entity town entity-id)
                 [activity target]
                   (if well [:seeking-water well] (decision town citizen time))
                 deadline (next-decision town citizen time end)
                 destination (:position target)]
             (cond
-              (#{:farm :trade :dress :craft :household-stock :build-bed}
+              (#{:farm :trade :dress :craft :household-stock :build-bed
+                 :build-object}
                (:kind target))
                 (recur (update-citizen town
                                        citizen
@@ -691,10 +815,12 @@
     town
     arrivals))
 
-(defn- advance-slice
+(defn- advance-to-event
   [town citizens start end]
   (let [walk (fn [stop]
-               (reduce #(advance-citizen %1 %2 start stop) town citizens))
+               (reduce #(advance-citizen %1 %2 start stop)
+                 (schedule-breakfasts town start stop)
+                 citizens))
         arrivals (fn [snapshot]
                    (sort-by
                      (juxt :v :e)
@@ -704,8 +830,13 @@
     (loop [stop end]
       (let [snapshot (walk stop)
             pending (arrivals snapshot)
-            earliest (:v (first pending))]
-        (cond (nil? earliest) [snapshot stop]
+            earliest (:v (first pending))
+            serving (reduce (fn [boundary {:keys [v]}]
+                              (min boundary (:serve-ms v)))
+                      stop
+                      (d/datoms snapshot :aevt :household/breakfast))]
+        (cond (< serving stop) (recur serving)
+              (nil? earliest) [snapshot stop]
               (= earliest stop) [(commit-sleep-arrivals snapshot pending) stop]
               (> earliest start) (recur earliest)
               :else
@@ -718,6 +849,11 @@
                     (if (> stop (inc start))
                       (recur (inc start))
                       [(commit-sleep-arrivals snapshot pending) stop]))))))))
+
+(defn- advance-slice
+  [town citizens start end]
+  (let [[snapshot stop] (advance-to-event town citizens start end)]
+    [(serve-breakfasts snapshot stop) stop]))
 
 (defn- migrate-food
   [town citizens start]
