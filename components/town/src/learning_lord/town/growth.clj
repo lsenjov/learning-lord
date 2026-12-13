@@ -4,8 +4,22 @@
             [learning-lord.town.household :as household]
             [learning-lord.town.buildings :as buildings]))
 
-(defn- field-site
-  [town owner]
+(defn- choose-sites
+  [town owner occupied sites amount]
+  (loop [sites sites
+         occupied occupied
+         found []]
+    (if (= amount (count found))
+      found
+      (when-let [position (first sites)]
+        (let [bounds (land/field-bounds position)]
+          (if (and (not-any? #(land/overlaps? bounds %) occupied)
+                   (land/covers? town owner bounds))
+            (recur (rest sites) (conj occupied bounds) (conj found position))
+            (recur (rest sites) occupied found)))))))
+
+(defn- field-sites
+  [town owner amount]
   (let [plots (get (land/grants town) owner)
         occupied
           (concat
@@ -17,35 +31,48 @@
                 (land/field-bounds v)
                 (let [[x y] v] [(- x 1) (- y 1) (+ x 1) (+ y 1)])))
             (for [{:keys [v]} (d/datoms town :aevt :household/order)]
-              (or (:bounds (:shell v)) (land/field-bounds (:position v)))))]
-    (first (for [[l t r b] plots
-                 y (range (+ t 4) b 4)
-                 x (range (+ l 4) r 4)
-                 :let [bounds (land/field-bounds [x y])]
-                 :when (and (land/covers? town owner bounds)
-                            (not-any? #(land/overlaps? bounds %) occupied))]
-             [x y]))))
+              (or (:bounds (:shell v)) (land/field-bounds (:position v)))))
+        sites (fn [rows columns]
+                (for [[l t r b] plots
+                      y (rows (range (+ t 4) b 4))
+                      x (columns (range (+ l 4) r 4))]
+                  [x y]))]
+    ;; A blocked first row can leave too little space for the last one.
+    (some (fn [[rows columns]]
+            (choose-sites town owner occupied (sites rows columns) amount))
+          [[identity identity] [reverse identity] [identity reverse]
+           [reverse reverse]])))
 
-(defn add-field
-  [town citizen]
-  (if-let [position (field-site town (:citizen/household citizen))]
-    (let [fields (:citizen/fields citizen {})
-          id (keyword (str (name (:citizen/id citizen))
-                           "-field-"
-                           (inc (count fields))))]
-      (d/db-with town
-                 [{:place/id id,
-                   :place/kind :field,
-                   :place/position position,
-                   :field/owner (:citizen/household citizen),
-                   :field/state {:at (:town/time-ms
-                                       (d/entity town [:town/id :town])),
-                                 :growth 0,
-                                 :water 0,
-                                 :weeded? false}}
-                  {:db/id (:db/id citizen),
-                   :citizen/fields (assoc fields id {:position position})}]))
-    town))
+(defn- farmer-fields
+  [at citizen positions]
+  (let [fields (:citizen/fields citizen {})
+        start (inc (count fields))
+        prefix (str (name (:citizen/id citizen)) "-field-")
+        added (mapv (fn [n position]
+                      {:place/id (keyword (str prefix n)),
+                       :place/kind :field,
+                       :place/position position,
+                       :field/owner (:citizen/household citizen),
+                       :field/state
+                         {:at at, :growth 0, :water 0, :weeded? false}})
+                (range start (+ start (count positions)))
+                positions)
+        known (into fields
+                    (for [field added]
+                      [(:place/id field) {:position (:place/position field)}]))]
+    (conj added {:db/id (:db/id citizen), :citizen/fields known})))
+
+(defn add-fields
+  [town farmers per-farmer]
+  (let [owner (:citizen/household (first farmers))
+        amount (* per-farmer (count farmers))]
+    (if-let [positions (field-sites town owner amount)]
+      (let [at (:town/time-ms (d/entity town [:town/id :town]))]
+        (d/db-with town
+                   (mapcat (partial farmer-fields at)
+                     farmers
+                     (partition per-farmer positions))))
+      town)))
 
 (defn- totals
   [{:keys [since activity today], :or {today {}}} time]
@@ -88,7 +115,7 @@
                          (reduce +
                            (map #(get-in % [(:citizen/id c) :field] 0) days)))
                        members)
-              larger (add-field town farmer)]
+              larger (add-fields town [farmer] 4)]
           (if (identical? larger town)
             town
             (d/db-with larger

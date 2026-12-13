@@ -31,20 +31,44 @@
   (let [db (town/initial-town)
         fields #(count (:citizen/fields (citizen % :joan)))
         more (week db :joan :field 21)
-        [id] (remove (set (keys (:citizen/fields (citizen db :joan))))
-               (keys (:citizen/fields (citizen more :joan))))
-        site (d/entity more [:place/id id])]
-    (is (= 13 (fields more)))
-    (is (land/covers? more :joan (land/field-bounds (:place/position site))))
+        added (remove (set (keys (:citizen/fields (citizen db :joan))))
+                (keys (:citizen/fields (citizen more :joan))))]
+    (is (= 16 (fields more)))
+    (is (= 4 (count added)))
+    (doseq [id added]
+      (let [site (d/entity more [:place/id id])]
+        (is (land/covers? more
+                          :joan
+                          (land/field-bounds (:place/position site))))))
     (is (= 12 (fields (week db :joan :field 20))))
-    (is (= 12 (fields (week db :joan :idle 80))))
-    (is (= 12
-           (fields (week (d/db-with db
-                                    [{:household/id :joan,
-                                      :household/land [[81 138 91 145]]}])
-                         :joan
-                         :field
-                         80))))))
+    (is (= 12 (fields (week db :joan :idle 80))))))
+
+(deftest field-expansion-waits-for-room-for-all-four
+  (let [db (d/db-with (town/initial-town)
+                      [{:household/id :joan, :household/land [[10 50 34 58]]}])
+        waiting (week db :joan :field 80)
+        granted (town/grant waiting :joan [34 50 42 58])
+        working
+          (growth/record-time granted (citizen granted :joan) 700 800 :busy)
+        expanded (growth/finish-day working 800)
+        history #(:household/workdays (d/entity % [:household/id :joan]))]
+    (is (= 12 (count (:citizen/fields (citizen waiting :joan)))))
+    (is (= 7 (count (history waiting))))
+    (is (= 16 (count (:citizen/fields (citizen expanded :joan)))))
+    (is (empty? (history expanded)))))
+
+(deftest only-the-most-blocked-farmer-receives-the-four-new-fields
+  (let [db (town/settle (town/initial-town) [20 20 100 100] :farmer 2)
+        expanded (week db :settlement-1-2 :field 80)]
+    (is (= [12 16]
+           (mapv #(count (:citizen/fields (citizen expanded %)))
+             [:settlement-1-1 :settlement-1-2])))))
+
+(deftest field-expansion-can-fit-a-row-below-the-west-rock
+  (let [db (d/db-with (town/initial-town)
+                      [{:household/id :joan, :household/land [[29 21 61 33]]}])
+        expanded (week db :joan :field 80)]
+    (is (= 16 (count (:citizen/fields (citizen expanded :joan)))))))
 
 (deftest household-and-workstation-contention
   (let [db (d/db-with (town/initial-town)

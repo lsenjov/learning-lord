@@ -38,17 +38,45 @@
                         (= (* 15 24 60 60 1000) (:citizen/clothing-until-ms %)))
                   residents)))))
 
-(deftest farmers-get-one-distinct-starter-field-each
-  (let [town (settlement/settle (sim/initial-town)
-                                [20.0 20.0 100.0 100.0]
-                                :farmer
-                                2)
+(deftest farmers-get-twelve-distinct-starter-fields-each
+  (let [town (settlement/settle (sim/initial-town) (site) :farmer 2)
         residents (household/members town :settlement-1)
-        fields (mapcat (comp keys :citizen/fields) residents)]
-    (is (= 2 (count fields)))
-    (is (= 2 (count (set fields))))
-    (is (every? #(= :field (:place/kind (d/entity town [:place/id %])))
-                fields))))
+        fields (mapcat :citizen/fields residents)
+        bounds (mapv #(land/field-bounds (:position (val %))) fields)]
+    (is (= [12 12] (mapv (comp count :citizen/fields) residents)))
+    (is (= 24 (count (set (map key fields)))))
+    (is (every? (fn [[id {:keys [position]}]]
+                  (let [field (d/entity town [:place/id id])]
+                    (and (= :field (:place/kind field))
+                         (= :settlement-1 (:field/owner field))
+                         (= position (:place/position field)))))
+                fields))
+    (is (every? #(land/covers? town :settlement-1 %) bounds))
+    (is (not-any? true?
+                  (for [i (range (count bounds))
+                        j (range i)]
+                    (land/overlaps? (bounds i) (bounds j)))))))
+
+(deftest settlement-needs-room-for-every-farmers-fields
+  (let [db (sim/initial-town)
+        plot [20 40 60 80]]
+    (is (settlement/settle db plot :farmer 1))
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo
+                          #"12"
+                          (settlement/settle db plot :farmer 2)))))
+
+(deftest starter-fields-can-fit-below-the-west-rock
+  (doseq [[right farmers] [[61 1] [109 2]]]
+    (let [db (settlement/settle (sim/initial-town)
+                                [5 21 right 41]
+                                :farmer
+                                farmers)
+          fields (mapcat (comp vals :citizen/fields)
+                   (household/members db :settlement-1))]
+      (is (= (* 12 farmers) (count fields)))
+      (is (not-any? #(land/overlaps? [47 23 49 25]
+                                     (land/field-bounds (:position %)))
+                    fields)))))
 
 (deftest invalid-professions-sites-and-member-counts-fail
   (let [town (sim/initial-town)]

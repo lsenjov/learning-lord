@@ -85,19 +85,16 @@
               (for [id ids]
                 (resident id owner home profession center (sim/time-ms town)))))
         base (cond-> base (= :woodcutter profession) (add-bench owner))
-        base (if (= profession :farmer)
-               (reduce (fn [db id]
-                         (let [result (growth/add-field
-                                        db
-                                        (d/entity db [:citizen/id id]))]
-                           (when (identical? result db)
-                             (throw
-                               (ex-info
-                                 "Each farmer needs space for a starter field"
-                                 {})))
-                           result))
-                 base
-                 ids)
+        base (if (= :farmer profession)
+               (let [result (growth/add-fields
+                              base
+                              (mapv #(d/entity base [:citizen/id %]) ids)
+                              12)]
+                 (when (identical? result base)
+                   (throw (ex-info
+                            "Each farmer needs space for 12 starter fields"
+                            {:farmers member-count, :fields-per-farmer 12})))
+                 result)
                base)]
     (d/db-with base
                (for [id ids
