@@ -771,21 +771,19 @@
 (defn- blocked-field?
   [town citizen time]
   (let [fields (:citizen/fields citizen)]
-    (and
-      (every? #(get-in % [:state :crop]) (vals fields))
-      (let [room (household/room-geometry town)
-            well (water-target town citizen (:citizen/position citizen) room)]
-        (and well
-             (seq (economy/crop-order
-                    town
-                    citizen
-                    (merge-with
-                      +
-                      (farming/expected-inventory citizen)
-                      (household/storage-total town citizen :chest/inventory))
-                    (expected-hauling-hours citizen
-                                            well
-                                            (partial travel-ms room)))))))))
+    (and (every? #(get-in % [:state :crop]) (vals fields))
+         (let [room (household/room-geometry town)
+               well
+                 (water-target town citizen (:citizen/position citizen) room)]
+           (and well
+                ;; Crops have no inputs, so inventory only affects ranking.
+                (seq (economy/crop-order town
+                                         citizen
+                                         {}
+                                         (expected-hauling-hours
+                                           citizen
+                                           well
+                                           (partial travel-ms room)))))))))
 
 (defn- track-time
   [town citizen start end activity]

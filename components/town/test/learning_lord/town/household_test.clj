@@ -118,6 +118,32 @@
     (is (nil? alice-breakfast))
     (is (= :mia-chest (:chest mia-breakfast)))))
 
+(deftest room-geometry-reuses-layouts-and-invalidates-on-layout-changes
+  (let [db (town/initial-town)
+        geometry (household/room-geometry db)
+        clock-update (d/db-with db [{:town/id :town, :town/time-ms 1000}])
+        unchanged (household/room-geometry clock-update)
+        moved
+          (d/db-with db [{:place/id :alice-bed, :place/position [223.0 100.0]}])
+        moved-geometry (household/room-geometry moved)
+        extended (d/db-with moved
+                            [{:place/id :alice-home,
+                              :home/additions [{:id :alice-extension,
+                                                :building :alice-home,
+                                                :parent :alice-home,
+                                                :bounds [230.0 80.0 240.0
+                                                         100.0],
+                                                :door [235.0 100.0]}]}])
+        extended-geometry (household/room-geometry extended)]
+    (is (identical? geometry unchanged))
+    (is (not (identical? geometry moved-geometry)))
+    (is (= [223.0 100.0]
+           (:position (first (filter #(= :alice-bed (:id %))
+                               (mapcat :fixtures
+                                 (buildings/rooms moved-geometry)))))))
+    (is (= (inc (count (buildings/rooms geometry)))
+           (count (buildings/rooms extended-geometry))))))
+
 (deftest walls-hide-indoor-fixtures
   (let [db (town/initial-town)
         seen (fn [position]

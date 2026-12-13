@@ -109,13 +109,35 @@
        (when (:home/room home)
          (buildings/layout home (keep furniture (fixtures town home-id))))))))
 
+(def ^:private room-geometry-inputs
+  [:home/room :home/additions :fixture/home :fixture/room :place/id :place/owner
+   :place/kind :place/position])
+
+(def ^:private room-geometry-cache (atom nil))
+
+(defn- town-geometry
+  [town]
+  (let [layouts (mapv buildings/geometry (room-layouts town))]
+    (case (count layouts)
+      0 nil
+      1 (first layouts)
+      {:rooms (into [] (mapcat buildings/rooms) layouts)})))
+
 (defn room-geometry
   ([town]
-   (let [layouts (mapv buildings/geometry (room-layouts town))]
-     (case (count layouts)
-       0 nil
-       1 (first layouts)
-       {:rooms (into [] (mapcat buildings/rooms) layouts)})))
+   (let [cached @room-geometry-cache]
+     (cond (identical? town (:town cached)) (:geometry cached)
+           (empty? (d/datoms town :aevt :home/room)) nil
+           :else (let [inputs (into []
+                                    (mapcat #(d/datoms town :aevt %))
+                                    room-geometry-inputs)
+                       geometry (if (= inputs (:inputs cached))
+                                  (:geometry cached)
+                                  (town-geometry town))]
+                   (reset! room-geometry-cache {:town town,
+                                                :inputs inputs,
+                                                :geometry geometry})
+                   geometry))))
   ([town home-id]
    (some-> (room-layout town home-id)
            buildings/geometry)))

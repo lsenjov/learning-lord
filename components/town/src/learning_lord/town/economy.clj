@@ -17,25 +17,31 @@
          (map (fn [good] [good (trade/expected-price citizen side good)]))
          goods)))
 
+(def ^:private crops
+  (into []
+        (keep (fn [[good recipe]] (when (= :farmer (:profession recipe)) good)))
+        production/recipes))
+
 ;; Value work and bids across batches. Pricing just the next retained batch
 ;; would stop production whenever the next single item is owed as socage.
 (defn- proceeds
-  [town citizen]
-  (let [net (tax/revenue-share town citizen)
-        socage (tax/effective town citizen :socage)
-        gross (prices citizen :sell)]
-    (if (and (= 1 net) (zero? (:rate socage)))
-      gross
-      (into {}
-            (map (fn [[good price]]
-                   [good (* price net (tax/output-share socage good))]))
-            gross))))
+  ([town citizen] (proceeds town citizen (keys pricing/starting-prices)))
+  ([town citizen goods]
+   (let [net (tax/revenue-share town citizen)
+         socage (tax/effective town citizen :socage)
+         gross (prices citizen :sell goods)]
+     (if (and (= 1 net) (zero? (:rate socage)))
+       gross
+       (into {}
+             (map (fn [[good price]]
+                    [good (* price net (tax/output-share socage good))]))
+             gross)))))
 
 (defn crop-order
   [town citizen inventory extra-hours]
   (production/ranked-jobs :farmer
                           inventory
-                          (proceeds town citizen)
+                          (proceeds town citizen crops)
                           extra-hours))
 
 (defn- balance
