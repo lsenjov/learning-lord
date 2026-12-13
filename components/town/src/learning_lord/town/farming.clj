@@ -40,6 +40,13 @@
                 (and well (<= water load-ms) (< water (- maturity-ms growth)))
                   (conj [(if (zero? water) 0 4) :water water]))))
 
+(defn could-produce-job?
+  "Assume a well can be found so dry fields can still trigger exploration."
+  [fields time]
+  (boolean (some (fn [{:keys [state]}]
+                   (if state (seq (candidates (project state time) true)) true))
+                 (vals fields))))
+
 (defn- maintenance-ms
   [{:keys [job position well]} from travel-ms]
   (if (= job :water)

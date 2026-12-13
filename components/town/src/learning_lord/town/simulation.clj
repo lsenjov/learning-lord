@@ -220,20 +220,21 @@
   (first (sort-by (juxt #(navigation/distance position %) identity) targets)))
 
 (defn- water-target
-  [town citizen position]
-  (let [room (household/room-geometry town)
-        name (:citizen/id citizen)
-        inspections (memory/remembered-availability town name :draw :water)
-        wells (filter #(and (= :well (:kind %))
-                            (permitted-well? town citizen %)
-                            (navigation/route room position (:position %)))
-                (vals (:citizen/discovered-places citizen)))]
-    (first (sort-by (juxt
-                      #(if (true? (inspections (:id %))) 0 1)
-                      #(navigation/path-distance room position (:position %))
-                      :position
-                      :id)
-                    (remove #(false? (inspections (:id %))) wells)))))
+  ([town citizen position]
+   (water-target town citizen position (household/room-geometry town)))
+  ([town citizen position room]
+   (let [name (:citizen/id citizen)
+         inspections (memory/remembered-availability town name :draw :water)
+         wells (filter #(and (= :well (:kind %))
+                             (permitted-well? town citizen %)
+                             (navigation/route room position (:position %)))
+                 (vals (:citizen/discovered-places citizen)))]
+     (first (sort-by (juxt
+                       #(if (true? (inspections (:id %))) 0 1)
+                       #(navigation/path-distance room position (:position %))
+                       :position
+                       :id)
+                     (remove #(false? (inspections (:id %))) wells))))))
 
 (defn- bedtime
   [time]
@@ -325,10 +326,12 @@
 
 (defn- farm-job
   [town citizen time provision?]
-  (when (= :farmer (:citizen/profession citizen))
+  (when (and (= :farmer (:citizen/profession citizen))
+             (farming/could-produce-job? (:citizen/fields citizen) time))
     (let [position (:citizen/position citizen)
-          well (water-target town citizen position)
-          travel-ms (partial travel-ms (household/room-geometry town))
+          room (household/room-geometry town)
+          well (water-target town citizen position room)
+          travel-ms (partial travel-ms room)
           crop (when-not provision?
                  (if (farming-only? town)
                    (farming/crop-to-sow citizen)
@@ -767,21 +770,22 @@
 
 (defn- blocked-field?
   [town citizen time]
-  (let [fields (:citizen/fields citizen)
-        well (water-target town citizen (:citizen/position citizen))]
-    (and well
-         (every? #(get-in % [:state :crop]) (vals fields))
-         (seq (economy/crop-order
-                town
-                citizen
-                (merge-with
-                  +
-                  (farming/expected-inventory citizen)
-                  (household/storage-total town citizen :chest/inventory))
-                (expected-hauling-hours
-                  citizen
-                  well
-                  (partial travel-ms (household/room-geometry town))))))))
+  (let [fields (:citizen/fields citizen)]
+    (and
+      (every? #(get-in % [:state :crop]) (vals fields))
+      (let [room (household/room-geometry town)
+            well (water-target town citizen (:citizen/position citizen) room)]
+        (and well
+             (seq (economy/crop-order
+                    town
+                    citizen
+                    (merge-with
+                      +
+                      (farming/expected-inventory citizen)
+                      (household/storage-total town citizen :chest/inventory))
+                    (expected-hauling-hours citizen
+                                            well
+                                            (partial travel-ms room)))))))))
 
 (defn- track-time
   [town citizen start end activity]

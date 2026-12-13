@@ -16,6 +16,18 @@
     (is (= [(* 3 load) 0]
            ((juxt :growth :water) (farm/project weeded (* 5 load)))))))
 
+(deftest field-work-becomes-eligible-at-the-maintenance-and-harvest-boundaries
+  (let [load farm/load-ms]
+    (doseq [state [{:growth (dec load), :water (* 2 load), :weeded? false}
+                   {:growth 0, :water (inc load), :weeded? true}
+                   {:growth (dec farm/maturity-ms), :water 1, :weeded? true}]]
+      (let [fields {:known {:state (assoc state
+                                     :at 0
+                                     :crop :potatoes)}}]
+        (is (false? (farm/could-produce-job? fields 0)))
+        (is (farm/could-produce-job? fields 1))))
+    (is (farm/could-produce-job? {:unseen {:position [0 0]}} 0))))
+
 (deftest farmers-know-only-their-sections-by-default
   (let [db (town/initial-town :farming)
         farmer #(d/entity db [:citizen/id %])
