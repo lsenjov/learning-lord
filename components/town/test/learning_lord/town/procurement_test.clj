@@ -110,15 +110,30 @@
       (is (nil? (purchase 499)))
       (is (= :buying-planks (:purpose (purchase 500)))))))
 
-(deftest a-future-commission-interrupts-idle-seconds
+(deftest a-new-commission-waits-for-the-next-idle-check
   (let [ready (d/db-with (commissioned-bed 0 5000)
                          [{:citizen/id :thomas,
                            :citizen/inventory {:roots 4800}}])
-        before (nth (iterate #(town/advance % 1000) ready) 4)
+        before (nth (iterate #(town/advance % 1000) ready) 299)
         ordered (town/advance before 1000)]
     (is (= :idle (:citizen/activity (citizen before :thomas))))
     (is (= :buying-planks (:citizen/activity (citizen ordered :thomas))))
-    (is (= (town/advance ready 5000) ordered))))
+    (is (= (town/advance ready 300000) ordered))))
+
+(deftest a-lounging-seller-can-still-trade
+  (let [ready (d/db-with (commissioned-bed 0 0)
+                         [[:db/retract [:citizen/id :agnes] :citizen/wake-ms]
+                          {:citizen/id :agnes,
+                           :citizen/inventory {:roots 4800, :planks 2}}
+                          {:place/id :agnes-chest,
+                           :chest/inventory {:planks 16},
+                           :chest/costs {:planks 224}}])
+        waiting (town/advance ready 1000)
+        sold (town/advance waiting 199000)]
+    (is (= 300000
+           (:citizen/idle-until-ms (citizen waiting :agnes))
+           (:citizen/idle-until-ms (citizen sold :agnes))))
+    (is (= [:agnes] (mapv :seller (plank-deals sold))))))
 
 (deftest rejection-after-bedtime-refunds-before-sleep
   (let [bedtime (* 16 3600000)

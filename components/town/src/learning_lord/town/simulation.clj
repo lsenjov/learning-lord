@@ -21,6 +21,7 @@
 (def ^:private walking-speed 1.4)
 (def ^:private max-step-ms 1000)
 (def ^:private quiet-window-ms 60000)
+(def ^:private idle-wait-ms 300000)
 (def ^:private hour-ms 3600000)
 (def ^:private day-ms (* 24 hour-ms))
 (def ^:private dawn-ms (* 6 hour-ms))
@@ -822,7 +823,8 @@
   [town entity-id start end]
   (loop [town town
          time start]
-    (let [{:citizen/keys [position wake-ms foraging action], :as citizen}
+    (let [{:citizen/keys [position wake-ms foraging action idle-until-ms],
+           :as citizen}
             (d/entity town entity-id)]
       (cond
         (and wake-ms (< time wake-ms))
@@ -902,6 +904,13 @@
                                 (= next-time (+ started food/block-ms))))
                      next-time)
               town))
+        (and idle-until-ms (< time idle-until-ms))
+          (let [town (if (zero? (mod (civil-time-ms time) day-ms))
+                       ;; Midnight closes all open capacity and workload
+                       ;; intervals.
+                       (track-time town citizen time idle-until-ms :idle)
+                       town)]
+            (if (<= idle-until-ms end) (recur town idle-until-ms) town))
         ;; Publish every carpenter's rate together before any midnight
         ;; quotes.
         (and (= time end)
@@ -909,7 +918,12 @@
              (zero? (mod (civil-time-ms end) day-ms)))
           town
         :else
-          (let [well (when (>= time (thirst-time citizen time))
+          (let [town (if idle-until-ms
+                       (d/db-with town
+                                  [[:db/retract entity-id
+                                    :citizen/idle-until-ms]])
+                       town)
+                well (when (>= time (thirst-time citizen time))
                        (water-target town citizen position))
                 town (if well town (eat town citizen time))
                 town (update-restocking town (d/entity town entity-id))
@@ -929,6 +943,14 @@
                 deadline (next-decision town citizen time end)
                 destination (:position target)]
             (cond
+              (= :idle activity)
+                (let [until
+                        (next-decision town citizen time (+ time idle-wait-ms))
+                      town (-> (track-time town citizen time until :idle)
+                               (update-citizen citizen
+                                               {:citizen/activity :idle,
+                                                :citizen/idle-until-ms until}))]
+                  (if (<= until end) (recur town until) town))
               (#{:farm :trade :dress :craft :household-stock :build-bed
                  :build-object}
                (:kind target))
@@ -1061,13 +1083,12 @@
   (let [id [:citizen/id citizen]
         town (migrate-citizens town [id] (time-ms town))]
     (d/db-with town
-               [[:db/add id :citizen/hydration
+               [[:db/retract id :citizen/idle-until-ms]
+                [:db/add id :citizen/hydration
                  [thirsty-water-ml (time-ms town)]]])))
 
 (defn- waiting-until
-  [town start limit
-   {:citizen/keys [wake-ms action foraging activity fields clothing-until-ms],
-    :as citizen}]
+  [start {:citizen/keys [wake-ms action foraging idle-until-ms]}]
   (cond wake-ms wake-ms
         action
           (case (:kind action)
@@ -1078,16 +1099,7 @@
             start)
         foraging (let [[_ since] foraging]
                    (+ since (* (forage-batch since start) food/batch-ms)))
-        (and (= :idle activity)
-             ;; Once a field needs attention it stays eligible until
-             ;; tended.
-             (not (farming/could-produce-job? fields limit)))
-          (next-decision town
-                         citizen
-                         start
-                         (if (< start (or clothing-until-ms 0))
-                           (min limit clothing-until-ms)
-                           limit))
+        idle-until-ms idle-until-ms
         :else start))
 
 (defn- quiet-until
@@ -1099,7 +1111,7 @@
                                (d/datoms town :aevt :household/bed-order))))
     (let [midnight (+ start (- day-ms (mod (civil-time-ms start) day-ms)))]
       (reduce (fn [limit citizen]
-                (let [until (waiting-until town start limit citizen)]
+                (let [until (waiting-until start citizen)]
                   (if (<= until start) (reduced start) (min limit until))))
         (min midnight (+ start quiet-window-ms))
         (entities town :citizen/id)))))

@@ -90,7 +90,11 @@
     (is (= 1 (inventory full :logs)))
     (is (= :idle (:citizen/activity (agnes full))))
     (doseq [quantity [30 31]]
-      (let [after (town/advance (with-planks full quantity) 960000)]
+      (let [waiting (town/advance (with-planks full quantity) 298999)
+            working (town/advance waiting 1)
+            after (town/advance working 960000)]
+        (is (= :idle (:citizen/activity (agnes waiting))))
+        (is (= :sawing-planks (:citizen/activity (agnes working))))
         (is (= (+ quantity 2) (inventory after :planks)))
         (is (= 0 (inventory after :logs)))
         (is (#{:idle :stocking-home} (:citizen/activity (agnes after))))))))
