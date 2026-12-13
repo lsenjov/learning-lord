@@ -110,6 +110,16 @@
       (is (nil? (purchase 499)))
       (is (= :buying-planks (:purpose (purchase 500)))))))
 
+(deftest a-future-commission-interrupts-idle-seconds
+  (let [ready (d/db-with (commissioned-bed 0 5000)
+                         [{:citizen/id :thomas,
+                           :citizen/inventory {:roots 4800}}])
+        before (nth (iterate #(town/advance % 1000) ready) 4)
+        ordered (town/advance before 1000)]
+    (is (= :idle (:citizen/activity (citizen before :thomas))))
+    (is (= :buying-planks (:citizen/activity (citizen ordered :thomas))))
+    (is (= (town/advance ready 5000) ordered))))
+
 (deftest rejection-after-bedtime-refunds-before-sleep
   (let [bedtime (* 16 3600000)
         start (- bedtime 30000)

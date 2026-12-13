@@ -20,6 +20,7 @@
 (def ^:private interval-ms 100)
 (def ^:private walking-speed 1.4)
 (def ^:private max-step-ms 1000)
+(def ^:private quiet-window-ms 60000)
 (def ^:private hour-ms 3600000)
 (def ^:private day-ms (* 24 hour-ms))
 (def ^:private dawn-ms (* 6 hour-ms))
@@ -815,6 +816,8 @@
               :personal))
         :else town))
 
+(defn- forage-batch [started time] (inc (quot (- time started) food/batch-ms)))
+
 (defn- advance-citizen
   [town entity-id start end]
   (loop [town town
@@ -882,7 +885,7 @@
                      next-time)))
         foraging
           (let [[forest-id started] foraging
-                batch (inc (quot (- time started) food/batch-ms))
+                batch (forage-batch started time)
                 next-time (+ started (* batch food/batch-ms))
                 town
                   (track-time town citizen time (min end next-time) :foraging)]
@@ -1061,6 +1064,70 @@
                [[:db/add id :citizen/hydration
                  [thirsty-water-ml (time-ms town)]]])))
 
+(defn- waiting-until
+  [town start limit
+   {:citizen/keys [wake-ms action foraging activity fields clothing-until-ms],
+    :as citizen}]
+  (cond wake-ms wake-ms
+        action
+          (case (:kind action)
+            (:farm :craft :build-bed :build-object) (:complete-ms action start)
+            :breakfast (if (<= (:arrival-ms action) (:serve-ms action) start)
+                         (:complete-ms action)
+                         start)
+            start)
+        foraging (let [[_ since] foraging]
+                   (+ since (* (forage-batch since start) food/batch-ms)))
+        (and (= :idle activity)
+             ;; Once a field needs attention it stays eligible until
+             ;; tended.
+             (not (farming/could-produce-job? fields limit)))
+          (next-decision town
+                         citizen
+                         start
+                         (if (< start (or clothing-until-ms 0))
+                           (min limit clothing-until-ms)
+                           limit))
+        :else start))
+
+(defn- quiet-until
+  [town start]
+  (when (and (empty? (d/datoms town :aevt :household/breakfast))
+             (empty? (d/datoms town :aevt :citizen/sleep-arrival-ms))
+             (not-any? #(> (:ordered-ms (:v %) 0) start)
+                       (concat (d/datoms town :aevt :household/order)
+                               (d/datoms town :aevt :household/bed-order))))
+    (let [midnight (+ start (- day-ms (mod (civil-time-ms start) day-ms)))]
+      (reduce (fn [limit citizen]
+                (let [until (waiting-until town start limit citizen)]
+                  (if (<= until start) (reduced start) (min limit until))))
+        (min midnight (+ start quiet-window-ms))
+        (entities town :citizen/id)))))
+
+(defn- advance-residents
+  [town start end]
+  (let [citizens (mapv :db/id (entities town :citizen/id))]
+    (loop [town (-> town
+                    world/with-workstations
+                    (household/migrate-furniture-grid citizens)
+                    (migrate-citizens citizens start)
+                    (migrate-food citizens start))
+           time start]
+      (if (= time end)
+        town
+        (let [[next-town next-time]
+                (advance-slice
+                  town
+                  citizens
+                  time
+                  (min end
+                       (+ time max-step-ms)
+                       (+ time (- day-ms (mod (civil-time-ms time) day-ms)))))]
+          (recur next-town next-time))))))
+
+;; Only the exact snapshot returned by a quiet step can reuse its decisions.
+(def ^:private quiet-clock (atom nil))
+
 (defn advance
   "Advance the simulation by a nonnegative integer number of milliseconds."
   [town elapsed-ms]
@@ -1069,28 +1136,16 @@
     town
     (let [start (time-ms town)
           end (+ start elapsed-ms)
-          citizens (mapv :db/id (entities town :citizen/id))]
-      (loop [town (migrate-food (migrate-citizens
-                                  (household/migrate-furniture-grid
-                                    (world/with-workstations town)
-                                    citizens)
-                                  citizens
-                                  start)
-                                citizens
-                                start)
-             time start]
-        (if (= time end)
-          (d/db-with town [[:db/add [:town/id :town] :town/time-ms end]])
-          (let [[next-town next-time]
-                  (advance-slice
-                    town
-                    citizens
-                    time
-                    (min end
-                         (+ time max-step-ms)
-                         (+ time
-                            (- day-ms (mod (civil-time-ms time) day-ms)))))]
-            (recur next-town next-time)))))))
+          full-step? (= elapsed-ms max-step-ms)
+          [cached until] (when full-step? @quiet-clock)
+          waiting? (and (identical? town cached) (< end until))
+          snapshot (if waiting? town (advance-residents town start end))
+          result (d/db-with snapshot
+                            [[:db/add [:town/id :town] :town/time-ms end]])]
+      (when (and full-step? (identical? town snapshot))
+        (when-let [deadline (if waiting? until (quiet-until town start))]
+          (when (< end deadline) (reset! quiet-clock [result deadline]))))
+      result)))
 
 (defn tick
   "Advance the simulation one interval."
