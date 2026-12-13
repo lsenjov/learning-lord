@@ -19,6 +19,77 @@
 
 (defn- joan [db] (d/entity db [:citizen/id :joan]))
 
+(defn- away
+  []
+  (d/db-with (resting) [{:citizen/id :joan, :citizen/position [104.0 144.0]}]))
+
+(deftest idle-residents-walk-home-after-a-full-wait-and-stay-awake
+  (let [start (away)
+        before (town/advance start 299999)
+        walking (town/advance before 5001)
+        home (town/advance walking 6000)
+        later (town/advance home 300000)]
+    (is (= [104.0 144.0] (:citizen/position (joan before))))
+    (is (= :going-home (:citizen/activity (joan walking))))
+    (is (< 90.0 (first (:citizen/position (joan walking))) 104.0))
+    (doseq [db [home later]]
+      (is (= [90.0 144.0] (:citizen/position (joan db))))
+      (is (= :idle (:citizen/activity (joan db))))
+      (is (nil? (:citizen/wake-ms (joan db))))
+      (is (> (:citizen/idle-until-ms (joan db)) (town/time-ms db))))
+    (is (= home (seconds start 311)))
+    (is (= :seeking-water
+           (:citizen/activity
+             (joan (town/advance (town/make-thirsty walking :joan) 1)))))))
+
+(deftest an-interrupted-wait-does-not-send-someone-home-early
+  (let [start (d/db-with (away)
+                         [{:citizen/id :joan,
+                           :citizen/energy-deadline-ms 2500}])
+        before (town/advance start 302499)
+        walking (town/advance before 1001)]
+    (is (= [104.0 144.0] (:citizen/position (joan before))))
+    (is (= :idle (:citizen/activity (joan before))))
+    (is (= :going-home (:citizen/activity (joan walking))))))
+
+(deftest bedtime-on-the-way-home-leads-to-sleep
+  (let [bedtime (* 16 3600000)
+        start (- bedtime 305000)
+        ready (d/db-with (away)
+                         [{:town/id :town, :town/time-ms start}
+                          {:citizen/id :joan,
+                           :citizen/hydration [900 start],
+                           :citizen/energy-deadline-ms (+ bedtime 3600000)}])
+        walking (town/advance ready 304000)
+        asleep (joan (town/advance walking 7000))]
+    (is (= :going-home (:citizen/activity (joan walking))))
+    (is (= :sleeping (:citizen/activity asleep)))
+    (is (= bedtime (:citizen/last-bedtime-ms asleep)))))
+
+(deftest a-resident-without-a-known-home-waits-in-place
+  (let [start (d/db-with (away)
+                         [{:citizen/id :joan, :citizen/discovered-places {}}])
+        later (joan (town/advance start 601000))]
+    (is (= :idle (:citizen/activity later)))
+    (is (= [104.0 144.0] (:citizen/position later)))
+    (is (= 900000 (:citizen/idle-until-ms later)))))
+
+(deftest a-resident-already-inside-a-furnished-home-stays-put
+  (let [db (d/db-with (resting)
+                      (household/furnish :joan :joan-home [90.0 144.0] :farmer))
+        wait-at (fn [position]
+                  (-> db
+                      (d/db-with [{:citizen/id :joan,
+                                   :citizen/position position}])
+                      (town/advance 320000)
+                      joan))
+        inside (wait-at [90.0 146.0])
+        arrived (wait-at [90.0 150.0])]
+    (is (= [90.0 146.0] (:citizen/position inside)))
+    (is (= :joan-home
+           (:home (household/room-at db (:citizen/position arrived)))))
+    (is (= :idle (:citizen/activity inside) (:citizen/activity arrived)))))
+
 (deftest idle-residents-reconsider-every-five-minutes-unless-interrupted
   (let [start (resting)
         original household/stock-target

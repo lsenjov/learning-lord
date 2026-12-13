@@ -373,6 +373,23 @@
                 (assoc target :activity :seeking-water)))
             job)))))
 
+(defn- return-home
+  [town {:citizen/keys [position home activity idle-since-ms]} memory time]
+  (let [walking? (= :going-home activity)]
+    (when (and (or walking?
+                   (and idle-since-ms (>= (- time idle-since-ms) idle-wait-ms)))
+               (= :home (:kind memory))
+               (= home (:id memory))
+               (not= position (:position memory))
+               (or walking?
+                   (not= home (:home (household/room-at town position)))))
+      (let [world (household/room-geometry town)
+            destination (household/workshop-position world memory)]
+        (when (and destination
+                   (not= position destination)
+                   (navigation/route world position destination))
+          [:going-home {:position destination}])))))
+
 (defn- decision
   [town citizen time]
   (let [{:citizen/keys [position home discovered-places]} citizen
@@ -424,6 +441,7 @@
                    food/provision-kcal)
             (when-let [target (food-target town citizen position)]
               [:seeking-food target])))
+        (return-home town citizen home-memory time)
         [:idle nil])))
 
 (defn- update-citizen
@@ -918,12 +936,7 @@
              (zero? (mod (civil-time-ms end) day-ms)))
           town
         :else
-          (let [town (if idle-until-ms
-                       (d/db-with town
-                                  [[:db/retract entity-id
-                                    :citizen/idle-until-ms]])
-                       town)
-                well (when (>= time (thirst-time citizen time))
+          (let [well (when (>= time (thirst-time citizen time))
                        (water-target town citizen position))
                 town (if well town (eat town citizen time))
                 town (update-restocking town (d/entity town entity-id))
@@ -940,6 +953,12 @@
                 citizen (d/entity town entity-id)
                 [activity target]
                   (if well [:seeking-water well] (decision town citizen time))
+                town (if (and idle-until-ms (not= :idle activity))
+                       (d/db-with
+                         town
+                         [[:db/retract entity-id :citizen/idle-until-ms]
+                          [:db/retract entity-id :citizen/idle-since-ms]])
+                       town)
                 deadline (next-decision town citizen time end)
                 destination (:position target)]
             (cond
@@ -949,6 +968,7 @@
                       town (-> (track-time town citizen time until :idle)
                                (update-citizen citizen
                                                {:citizen/activity :idle,
+                                                :citizen/idle-since-ms time,
                                                 :citizen/idle-until-ms until}))]
                   (if (<= until end) (recur town until) town))
               (#{:farm :trade :dress :craft :household-stock :build-bed
@@ -965,7 +985,10 @@
                   (update-citizen town citizen {:citizen/sleep-arrival-ms time})
                   (recur (arrive town citizen target time) time))
               (and destination (< time deadline))
-                (let [[next-town next-time]
+                (let [town (update-citizen town
+                                           citizen
+                                           {:citizen/activity activity})
+                      [next-town next-time]
                         (move-towards town citizen destination time deadline)]
                   (recur (track-time next-town
                                      citizen
@@ -1084,6 +1107,7 @@
         town (migrate-citizens town [id] (time-ms town))]
     (d/db-with town
                [[:db/retract id :citizen/idle-until-ms]
+                [:db/retract id :citizen/idle-since-ms]
                 [:db/add id :citizen/hydration
                  [thirsty-water-ml (time-ms town)]]])))
 

@@ -383,14 +383,13 @@
                   (look-from :joan well)
                   (town/advance 1))
         deadline (* 6 hour-ms)
-        resting (-> drank
-                    (move-citizen :joan [275.0 138.0])
-                    (at-time (- deadline 2)))
-        before (town/advance resting 1)
+        before (town/advance drank (- deadline 2))
         thirsty (town/advance before 1)]
     (is (= 900 (:water-ml (peasant (at-time drank 0) :joan))))
     (is (= 800 (:water-ml (peasant (at-time drank hour-ms) :joan))))
     (is (= :idle (activity before :joan)))
+    (is (= (:position (place initial :joan-home))
+           (:position (peasant before :joan))))
     (is (> (:water-ml (peasant before :joan)) 300))
     (is (false? (:thirsty? (peasant before :joan))))
     (is (= :seeking-water (activity thirsty :joan)))
