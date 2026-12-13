@@ -190,6 +190,8 @@
                            #(when (outside-clear? rooms %1 %2) [%2]))}))
 
 (def ^:private last-network (atom nil))
+(def ^:private route-cache-limit 128)
+(def ^:private route-cache (atom {}))
 
 (defn- network-for
   [rooms]
@@ -256,14 +258,27 @@
               (attach rooms net to)
               (shortest from to))))))
 
-(defn route
-  "Return waypoints to the destination when it is reachable."
+(defn- compute-route
   [room from to]
   (if (:rooms room)
     (multi-route room from to)
     (if (:door-width room)
       (furnished-route room from to)
       (point-route room from to))))
+
+(defn route
+  "Return waypoints to the destination when it is reachable."
+  [room from to]
+  (let [key [room from to]]
+    (if-let [cached (find @route-cache key)]
+      (val cached)
+      (let [result (compute-route room from to)]
+        (swap! route-cache (fn [cache]
+                             (assoc (if (>= (count cache) route-cache-limit)
+                                      {}
+                                      cache)
+                               key result)))
+        result))))
 
 (defn path-distance
   [room from to]

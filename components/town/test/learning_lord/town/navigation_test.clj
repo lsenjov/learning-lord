@@ -76,6 +76,18 @@
     (is (= ##Inf (navigation/path-distance closed [5 5] [15 5])))
     (is (= ##Inf (navigation/path-distance furnished [5 5] [15 5])))))
 
+(deftest routes-are-reused-only-for-matching-geometry-and-endpoints
+  (let [from [5 5]
+        to [15 5]
+        closed (assoc-in connected-buildings [:rooms 0 :doors] [])
+        route (navigation/route connected-buildings from to)
+        repeated-route (navigation/route connected-buildings from to)]
+    (is (identical? route repeated-route))
+    (is (= ##Inf (navigation/path-distance closed from to)))
+    (is (seq (navigation/route connected-buildings from to)))
+    (is (= ##Inf (navigation/path-distance closed from to)))
+    (is (= from (peek (navigation/route connected-buildings to from))))))
+
 (deftest route-can-resume-from-between-door-sides
   (let [from [5 5]
         to [15 5]
