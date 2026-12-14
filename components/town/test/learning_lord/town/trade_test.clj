@@ -1,9 +1,9 @@
 (ns learning-lord.town.trade-test
   (:require [clojure.test :refer [deftest is]]
             [datascript.core :as d]
+            [learning-lord.town.learning :as learning]
             [learning-lord.town.trade :as trade]
-            [learning-lord.town.tax :as tax]
-            [learning-lord.town.memory :as memory]))
+            [learning-lord.town.tax :as tax]))
 
 (defn- citizen [town id] (d/entity town [:citizen/id id]))
 
@@ -72,6 +72,24 @@
     (is (nil? (trade/decision result buyer 60000 :flax 1000)))
     (let [awake (trade/wake result buyer)]
       (is (trade/decision awake (citizen awake :weaver) 60000 :flax 1000)))))
+
+(deftest sale-during-sleep-supersedes-bedtime-price-learning
+  (let [db (d/db-with (fixture)
+                      [{:citizen/id :farmer,
+                        :citizen/activity :sleeping,
+                        :citizen/wake-ms 28800000,
+                        :citizen/trade-memory {:pending-buyer-counters
+                                                 {:flax {:price 1/100,
+                                                         :quantity 1000}}}}])
+        asleep (learning/start db (citizen db :farmer) 0 21600000)
+        sold (haggle asleep 140)
+        learned (learning/finish-all sold)
+        farmer (citizen learned :farmer)]
+    (is (= :accepted (:outcome (first (trade/ledger learned)))))
+    (is (= :sleeping (:citizen/activity farmer)))
+    (is (= 7/50 (trade/expected-price farmer :sell :flax)))
+    (is (= (:citizen/trade-memory (citizen sold :farmer))
+           (:citizen/trade-memory farmer)))))
 
 (deftest sale-records-gross-income-and-actual-revenue-tax
   (let [result (haggle (tax/set-policy (fixture) :domain :revenue {:rate 25})
@@ -211,21 +229,14 @@
            (get-in (:citizen/trade-memory (citizen result :farmer))
                    [:people :weaver :position])))))
 
-(deftest sleep-prunes-observed-quotes-without-pruning-the-ledger
+(deftest latest-asking-price-uses-the-final-quote
   (let [result (haggle (fixture) 18)
-        awake (memory/sleep result :weaver)
-        observations (fn [town role]
+        observations (fn [role]
                        (filter #(= :trade-quote (:observation/activity %))
-                         (:observation/_citizen (citizen town role))))
-        remaining (first (observations awake :weaver))]
-    (is (= 3 (count (observations result :weaver))))
-    (is (= 2 (count (observations result :farmer))))
-    (is (= 1 (count (observations awake :weaver))))
-    (is (= 2 (count (observations awake :farmer))))
-    (is (= [140 :farmer 50000]
-           ((juxt :observation/coins :observation/partner :observation/time-ms)
-             remaining)))
-    (is (= (trade/ledger result) (trade/ledger awake)))))
+                         (:observation/_citizen (citizen result role))))]
+    (is (= 3 (count (observations :weaver))))
+    (is (= 2 (count (observations :farmer))))
+    (is (= 7/50 (trade/latest-asking-price (citizen result :weaver) :flax)))))
 
 (deftest moving-partner-is-sampled-at-fractional-turn-boundary
   (let [town (d/db-with (fixture)

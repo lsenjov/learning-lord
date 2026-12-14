@@ -345,12 +345,16 @@
   (.setEnabled button false)
   (.execute
     (proxy [SwingWorker] []
-      (doInBackground [] (town/dump-town! snapshot))
+      (doInBackground [] (town/dump-town! (snapshot)))
       (done []
         (.setEnabled button true)
         (try (JOptionPane/showMessageDialog frame (str "Saved " (.get this)))
              (catch ExecutionException error
-               (JOptionPane/showMessageDialog frame
-                                              (.getMessage (.getCause error))
-                                              "Town dump failed"
-                                              JOptionPane/ERROR_MESSAGE)))))))
+               (let [cause (.getCause error)]
+                 (when-not (and (instance? clojure.lang.ExceptionInfo cause)
+                                (:learning-failure (ex-data cause)))
+                   (JOptionPane/showMessageDialog
+                     frame
+                     (.getMessage cause)
+                     "Town dump failed"
+                     JOptionPane/ERROR_MESSAGE)))))))))

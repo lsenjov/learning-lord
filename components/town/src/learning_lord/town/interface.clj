@@ -5,6 +5,7 @@
             [learning-lord.town.settlement :as settlement]
             [learning-lord.town.household :as household]
             [learning-lord.town.inspection :as inspection]
+            [learning-lord.town.learning :as learning]
             [learning-lord.town.memory :as memory]
             [learning-lord.town.report :as report]
             [learning-lord.town.simulation :as simulation]
@@ -33,7 +34,7 @@
 (def advance simulation/advance)
 (def tick simulation/tick)
 (def remembered-sources memory/remembered-sources)
-(def sleep memory/sleep)
+(def finish-learning learning/finish-all)
 (def ledger trade/ledger)
 (def market-goods inspection/market-goods)
 (def refresh-market inspection/refresh-market)

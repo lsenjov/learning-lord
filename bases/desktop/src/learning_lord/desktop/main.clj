@@ -14,6 +14,7 @@
                         JFrame
                         JPanel
                         JToggleButton
+                        JOptionPane
                         SwingUtilities
                         Timer
                         WindowConstants)))
@@ -39,6 +40,8 @@
         last-refresh (volatile! 0)
         markers (volatile! nil)
         navigate (volatile! nil)
+        pause-button (volatile! nil)
+        shown-failure (volatile! nil)
         drawing (atom {})
         land (doto (JToggleButton. "Land")
                (.setEnabled (boolean (seq (town/plots @current)))))
@@ -81,8 +84,16 @@
                 (households/record current selection open!)
                 true))
        (refresh! []
-         (let [db (:db @state)
+         (let [{:keys [db failure rate]} @state
                now (System/nanoTime)]
+           (when (and failure (not (identical? failure @shown-failure)))
+             (vreset! shown-failure failure)
+             (when (= :pause rate)
+               (when-let [button @pause-button] (.setSelected button true)))
+             (JOptionPane/showMessageDialog frame
+                                            (:message failure)
+                                            "Learning failed"
+                                            JOptionPane/ERROR_MESSAGE))
            (when-not (identical? db @current)
              (vreset! current db)
              (.setText clock (inspection/clock-text (town/time-ms db)))
@@ -116,13 +127,16 @@
       (.add pages (theme/button "Taxes" #(domain/taxes! frame state)))
       (let [button (javax.swing.JButton. "Dump town")]
         (.add pages
-              (theme/control
-                button
-                #(inspection/dump-town frame button (:db @state)))))
+              (theme/control button
+                             #(inspection/dump-town
+                                frame
+                                button
+                                (fn [] (playback/snapshot! state))))))
       (doseq [[text rate] [["Pause" :pause] ["1×" 1] ["5×" 5] ["10×" 10]
                            ["FF" :ff] ["FFF" :fff]]]
         (let [button (theme/control (JToggleButton. text (= rate 1))
                                     #(playback/rate! state rate))]
+          (when (= rate :pause) (vreset! pause-button button))
           (.add group button)
           (.add speeds button))) (.add toolbar pages BorderLayout/WEST)
       (.add toolbar clock BorderLayout/CENTER)

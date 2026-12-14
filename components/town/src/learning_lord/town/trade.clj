@@ -4,6 +4,7 @@
             [learning-lord.town.food :as food]
             [learning-lord.town.goods :as goods]
             [learning-lord.town.household :as homes]
+            [learning-lord.town.memory :as memory]
             [learning-lord.town.navigation :as navigation]
             [learning-lord.town.pricing :as pricing]
             [learning-lord.town.production :as production]
@@ -80,13 +81,12 @@
   [citizen good]
   ;; Quote observations store the listener's role, so a buyer heard the
   ;; seller's ask.
-  (when-let [quote (last
-                     (sort-by
-                       (juxt :observation/time-ms :db/id)
-                       (filter #(and (= :trade-quote (:observation/activity %))
-                                     (= :buyer (:observation/speaker-role %))
-                                     (= good (:observation/good %)))
-                         (:observation/_citizen citizen))))]
+  (when-let [quote (reduce memory/newer
+                     nil
+                     (filter #(and (= :trade-quote (:observation/activity %))
+                                   (= :buyer (:observation/speaker-role %))
+                                   (= good (:observation/good %)))
+                       (:observation/_citizen citizen)))]
     (/ (:observation/coins quote) (:observation/quantity quote))))
 
 (defn failed-final-price
@@ -117,20 +117,55 @@
              memory
              quotes))
 
+(defn- apply-learned-prices
+  [db entity-id old-expected proposed-expected]
+  (let [live-memory (:citizen/trade-memory (d/entity db entity-id))]
+    (when live-memory
+      (let [memory (reduce (fn [memory side]
+                             (reduce-kv
+                               (fn [memory good value]
+                                 (if (= (get-in old-expected [side good])
+                                        (get-in memory [:expected side good]))
+                                   (assoc-in memory [:expected side good] value)
+                                   memory))
+                               memory
+                               (get proposed-expected side {})))
+                     live-memory
+                     [:buy :sell])]
+        (when (not= live-memory memory)
+          [{:db/id entity-id, :citizen/trade-memory memory}])))))
+
+(defn learn-prices
+  [town citizen-id]
+  (when-let [citizen (d/entity town [:citizen/id citizen-id])]
+    (when-let [memory (:citizen/trade-memory citizen)]
+      (let [revised (-> {}
+                        (revise citizen :sell (:pending-buyer-counters memory))
+                        (revise citizen :buy (:pending-finals memory)))
+            proposed (:expected revised)]
+        (when proposed
+          [[:db.fn/call apply-learned-prices (:db/id citizen) (:expected memory)
+            proposed]])))))
+
+(defn begin-night
+  [town citizen]
+  (if-let [memory (:citizen/trade-memory citizen)]
+    (if (or (seq (:pending-finals memory))
+            (seq (:pending-buyer-counters memory)))
+      (d/db-with town
+                 [{:db/id (:db/id citizen),
+                   :citizen/trade-memory
+                     (dissoc memory :pending-finals :pending-buyer-counters)}])
+      town)
+    town))
+
 (defn wake
   [town citizen]
   (if-let [memory (:citizen/trade-memory citizen)]
     (d/db-with town
                [{:db/id (:db/id citizen),
                  :citizen/trade-memory
-                   (-> memory
-                       (revise citizen :sell (:pending-buyer-counters memory))
-                       (revise citizen :buy (:pending-finals memory))
-                       (dissoc :blocked
-                               :missed
-                               :pending-finals
-                               :pending-buyer-counters
-                               :plank-order-failed?))}])
+                   (dissoc memory :blocked :missed :plank-order-failed?)}])
     town))
 
 (defn ledger [town] (mapv :v (d/datoms town :aevt :trade/entry)))

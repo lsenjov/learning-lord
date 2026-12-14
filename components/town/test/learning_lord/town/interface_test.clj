@@ -82,8 +82,7 @@
                           (town/observe-well :joan)
                           (town/observe-well :will))
         well-dry (town/set-well-water both-observed false)
-        joan-observed (town/observe-well well-dry :joan)
-        joan-slept (town/sleep joan-observed :joan)]
+        joan-observed (town/observe-well well-dry :joan)]
     (is (= #{} (remembered-water initial :joan)))
     (is (= #{:chapel-well} (remembered-water both-observed :joan)))
     (is (= #{:chapel-well} (remembered-water both-observed :will)))
@@ -92,14 +91,10 @@
     (is (= #{} (remembered-water joan-observed :joan)))
     (is (= #{:chapel-well} (remembered-water joan-observed :will)))
     (is (= #{} (town/remembered-sources joan-observed :will :grain)))
-    (is (= #{} (remembered-water joan-slept :joan)))
-    (is (= #{:chapel-well} (remembered-water joan-slept :will)))
     (is (= 2 (count (observation-ids joan-observed :joan))))
-    (is (= 1 (count (observation-ids joan-slept :joan))))
-    (is (empty? (filter (observation-ids joan-slept :joan)
-                  (observation-ids both-observed :joan))))
+    (is (= 1 (count (observation-ids both-observed :joan))))
     (is (= (observation-ids both-observed :will)
-           (observation-ids joan-slept :will)))))
+           (observation-ids joan-observed :will)))))
 
 (deftest latest-observation
   (let [wet (-> (town/initial-town :exploration)
@@ -113,6 +108,7 @@
         timestamps (map :v (d/datoms observed :aevt :observation/time-ms))]
     (is (= #{} (remembered-water same-time :joan)))
     (is (= #{:chapel-well} (remembered-water observed :joan)))
+    (is (= 3 (count (observation-ids observed :joan))))
     (is (= [23 23 74] timestamps))))
 
 (deftest independent-memories
@@ -136,14 +132,12 @@
                         (assoc other-observation :observation/place -1)
                         (assoc other-observation :observation/activity :trade)
                         (assoc other-observation :observation/good :grain)]))
-        slept (town/sleep observed :joan)]
-    (is (= #{:other-well} (remembered-water slept :joan)))
-    (is (= #{:chapel-well} (town/remembered-sources slept :joan :grain)))
-    (is (= (apply disj
-             (observation-ids observed :joan)
-             (observation-ids initial :joan))
-           (observation-ids slept :joan)))
-    (is (= 2 (count (observation-ids slept :will))))))
+        observations (observation-ids observed :joan)]
+    (is (= #{:other-well} (remembered-water observed :joan)))
+    (is (= #{:chapel-well} (town/remembered-sources observed :joan :grain)))
+    (is (= 5 (count observations)))
+    (is (every? observations (observation-ids initial :joan)))
+    (is (= 2 (count (observation-ids observed :will))))))
 
 (defn- peasant [db name] (some #(when (= name (:name %)) %) (town/peasants db)))
 
@@ -419,7 +413,7 @@
     (is (= 3 (count (observation-ids after-second :joan))))
     (is (= :sleeping (activity asleep :joan)))
     (is (= [90.0 144.0] (:position (peasant asleep :joan))))
-    (is (= 2 (count (observation-ids asleep :joan))))))
+    (is (= 3 (count (observation-ids asleep :joan))))))
 
 (deftest water-discovered-on-the-way-home
   (let [ready (-> (town/initial-town :exploration)

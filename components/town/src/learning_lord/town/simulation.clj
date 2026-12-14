@@ -4,6 +4,7 @@
             [datascript.core :as d]
             [learning-lord.town.construction :as construction]
             [learning-lord.town.food :as food]
+            [learning-lord.town.learning :as learning]
             [learning-lord.town.memory :as memory]
             [learning-lord.town.navigation :as navigation]
             [learning-lord.town.farming :as farming]
@@ -558,7 +559,7 @@
                               floor? (assoc :citizen/floor-sleep-nights
                                        (inc (:citizen/floor-sleep-nights citizen
                                                                          0)))))
-                          (memory/sleep id))
+                          (learning/start citizen time (civil-time-ms time)))
                 (and floor? (= :no-free-bed (:reason outcome)))
                   (household/record-bed-shortage citizen (calendar-day night))))
       (update-citizen town citizen (sight town position citizen)))))
@@ -887,11 +888,11 @@
         (and wake-ms (< time wake-ms))
           (let [town (track-time town citizen time (min end wake-ms) :sleeping)]
             (if (<= wake-ms end) (recur town wake-ms) town))
-        wake-ms (recur (trade/wake (d/db-with town
-                                              [[:db/retract entity-id
-                                                :citizen/wake-ms]])
-                                   citizen)
-                       time)
+        wake-ms (let [learned (learning/finish town (:citizen/id citizen))
+                      awake (d/db-with learned
+                                       [[:db/retract entity-id
+                                         :citizen/wake-ms]])]
+                  (recur (trade/wake awake (d/entity awake entity-id)) time))
         action
           (let [[next-town next-time]
                   (case (:kind action)
@@ -1193,7 +1194,7 @@
         town
         (let [[next-town next-time]
                 (advance-slice
-                  town
+                  (learning/drain town)
                   citizens
                   time
                   (min end
@@ -1215,7 +1216,9 @@
           full-step? (= elapsed-ms max-step-ms)
           [cached until] (when full-step? @quiet-clock)
           waiting? (and (identical? town cached) (< end until))
-          snapshot (if waiting? town (advance-residents town start end))
+          snapshot (if waiting?
+                     (learning/drain town)
+                     (advance-residents town start end))
           result (d/db-with snapshot
                             [[:db/add [:town/id :town] :town/time-ms end]])]
       (when (and full-step? (identical? town snapshot))

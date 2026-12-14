@@ -67,17 +67,13 @@
           owner (d/entity harvested id)]
       (is (= 6000 (get-in owner [:citizen/inventory :onions])))
       (is (nil? (get-in owner [:citizen/fields :joan-section-1 :state :crop])))
-      (let [inspections (fn [db]
-                          (filter #(= :field (:observation/activity %))
-                            (:observation/_citizen (d/entity db id))))
-            awake (town/sleep harvested :joan)]
+      (let [inspections (filter #(= :field (:observation/activity %))
+                          (:observation/_citizen owner))]
         (is (= #{[0 :onions] [farm/hour-ms nil]}
                (into #{}
                      (map (juxt :observation/time-ms
                                 #(get-in % [:observation/state :crop])))
-                     (inspections harvested))))
-        (is (= [farm/hour-ms]
-               (map :observation/time-ms (inspections awake))))))))
+                     inspections)))))))
 
 (deftest maintenance-priority-includes-time-for-an-intervening-job
   (let [load farm/load-ms

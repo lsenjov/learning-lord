@@ -30,21 +30,57 @@
                     :rate rate
                     :nanos (System/nanoTime)))))
 
+(defn snapshot!
+  "Wait off the event thread for playback to commit any outstanding learning."
+  [state]
+  (let [request (promise)
+        {:keys [stopped snapshot]}
+          (swap! state #(if (or (:stopped %) (:snapshot %))
+                          %
+                          (assoc % :snapshot request)))]
+    (when stopped (throw (ex-info "Town simulation stopped" {})))
+    (let [result @snapshot]
+      (if (instance? Throwable result) (throw result) result))))
+
+(defn- stop!
+  [state]
+  (let [[{:keys [snapshot]}] (swap-vals! state
+                                         #(-> %
+                                              (assoc :stopped true)
+                                              (dissoc :snapshot)))]
+    (when snapshot (deliver snapshot (ex-info "Town simulation stopped" {})))))
+
+(defn- step!
+  [state]
+  (let [{:keys [snapshot], :as before} @state
+        [after error]
+          (try [(if snapshot
+                  (-> before
+                      (update :db town/finish-learning)
+                      (dissoc :snapshot))
+                  (tick before (System/nanoTime))) nil]
+               (catch clojure.lang.ExceptionInfo error
+                 (when-not (:learning-failure (ex-data error)) (throw error))
+                 [(-> before
+                      (assoc :rate :pause
+                             :failure {:message (.getMessage error)})
+                      (dissoc :snapshot)) error]))]
+    ;; An edit, pause or snapshot request invalidates both results and
+    ;; failures.
+    (when (and (locking state (compare-and-set! state before after)) snapshot)
+      (deliver snapshot (or error (:db after))))))
+
 (defn start!
   [initial]
   (let [state (atom {:rate 1, :db initial, :nanos (System/nanoTime)})
-        thread
-          (Thread.
-            (fn []
-              (try (while (not (.isInterrupted (Thread/currentThread)))
-                     (let [before @state]
-                       ;; A pause or rate change invalidates the
-                       ;; in-flight step.
-                       (let [after (tick before (System/nanoTime))]
-                         (locking state (compare-and-set! state before after)))
-                       (Thread/sleep (if (#{:ff :fff} (:rate before)) 1 30))))
-                   (catch InterruptedException _)))
-            "Town simulation")]
+        thread (Thread. (fn []
+                          (try (while (not (:stopped @state))
+                                 (step! state)
+                                 (Thread/sleep
+                                   (if (#{:ff :fff} (:rate @state)) 1 30)))
+                               (catch InterruptedException _)
+                               (finally (stop! state))))
+                        "Town simulation")]
     (.setDaemon thread true)
     (.start thread)
-    {:state state, :stop #(.interrupt thread)}))
+    {:state state, :stop (fn [] (stop! state) (.interrupt thread))}))

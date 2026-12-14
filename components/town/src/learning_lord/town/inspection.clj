@@ -2,9 +2,11 @@
   (:require [clojure.java.io :as io]
             [clojure.pprint :as pprint]
             [datascript.core :as d]
+            [learning-lord.town.files :as files]
+            [learning-lord.town.learning :as learning]
             [learning-lord.town.pricing :as pricing]
             [learning-lord.town.simulation :as sim])
-  (:import (java.nio.file Files Path StandardCopyOption)
+  (:import (java.nio.file Files StandardCopyOption)
            (java.nio.file.attribute FileAttribute)))
 
 (def market-goods (vec (sort (keys pricing/starting-prices))))
@@ -72,21 +74,11 @@
   [{:keys [today totals]} good length]
   (summaries totals good (range (max 1 (- today (min length 90))) today)))
 
-(defn- dump-path
-  []
-  (let [cwd (.toAbsolutePath (Path/of "." (make-array String 0)))
-        directories (iterate #(.getParent ^Path %) (.normalize cwd))
-        root (some (fn [^Path directory]
-                     (when (.isFile (.toFile (.resolve directory
-                                                       "workspace.edn")))
-                       directory))
-                   (take-while some? directories))]
-    (.resolve ^Path (or root (.normalize cwd)) "town-dump.edn")))
-
 (defn dump-town!
   "Write one current database snapshot as plain EDN and return its path."
   [town]
-  (let [target (dump-path)
+  (let [town (learning/finish-all town)
+        target (files/workspace-path "town-dump.edn")
         temporary (Files/createTempFile (.getParent target)
                                         ".town-dump-"
                                         ".edn"

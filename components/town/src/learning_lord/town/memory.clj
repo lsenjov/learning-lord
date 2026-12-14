@@ -5,17 +5,29 @@
   [town citizen]
   (:observation/_citizen (d/entity town [:citizen/id citizen])))
 
-(defn- latest-observations
-  [observations]
+(defn- rank
+  [observation]
   ;; Recording allocates a fresh entity ID, which breaks ties within a
   ;; timestamp.
+  [(get observation :observation/time-ms -1)
+   (get observation :observation/tick -1) (:db/id observation)])
+
+(defn newer
+  [previous observation]
+  (if (or (nil? previous) (pos? (compare (rank observation) (rank previous))))
+    observation
+    previous))
+
+(defn- latest-observations
+  [observations]
   (reduce (fn [latest observation]
             (let [{:observation/keys [activity place good key]} observation]
-              (assoc latest
-                (or key [activity (:db/id place) good]) observation)))
+              (update latest
+                      (or key [activity (:db/id place) good])
+                      newer
+                      observation)))
     {}
-    (sort-by (juxt #(get % :observation/time-ms -1) :observation/tick :db/id)
-             observations)))
+    observations))
 
 (defn- latest-availability
   [town citizen activities good]
@@ -38,13 +50,3 @@
         (keep #(when (:observation/available? %)
                  (:place/id (:observation/place %))))
         (latest-availability town citizen #{:draw :forage} good)))
-
-(defn sleep
-  "Prune the citizen's superseded observations."
-  [town citizen]
-  (let [memory (observations town citizen)
-        latest (set (vals (latest-observations memory)))
-        superseded (remove latest memory)]
-    (d/db-with town
-               (mapv (fn [observation] [:db/retractEntity (:db/id observation)])
-                 superseded))))
