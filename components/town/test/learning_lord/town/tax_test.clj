@@ -75,6 +75,9 @@
     (is (= (- before 2000)
            (:household/coins (d/entity day-14 [:household/id :alice]))))
     (is (= 8000 (:town/treasury entity)))
+    (is (= -2000
+           (get-in (d/entity day-14 [:household/id :alice])
+                   [:household/receipts :wealth-tax])))
     (is (= day-14 repeated))))
 
 

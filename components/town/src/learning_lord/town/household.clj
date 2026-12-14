@@ -681,10 +681,11 @@
 (defn stock-target
   [town citizen]
   (some (fn [store]
-          (when (when-let [[direction] (transfer-plan town citizen store)]
-                  (or (= (:fixture/home store) (:citizen/home citizen))
-                      (= direction :withdraw)))
-            (stock-action town citizen store)))
+          (when-let [[direction good] (transfer-plan town citizen store)]
+            (when (or (= (:fixture/home store) (:citizen/home citizen))
+                      (= direction :withdraw))
+              (when-let [action (stock-action town citizen store)]
+                (cond-> action (= direction :store) (assoc :store good))))))
         (concat (stores town citizen)
                 (when (< (pack-kcal citizen) 2400)
                   (known-public-fixtures town citizen storage?)))))

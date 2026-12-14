@@ -1,7 +1,8 @@
 (ns learning-lord.town.tax
   (:require [datascript.core :as d]
             [learning-lord.town.goods :as goods]
-            [learning-lord.town.household :as household]))
+            [learning-lord.town.household :as household]
+            [learning-lord.town.report :as report]))
 
 (def taxable-goods (vec (sort (keys goods/grams))))
 
@@ -126,7 +127,7 @@
                              (share (effective town purse :wealth)))]
     (if (= coins left)
       town
-      (d/db-with town [[:db/add e :household/coins left]]))))
+      (d/db-with town [(report/payment purse {:wealth-tax (- left coins)})]))))
 
 (defn finish-day
   [town day]

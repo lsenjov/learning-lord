@@ -141,7 +141,9 @@
     (or (first (filter confirmed? choices))
         (first choices)
         (when (and (seq ranked) (not (blocked-station town citizen)))
-          {:activity :explore-commerce, :fallback :forage}))))
+          {:activity :explore-commerce,
+           :fallback :forage,
+           :purpose :work-travel}))))
 
 (defn- usable-workstation?
   [citizen fixture kind]

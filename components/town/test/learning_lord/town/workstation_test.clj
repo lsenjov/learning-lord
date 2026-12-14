@@ -2,6 +2,7 @@
   (:require [clojure.test :refer [deftest is]]
             [datascript.core :as d]
             [learning-lord.town.economy :as economy]
+            [learning-lord.town.report :as report]
             [learning-lord.town.interface :as town]))
 
 (defn- citizen [db id] (d/entity db [:citizen/id id]))
@@ -207,3 +208,17 @@
            (get-in (:citizen/discovered-places (citizen migrated :alice))
                    [:alice-loom :kind])))
     (is (nil? (d/entity (town/advance removed 1) [:place/id :alice-loom])))))
+
+(deftest waiting-at-a-loom-is-blocked-time
+  (let [db (loom-town true)
+        action (economy/decision db (citizen db :alice) 0 false)
+        ready (d/db-with db
+                         [{:place/id :alice-loom, :place/released-ms 500}
+                          {:citizen/id :alice,
+                           :citizen/action action,
+                           :citizen/position (:position action)}
+                          {:citizen/id :hugh, :citizen/wake-ms 60000}])
+        closed (report/finish-day (town/advance ready 1000) 1000)
+        summary (:yesterday (town/household-economy closed :alice))]
+    (is (= (/ 500 3600000) (:blocked summary) (:production summary)))
+    (is (zero? (:travel summary)))))

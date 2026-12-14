@@ -5,8 +5,10 @@
             [learning-lord.desktop.inspection :as inspection]
             [learning-lord.desktop.theme :as theme]
             [learning-lord.town.interface :as town])
-  (:import (java.awt BorderLayout Dimension)
-           (javax.swing Box BoxLayout JComponent JPanel)))
+  (:import
+    (java.awt BorderLayout Dimension GridBagConstraints GridBagLayout Insets)
+    (java.util Locale)
+    (javax.swing Box BoxLayout JComponent JPanel SwingConstants)))
 
 (defn- title
   [value]
@@ -65,6 +67,58 @@
 
 (defn- lines [strings] (apply stack (map line strings)))
 
+(def ^:private economy-rows
+  [["Coins"] ["Goods sold" :sales :coins] ["Commissions" :commissions :coins]
+   ["Revenue tax" :revenue-tax :coins]
+   ["Production materials" :materials :coins]
+   ["Net production income" :production-income :coins] ["Food" :food :coins]
+   ["Clothing" :clothing :coins] ["Construction" :construction :coins]
+   ["Wealth tax" :wealth-tax :coins] ["Net cash flow" :cash-flow :coins]
+   ["Hours"] ["Production" :production] ["Travel and shopping" :travel]
+   ["Blocked" :blocked] ["Idle" :idle] ["Available" :available]
+   ["Utilisation" :utilisation :percent] ["Hourly return (coins)"]
+   ["Productive" :productive-rate] ["Effective" :effective-rate]])
+
+(defn- economy-value
+  [value kind]
+  (if (nil? value)
+    "-"
+    (case kind
+      :coins (amount value)
+      :percent (String/format Locale/ROOT
+                              "%.1f%%"
+                              (object-array [(* 100.0 (double value))]))
+      (String/format Locale/ROOT "%.2f" (object-array [(double value)])))))
+
+(defn- economy-view
+  [{:keys [days yesterday rolling]}]
+  (let [table (doto (JPanel. (GridBagLayout.)) (.setOpaque false))
+        period (str days (if (= days 1) " day" " days"))
+        rows (for [[label key kind] economy-rows]
+               (if key
+                 [label (economy-value (key yesterday) kind)
+                  (economy-value (key rolling) kind)]
+                 [label]))
+        rows (cons ["Household economy" "Yesterday" period] rows)]
+    (doseq [[row cells] (map-indexed vector rows)
+            :let [header? (or (zero? row) (= 1 (count cells)))]
+            [column text] (map-indexed vector cells)]
+      (let [constraints (GridBagConstraints.)
+            cell (line text)]
+        (set! (.gridx constraints) column)
+        (set! (.gridy constraints) row)
+        (set! (.weightx constraints) (if (zero? column) 1.0 0.0))
+        (set! (.fill constraints) GridBagConstraints/HORIZONTAL)
+        (set! (.insets constraints) (Insets. (if header? 5 0) 0 0 8))
+        (when header?
+          (.setForeground cell theme/russet)
+          (.setFont cell
+                    (.deriveFont (theme/font 14) (int java.awt.Font/BOLD))))
+        (when (pos? column) (.setHorizontalAlignment cell SwingConstants/RIGHT))
+        (.add table cell constraints)))
+    (.setMaximumSize table (Dimension. 360 (.height (.getPreferredSize table))))
+    table))
+
 (defn- order-text
   [{:keys [kind carpenter coins]}]
   (str (title (or kind :bed))
@@ -76,10 +130,12 @@
 
 (defn- shared-view
   [house home]
-  (let [{:keys [coins inventory needs needs-bed? bed-site order bed-order]}
+  (let [{:keys [coins inventory needs needs-bed? bed-site order bed-order
+                economy]}
           house]
     (stack
       (line (str coins " shared coins"))
+      (economy-view economy)
       (when needs-bed?
         (line (if bed-site "Needs another bed" "No room for another bed")))
       (lines (map #(str "Needs a " (name %)) (remove #{:bed} needs)))
@@ -221,8 +277,10 @@
                {:arms arms,
                 :id id,
                 :members members,
-                :house (or house
-                           {:coins (get (town/household-balances db) id 0)}),
+                :house (assoc (or house
+                                  {:coins
+                                     (get (town/household-balances db) id 0)})
+                         :economy (town/household-economy db id)),
                 :home (when (:home house) (town/room-layout db (:home house)))})
           :else {:arms arms, :groups (sort-by key groups)})))
 

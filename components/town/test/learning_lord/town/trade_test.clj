@@ -2,6 +2,7 @@
   (:require [clojure.test :refer [deftest is]]
             [datascript.core :as d]
             [learning-lord.town.trade :as trade]
+            [learning-lord.town.tax :as tax]
             [learning-lord.town.memory :as memory]))
 
 (defn- citizen [town id] (d/entity town [:citizen/id id]))
@@ -12,9 +13,10 @@
   []
   (d/db-with (d/empty-db {:citizen/id {:db/unique :db.unique/identity},
                           :household/id {:db/unique :db.unique/identity},
+                          :town/id {:db/unique :db.unique/identity},
                           :place/id {:db/unique :db.unique/identity},
                           :observation/citizen {:db/valueType :db.type/ref}})
-             [{:household/id :farmer, :household/coins 10000}
+             [{:town/id :town} {:household/id :farmer, :household/coins 10000}
               {:household/id :weaver, :household/coins 10000}
               {:citizen/id :farmer,
                :citizen/household :farmer,
@@ -59,11 +61,26 @@
     (is (empty? (:citizen/inventory seller)))
     (is (= (+ 10000 amount) (coins result :farmer)))
     (is (= (- 10000 amount) (coins result :weaver)))
+    (is (= amount
+           (get-in (d/entity result [:household/id :farmer])
+                   [:household/receipts :sales])))
+    (is (= (- amount)
+           (get-in (d/entity result [:household/id :weaver])
+                   [:household/receipts :materials])))
     (is (= (/ amount 1000) (trade/remembered-price buyer :buy :flax)))
     (is (= (/ amount 1000) (trade/remembered-price seller :sell :flax)))
     (is (nil? (trade/decision result buyer 60000 :flax 1000)))
     (let [awake (trade/wake result buyer)]
       (is (trade/decision awake (citizen awake :weaver) 60000 :flax 1000)))))
+
+(deftest sale-records-gross-income-and-actual-revenue-tax
+  (let [result (haggle (tax/set-policy (fixture) :domain :revenue {:rate 25})
+                       140)
+        amount (:coins (first (trade/ledger result)))
+        seller (d/entity result [:household/id :farmer])]
+    (is (= amount (get-in seller [:household/receipts :sales])))
+    (is (= (- (long (/ amount 4)))
+           (get-in seller [:household/receipts :revenue-tax])))))
 
 (deftest failed-haggle
   (let [result (haggle (fixture) 18)

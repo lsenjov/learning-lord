@@ -6,7 +6,8 @@
             [learning-lord.town.household :as homes]
             [learning-lord.town.navigation :as navigation]
             [learning-lord.town.pricing :as pricing]
-            [learning-lord.town.production :as production]))
+            [learning-lord.town.production :as production]
+            [learning-lord.town.report :as report]))
 
 (def ^:private turn-ms 10000)
 (def ^:private talking-distance 2.0)
@@ -453,12 +454,12 @@
           (into transaction
                 (concat transfers
                         (when (not= (:db/id buyer-purse) (:db/id seller-purse))
-                          [{:db/id (:db/id buyer-purse),
-                            :household/coins (- (:household/coins buyer-purse)
-                                                amount)}
-                           {:db/id (:db/id seller-purse),
-                            :household/coins (+ (:household/coins seller-purse)
-                                                net)}])))))
+                          [(report/payment buyer-purse
+                                           {(report/purchase-kind good)
+                                              (- amount)})
+                           (report/payment seller-purse
+                                           {:sales amount,
+                                            :revenue-tax (- net amount)})])))))
       (d/db-with town transaction))))
 
 (defn- introduce

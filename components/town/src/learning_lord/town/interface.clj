@@ -6,6 +6,7 @@
             [learning-lord.town.household :as household]
             [learning-lord.town.inspection :as inspection]
             [learning-lord.town.memory :as memory]
+            [learning-lord.town.report :as report]
             [learning-lord.town.simulation :as simulation]
             [learning-lord.town.trade :as trade]))
 
@@ -22,6 +23,7 @@
 (def calendar-day simulation/calendar-day)
 (def peasants simulation/peasants)
 (def household-balances simulation/household-balances)
+(def household-economy report/household-economy)
 (def inspect-citizen simulation/inspect-citizen)
 (def explored-regions simulation/explored-regions)
 (def discovered-places simulation/discovered-places)

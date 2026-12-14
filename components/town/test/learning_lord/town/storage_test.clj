@@ -78,6 +78,7 @@
                            :citizen/position (:position action)}])
         result (household/transfer ready (person ready :joan) action)
         joan (person result :joan)]
+    (is (= :flax (:store action)))
     (is (= 500 (:flax (:citizen/inventory joan))))
     (is (= 800 (:flax (household/stock result joan))))
     (is (= 80 (:flax (household/stock-costs result joan))))

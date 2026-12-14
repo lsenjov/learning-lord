@@ -3,6 +3,8 @@
             [datascript.core :as d]
             [learning-lord.town.construction :as construction]
             [learning-lord.town.household :as household]
+            [learning-lord.town.tax :as tax]
+            [learning-lord.town.report :as report]
             [learning-lord.town.interface :as town]))
 
 (defn- citizen [db name] (d/entity db [:citizen/id name]))
@@ -53,7 +55,10 @@
 
 (deftest a-bed-commission-installs-and-settles-once
   (let [ready (d/db-with
-                (stocked-carpenter (needs-bed))
+                (tax/set-policy (stocked-carpenter (needs-bed))
+                                :domain
+                                :revenue
+                                {:rate 25})
                 (concat [{:citizen/id :thomas, :citizen/position [228.0 124.0]}]
                         (for [name [:alice :hugh :thomas]]
                           {:citizen/id name, :citizen/hydration [900 0]})))
@@ -74,6 +79,8 @@
         cancelled (town/advance other-bed 1000)]
     (is (= :build-bed (:kind (:citizen/action (citizen working :thomas)))))
     (is (= 19900 (:household/coins (purse working :alice))))
+    (is (= -100
+           (get-in (purse working :alice) [:household/receipts :construction])))
     (is (= 10000 (:household/coins (purse working :thomas))))
     (is (= 100 coins))
     (is (= 2 (planks waiting)))
@@ -83,12 +90,24 @@
     (doseq [db [completed later]]
       (is (= position (:place/position (d/entity db [:place/id bed]))))
       (is (= 19900 (:household/coins (purse db :alice))))
-      (is (= 10100 (:household/coins (purse db :thomas))))
+      (is (= 10075 (:household/coins (purse db :thomas))))
+      (is (= 100
+             (get-in (purse db :thomas) [:household/receipts :commissions])))
+      (is (= -25
+             (get-in (purse db :thomas) [:household/receipts :revenue-tax])))
       (is (zero? (planks db)))
       (is (nil? (order db)))
       (is (not (:household/needs-bed? (purse db :alice)))))
+    (let [closed (report/finish-day completed (town/time-ms completed))
+          summary (:yesterday (town/household-economy closed :thomas))]
+      (is (= 2 (:production summary)))
+      (is (= 1/60 (:blocked summary))))
     (is (nil? (order cancelled)))
     (is (= 20000 (:household/coins (purse cancelled :alice))))
+    (is (= 0
+           (get-in (purse cancelled :alice)
+                   [:household/receipts :construction]
+                   0)))
     (is (= 10000 (:household/coins (purse cancelled :thomas))))
     (is (= 2 (planks cancelled)))))
 

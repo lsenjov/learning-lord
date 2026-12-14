@@ -7,6 +7,7 @@
             [learning-lord.town.pricing :as pricing]
             [learning-lord.town.production :as production]
             [learning-lord.town.room :as room]
+            [learning-lord.town.report :as report]
             [learning-lord.town.trade :as trade]
             [learning-lord.town.workload :as workload]))
 
@@ -201,10 +202,9 @@
                       :ordered-ms time
                       :object id)]
         (d/db-with town
-                   [{:db/id (:db/id purse),
-                     :household/coins (- (:household/coins purse) coins),
-                     (order-attribute kind) (cond-> project
-                                              (= :bed kind) (assoc :bed id))}]))
+                   [(assoc (report/payment purse {:construction (- coins)})
+                      (order-attribute kind)
+                        (cond-> project (= :bed kind) (assoc :bed id)))]))
       town)))
 
 (def commission-bed commission)
@@ -288,11 +288,10 @@
 
 (defn- cancel
   [town carpenter purse kind order time]
-  (let [attribute (order-attribute kind)]
-    [(d/db-with town
-                [(clear-action carpenter) [:db/retract (:db/id purse) attribute]
-                 [:db/add (:db/id purse) :household/coins
-                  (+ (:household/coins purse) (:coins order))]]) time]))
+  [(d/db-with town
+              [(clear-action carpenter)
+               [:db/retract (:db/id purse) (order-attribute kind)]
+               (report/payment purse {:construction (:coins order)})]) time])
 
 (defn step-purchase
   [town carpenter
@@ -355,8 +354,7 @@
         (buildings/install town (:household/home purse) object shell)
         (household/add-object town (:household/id purse) object kind position))
       [(clear-action carpenter) [:db/retract (:db/id purse) attribute]
-       [:db/add (:db/id payee) :household/coins
-        (+ (:household/coins payee) net)]
+       (report/payment payee {:commissions coins, :revenue-tax (- net coins)})
        {:db/id (:db/id carpenter),
         :citizen/inventory inventory,
         :citizen/costs costs}])))
@@ -394,7 +392,9 @@
                        (household/installation-blocker town furnished)))
             [(update-action town
                             carpenter
-                            (assoc action :complete-ms (+ time retry-ms))) time]
+                            (assoc action
+                              :waiting-for-site? true
+                              :complete-ms (+ time retry-ms))) time]
             [(finish town carpenter purse kind order) time]))
       delivering?
         (let [target (or work-target (work-position town kind position))]

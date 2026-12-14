@@ -12,6 +12,7 @@
             [learning-lord.town.economy :as economy]
             [learning-lord.town.trade :as trade]
             [learning-lord.town.workload :as workload]
+            [learning-lord.town.report :as report]
             [learning-lord.town.world :as world]))
 
 (defn dimensions [town] (:town/dimensions (d/entity town [:town/id :town])))
@@ -370,7 +371,9 @@
         (or (when (and (= :water (:job dry-field))
                        (= 0 (first (:priority dry-field))))
               (when-let [target (explore-target town citizen position)]
-                (assoc target :activity :seeking-water)))
+                (assoc target
+                  :activity :seeking-water
+                  :purpose :work-travel)))
             job)))))
 
 (defn- return-home
@@ -425,7 +428,7 @@
                 (case activity
                   :explore-forest
                     (when-let [target (explore-target town citizen position)]
-                      [:exploring target])
+                      [:exploring (assoc target :purpose :work-travel)])
                   :explore-commerce
                     (if-let [target (explore-target town citizen position)]
                       [:exploring (assoc target :purpose (:purpose action))]
@@ -805,35 +808,71 @@
                                            well
                                            (partial travel-ms room)))))))))
 
+(defn- report-category
+  [citizen activity blocked-reason]
+  (let [{:keys [complete-ms good fetch store position waiting-for-site?]}
+          (:citizen/action citizen)]
+    (case activity
+      :idle (if blocked-reason :blocked :idle)
+      (:farm :craft :build-bed :build-object)
+        (cond waiting-for-site? :blocked
+              complete-ms :production
+              (and (= :craft activity) (= position (:citizen/position citizen)))
+                :blocked
+              :else :travel)
+      (:shopping :collect)
+        (if (= :materials (report/purchase-kind good)) :travel :personal)
+      :household-stock
+        (if (or store (and fetch (= :materials (report/purchase-kind fetch))))
+          :travel
+          :personal)
+      (:buying-planks :work-travel) :travel
+      :personal)))
+
 (defn- track-time
   [town citizen start end activity]
-  (cond (= :carpenter (:citizen/profession citizen))
-          (workload/record-time town
-                                citizen
-                                start
-                                end
-                                (case activity
-                                  (:build-bed :build-object :buying-planks)
-                                    :busy
-                                  :idle :idle
-                                  :personal))
-        (and (< start end)
-             (#{:farmer :weaver :woodcutter} (:citizen/profession citizen))
-             (household/managed? town citizen))
-          (growth/record-time
-            town
-            citizen
-            start
-            end
-            (case activity
-              (:farm :craft :shopping :collect :household-stock) :busy
-              :idle (or (when-not (household/provisioner? town citizen)
-                          (if (= :farmer (:citizen/profession citizen))
-                            (when (blocked-field? town citizen start) :field)
-                            (economy/blocked-station town citizen)))
-                        :idle)
-              :personal))
-        :else town))
+  (let [profession (:citizen/profession citizen)
+        capacity? (and (< start end)
+                       (:citizen/household citizen)
+                       (#{:farmer :weaver :woodcutter} profession))
+        managed-work? (and capacity? (household/managed? town citizen))
+        blocked-reason (when (and capacity?
+                                  (= :idle activity)
+                                  (not (if managed-work?
+                                         (household/provisioner? town citizen)
+                                         (:citizen/restocking? citizen))))
+                         (if (= :farmer profession)
+                           (when (blocked-field? town citizen start) :field)
+                           (economy/blocked-station town citizen)))
+        town (if (and (:citizen/household citizen) (< start end))
+               (report/record-time
+                 town
+                 citizen
+                 start
+                 end
+                 (report-category citizen activity blocked-reason))
+               town)]
+    (cond (= :carpenter profession)
+            (workload/record-time town
+                                  citizen
+                                  start
+                                  end
+                                  (case activity
+                                    (:build-bed :build-object :buying-planks)
+                                      :busy
+                                    :idle :idle
+                                    :personal))
+          managed-work? (growth/record-time town
+                                            citizen
+                                            start
+                                            end
+                                            (case activity
+                                              (:farm :craft :shopping
+                                                     :collect :household-stock)
+                                                :busy
+                                              :idle (or blocked-reason :idle)
+                                              :personal))
+          :else town)))
 
 (defn- forage-batch [started time] (inc (quot (- time started) food/batch-ms)))
 
@@ -1059,7 +1098,8 @@
        (and (> stop start) (zero? (mod (civil-time-ms stop) day-ms)))
          (-> (workload/finish-day stop)
              (growth/finish-day stop)
-             (tax/finish-day (dec (calendar-day stop))))) stop]))
+             (tax/finish-day (dec (calendar-day stop)))
+             (report/finish-day stop))) stop]))
 
 (defn- migrate-food
   [town citizens start]
