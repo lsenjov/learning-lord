@@ -4,6 +4,7 @@
             [learning-lord.town.construction :as construction]
             [learning-lord.town.household :as household]
             [learning-lord.town.tax :as tax]
+            [learning-lord.town.trade :as trade]
             [learning-lord.town.report :as report]
             [learning-lord.town.interface :as town]))
 
@@ -186,6 +187,28 @@
     (is (zero? (planks later)))
     (is (= 10000 (:household/coins (purse later :thomas))))
     (is (not-any? #(= :planks (:good %)) (town/ledger later)))))
+
+(deftest cancelling-a-commission-preserves-the-interrupted-inquiry
+  (let [talking (town/advance (ready-market) 156000)
+        action (:citizen/action (citizen talking :thomas))
+        later (-> talking
+                  (town/add-bed :alice :gift [227.0 100.0])
+                  (town/advance 1000))
+        entries (filter #(= :planks (:good %)) (town/ledger later))
+        accounts (fn [id]
+                   (filter #(= :planks (:memory/good %))
+                     (:memory/_citizen (citizen later id))))]
+    (is (seq (:turns action)))
+    (is (= [:cancelled] (mapv :outcome entries)))
+    (is (= (:turns action) (:turns (first entries))))
+    (doseq [id [:agnes :thomas]]
+      (is (= [:cancelled] (mapv :memory/outcome (accounts id))))
+      (is (= (:coins (first (:turns action)))
+             (:coins (:memory/last-ask (first (accounts id)))))))
+    (is (nil? (trade/latest-asking-price (citizen later :thomas) :planks)))
+    (is (nil? (order later)))
+    (is (= 20000 (:household/coins (purse later :alice))))
+    (is (zero? (planks later)))))
 
 (deftest non-bed-projects-use-generic-orders
   (let [ready (d/db-with (stocked-for (town/initial-town) 5)

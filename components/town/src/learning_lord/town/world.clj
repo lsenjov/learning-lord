@@ -8,7 +8,7 @@
 (declare initial-land-grants)
 
 (def ^:private schema
-  (merge memory/summary-schema
+  (merge memory/schema
          {:town/id {:db/unique :db.unique/identity},
           :household/id {:db/unique :db.unique/identity},
           :citizen/id {:db/unique :db.unique/identity},

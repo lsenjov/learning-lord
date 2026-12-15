@@ -173,7 +173,7 @@
 
 (deftest town-created-before-consolidation-keeps-its-history
   (let [db (evening)
-        old-schema (apply dissoc (d/schema db) (keys memory/summary-schema))
+        old-schema (apply dissoc (d/schema db) (keys memory/schema))
         before (d/db-with (d/with-schema db old-schema)
                           [(water-observation (dec bedtime) true)
                            (water-observation bedtime false)])

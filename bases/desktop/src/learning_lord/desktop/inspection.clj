@@ -23,7 +23,8 @@
 (def ^:private failures
   [[:rejected "No agreement on price"] [:out-of-stock "Out of stock"]
    [:unaffordable "Unaffordable"] [:lost-contact "Lost contact"]
-   [:unavailable-at-settlement "Unavailable at settlement"]])
+   [:unavailable-at-settlement "Unavailable at settlement"]
+   [:cancelled "Cancelled"]])
 
 (def ^:private range-color (Color. 48 92 101))
 (def ^:private average-color (Color. 151 57 32))

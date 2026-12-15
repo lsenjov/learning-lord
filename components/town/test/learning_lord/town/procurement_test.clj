@@ -49,6 +49,8 @@
 (deftest commissions-bed-before-buying-planks-at-the-locked-quote
   (let [ordered (commissioned-bed 0 0)
         quote (:household/bed-order (household ordered :alice))
+        started (:started-ms (:citizen/action
+                               (citizen (town/advance ordered 10000) :thomas)))
         completed (town/advance ordered 10800000)
         deal (first (plank-deals completed))
         bed (d/entity completed [:place/id (:bed quote)])]
@@ -60,6 +62,15 @@
     (testing
       "A higher supplier price reduces earnings without repricing the order"
       (is (= [:agnes 2 28] ((juxt :seller :quantity :coins) deal)))
+      (let [purchase (first (filter #(= :planks (:memory/good %))
+                              (:memory/_citizen (citizen completed :thomas))))]
+        (is (= :commission (:memory/purpose purchase)))
+        (is (= (:object quote) (:memory/commission purchase)))
+        (is (pos? (:memory/travel-ms purchase)))
+        (is (= (:time-ms deal)
+               (+ started
+                  (:memory/travel-ms purchase)
+                  (:memory/negotiation-ms purchase)))))
       (is (= 19900 (:household/coins (household completed :alice))))
       (is (= :bed (:place/kind bed)))
       (is (= 10072 (:household/coins (household completed :thomas))))

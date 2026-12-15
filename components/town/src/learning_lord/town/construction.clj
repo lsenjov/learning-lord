@@ -297,14 +297,15 @@
   [town carpenter
    {:keys [commission customer wanted unit-price-limit], :as action} time end]
   (let [purse (when customer (d/entity town [:household/id customer]))
-        {:keys [kind], :as project} (order purse)]
+        {:keys [kind], :as project} (order purse)
+        interrupted #(trade/cancel-inquiry town carpenter action time)]
     (cond (or (not project)
               (not= commission (:object project))
               (not= (:citizen/id carpenter) (:carpenter project))
               (not= wanted (missing-planks town carpenter project)))
-            [(d/db-with town [(clear-action carpenter)]) time]
+            [(d/db-with (interrupted) [(clear-action carpenter)]) time]
           (not (and (needed? purse project) (valid-site? town purse project)))
-            (cancel town carpenter purse kind project time)
+            (cancel (interrupted) carpenter purse kind project time)
           :else (let [[after stop] (trade/step town
                                                carpenter
                                                action

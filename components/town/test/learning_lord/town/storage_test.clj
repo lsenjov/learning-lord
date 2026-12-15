@@ -47,6 +47,19 @@
                               300000
                               simulation/move-towards)]
     (is (= :collect (:kind action)))
+    (let [purchase (:citizen/collection-memory buyer)
+          after (person done :alice)
+          memory (d/entity done (:db/id purchase))]
+      (is (= [1200 600 600 600]
+             ((juxt :memory/wanted :memory/offered
+                    :memory/negotiated :memory/purchased)
+               purchase)))
+      (is (nil? (:memory/collection-ms purchase)))
+      (is (= (- t (:memory/occurred-ms purchase))
+             (:memory/collection-ms memory)))
+      (is (pos? (:memory/collection-ms memory)))
+      (is (nil? (:citizen/collection-memory after)))
+      (is (= 1 (count (:memory/_citizen after)))))
     (let [gross (:coins (first (town/ledger paid)))
           tax (quot gross 10)]
       (is (pos? tax))

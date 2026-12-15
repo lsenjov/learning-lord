@@ -1,5 +1,6 @@
 (ns learning-lord.town.trade
   (:require [learning-lord.town.tax :as tax]
+            [learning-lord.town.trade-experience :as experience]
             [datascript.core :as d]
             [learning-lord.town.food :as food]
             [learning-lord.town.goods :as goods]
@@ -77,17 +78,7 @@
   [citizen seller good]
   (get-in (:citizen/trade-memory citizen) [:quotes [seller good]]))
 
-(defn latest-asking-price
-  [citizen good]
-  ;; Quote observations store the listener's role, so a buyer heard the
-  ;; seller's ask.
-  (when-let [quote (reduce memory/newer
-                     nil
-                     (filter #(and (= :trade-quote (:observation/activity %))
-                                   (= :buyer (:observation/speaker-role %))
-                                   (= good (:observation/good %)))
-                       (:observation/_citizen citizen)))]
-    (/ (:observation/coins quote) (:observation/quantity quote))))
+(def latest-asking-price experience/latest-asking-price)
 
 (defn failed-final-price
   [citizen good]
@@ -192,7 +183,7 @@
           (when (pos? (food/kcal-per-unit good)) :farmer)))))
 
 (defn decision
-  [town citizen _time good quantity]
+  [town citizen time good quantity]
   (when (and (pos? quantity)
              (pos? (goods/pack-space citizen good))
              (supplier-profession good))
@@ -244,9 +235,12 @@
                                        #(str (or (:seller %) (:workshop %))))
                                  (concat contacts locations strangers)))]
       (when target
-        (merge
-          target
-          {:kind :trade, :activity :shopping, :good good, :wanted quantity})))))
+        (merge target
+               {:kind :trade,
+                :activity :shopping,
+                :good good,
+                :wanted quantity,
+                :started-ms time})))))
 
 (defn- remember
   [citizen other]
@@ -312,54 +306,38 @@
                 {:db/id (:db/id citizen), :citizen/action action}
                 [:db/retract (:db/id citizen) :citizen/action])]))
 
-(defn- lot-baseline
-  [citizen side good quantity]
-  (* quantity (expected-price citizen side good)))
-
 (defn- stock-hours
   [good quantity]
   (if-let [yield (food/harvest good)]
     (/ quantity (* 4 yield))
     (production/stock-hours good quantity)))
 
-(defn- trade-observations
-  [buyer seller seller-id good quantity turns sale]
-  (let [participants {:buyer buyer, :seller seller}
-        quote-observations
-          (for [{:keys [side coins time-ms final?]} turns
-                :when coins
-                :let [other-side ({:buyer :seller, :seller :buyer} side)
-                      speaker
-                        (if (= :seller side) seller-id (:citizen/id buyer))
-                      listener (participants other-side)]
-                :when listener]
-            {:observation/citizen (:db/id listener),
-             :observation/activity :trade-quote,
-             :observation/key [:trade-quote other-side speaker good],
-             :observation/good good,
-             :observation/speaker-role other-side,
-             :observation/partner speaker,
-             :observation/quantity quantity,
-             :observation/coins coins,
-             :observation/final? (boolean final?),
-             :observation/time-ms time-ms})
-        sale-observations (when sale
-                            (for [[side trader partner] [[:buy buyer seller]
-                                                         [:sell seller buyer]]]
-                              {:observation/citizen (:db/id trader),
-                               :observation/activity :trade-sale,
-                               :observation/key [:trade-sale side good],
-                               :observation/good good,
-                               :observation/role side,
-                               :observation/partner (:citizen/id partner),
-                               :observation/quantity quantity,
-                               :observation/coins (:coins sale),
-                               :observation/time-ms (:time-ms sale)}))]
-    (concat quote-observations sale-observations)))
+(defn- ledger-entry
+  [buyer seller-id {:keys [good quantity turns]} time outcome]
+  {:buyer (:citizen/id buyer),
+   :seller seller-id,
+   :good good,
+   :quantity quantity,
+   :time-ms time,
+   :turns turns,
+   :outcome outcome})
+
+(defn cancel-inquiry
+  "Retain a conversation cut short by cancellation without revising either price."
+  [town buyer {:keys [seller next-turn inquiry], :as action} time]
+  (if (and next-turn (not= :introduction inquiry))
+    (d/db-with (memory/with-schema town)
+               (experience/transaction
+                 buyer
+                 (d/entity town [:citizen/id seller])
+                 action
+                 (ledger-entry buyer seller action time :cancelled)))
+    town))
 
 (defn- close-trade
   [town buyer seller action time outcome]
-  (let [{:keys [good quantity turns workshop]} action
+  (let [town (memory/with-schema town)
+        {:keys [good quantity turns workshop]} action
         amount (:coins (last (filter :coins turns)))
         buyer-purse (household town buyer)
         seller-purse (household town seller)
@@ -421,33 +399,24 @@
             sale? (update :pending-buyer-counters dissoc good)
             sale? (assoc-in [:expected :sell good]
                     (assoc deal :materials (materials seller good))))
-        transaction (cond-> [[:db/retract (:db/id buyer) :citizen/action]
-                             {:db/id (:db/id buyer),
-                              :citizen/trade-memory buyer-memory}
-                             {:trade/entry
-                                (cond-> {:buyer (:citizen/id buyer),
-                                         :seller seller-id,
-                                         :good good,
-                                         :quantity quantity,
-                                         :time-ms time,
-                                         :turns turns,
-                                         :outcome (if (and (= :accepted outcome)
-                                                           (not sale?))
-                                                    :unavailable-at-settlement
-                                                    outcome)}
-                                  sale? (assoc :coins
-                                          amount :sold-out?
-                                          sold-out?))}]
-                      contact? (conj {:db/id (:db/id seller),
-                                      :citizen/trade-memory seller-memory}))
-        transaction (into transaction
-                          (trade-observations buyer
-                                              seller
-                                              seller-id
-                                              good
-                                              quantity
-                                              turns
-                                              (when sale? deal)))]
+        result (if (and (= :accepted outcome) (not sale?))
+                 :unavailable-at-settlement
+                 outcome)
+        entry (cond-> (ledger-entry buyer seller-id action time result)
+                sale? (assoc :coins
+                        amount :sold-out?
+                        sold-out?))
+        transaction (into
+                      (cond-> [[:db/retract (:db/id buyer) :citizen/action]
+                               {:db/id (:db/id buyer),
+                                :citizen/trade-memory buyer-memory}]
+                        contact? (conj {:db/id (:db/id seller),
+                                        :citizen/trade-memory seller-memory}))
+                      ;; Losing contact during an introduction is logged,
+                      ;; but neither party has discussed a trade yet.
+                      (if (= :introduction (:inquiry action))
+                        [{:trade/entry entry}]
+                        (experience/transaction buyer seller action entry)))]
     (if sale?
       (let [[town net] (tax/collect-revenue town seller amount)
             held (get (inventory buyer) good 0)
@@ -527,8 +496,15 @@
          basis :costs,
          chest :chest}
           (sale-stock town seller good :choose)
-        action (assoc action :chest chest)
         offered (min wanted stock (goods/pack-space buyer good))
+        sell-unit (expected-price seller :sell good)
+        buy-unit (expected-price buyer :buy good)
+        action (assoc action
+                 :chest chest
+                 :offered offered
+                 :contact-ms time
+                 :sell-unit sell-unit
+                 :buy-unit buy-unit)
         coins (or (:household/coins (household town buyer)) 0)
         scarce? (< (stock-hours good stock) 4)
         share (tax/revenue-share town seller)
@@ -540,8 +516,7 @@
                    (pricing/seller-floor inventory-for-sale basis good quantity)
                    share)
                  (if scarce?
-                   (long (Math/ceil
-                           (double (lot-baseline seller :sell good quantity))))
+                   (long (Math/ceil (double (* sell-unit quantity))))
                    0)))
         quantity
           (if (pos? share) (affordable-quantity minimum-price offered coins) 0)]
@@ -569,8 +544,8 @@
                                                              (or (ceiling-fn
                                                                    quantity)
                                                                  0)))))
-                      sell-baseline (lot-baseline seller :sell good quantity)
-                      buy-baseline (lot-baseline buyer :buy good quantity)
+                      sell-baseline (* sell-unit quantity)
+                      buy-baseline (* buy-unit quantity)
                       ask (pricing/starting-ask
                             sell-baseline
                             minimum
@@ -731,29 +706,25 @@
         seen? (and seller-position
                    (<= (navigation/distance buyer-position seller-position) 84)
                    (navigation/direct? room buyer-position seller-position))]
-    (cond
-      (same-household? buyer seller) [(miss town buyer action) time]
-      (and next-turn (not seen?)) [(close-trade town
-                                                buyer
-                                                (when seller-position seller)
-                                                action
-                                                time
-                                                :lost-contact) time]
-      next-turn
-        (let [action (assoc action :observed-position seller-position)
-              route (navigation/route room buyer-position seller-position)
-              moved (if route
-                      (move-towards town
-                                    buyer
-                                    route
-                                    (navigation/approach-distance
-                                      buyer-position
-                                      route
-                                      talking-distance)
-                                    (- stop time))
-                      town)
-              buyer (d/entity moved (:db/id buyer))]
-          [(cond (not (in-talking-range? room
+    (cond (same-household? buyer seller) [(miss town buyer action) time]
+          (and next-turn (not seen?))
+            [(close-trade town buyer seller action time :lost-contact) time]
+          next-turn
+            (let [action (assoc action :observed-position seller-position)
+                  route (navigation/route room buyer-position seller-position)
+                  moved (if route
+                          (move-towards town
+                                        buyer
+                                        route
+                                        (navigation/approach-distance
+                                          buyer-position
+                                          route
+                                          talking-distance)
+                                        (- stop time))
+                          town)
+                  buyer (d/entity moved (:db/id buyer))]
+              [(cond
+                 (not (in-talking-range? room
                                          (:citizen/position buyer)
                                          seller-position))
                    (close-trade moved buyer seller action stop :lost-contact)
@@ -767,10 +738,11 @@
                        :introduction (introduce moved buyer seller)
                        nil (take-turn moved buyer seller action stop)
                        (close-trade moved buyer seller action stop inquiry))))
-           stop])
-      (and seen? (in-talking-range? room buyer-position seller-position))
-        [(begin town buyer seller action time ceiling-fn) time]
-      :else (if-let [other (when-not (:seller action)
+               stop])
+          (and seen? (in-talking-range? room buyer-position seller-position))
+            [(begin town buyer seller action time ceiling-fn) time]
+          :else
+            (if-let [other (when-not (:seller action)
                              (nearby-contact town room buyer action))]
               [(begin town buyer other action time ceiling-fn) time]
               (let [destination (if seen? seller-position position)
@@ -803,12 +775,13 @@
                                                  quantity
                                                  coins)]
               [(d/db-with town
-                          [[:db/retract (:db/id buyer) :citizen/action]
-                           {:db/id (:db/id buyer),
-                            :citizen/inventory stock,
-                            :citizen/costs costs}
-                           {:db/id (:db/id store),
-                            :chest/reserved-grams
-                              (- (:chest/reserved-grams store)
-                                 (* quantity (goods/grams good)))}]) time])
+                          (into [[:db/retract (:db/id buyer) :citizen/action]
+                                 {:db/id (:db/id buyer),
+                                  :citizen/inventory stock,
+                                  :citizen/costs costs}
+                                 {:db/id (:db/id store),
+                                  :chest/reserved-grams
+                                    (- (:chest/reserved-grams store)
+                                       (* quantity (goods/grams good)))}]
+                                (experience/collection buyer time))) time])
           :else (move-towards town buyer approach time end))))

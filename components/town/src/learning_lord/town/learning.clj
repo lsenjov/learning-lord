@@ -82,7 +82,7 @@
 
 (defn start
   [town citizen time civil-time]
-  (let [town (memory/with-summary-schema town)
+  (let [town (memory/with-schema town)
         id (:citizen/id citizen)
         context {:citizen id,
                  :household (:citizen/household citizen),
