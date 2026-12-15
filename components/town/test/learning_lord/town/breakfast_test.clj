@@ -168,3 +168,59 @@
     (is (= {}
            (get-in (town/inspect-citizen served :alice) [:household :inventory])
            (get-in (town/inspect-citizen served :alice) [:household :costs])))))
+
+(deftest breakfast-conversation-starts-at-service-and-costs-no-extra-time
+  (let [base (ready {:roots 1200} {} {})
+        db (d/db-with base
+                      [{:db/id "interaction", :trade/entry {:time-ms 1}}
+                       {:memory/type :trade,
+                        :memory/interaction "interaction",
+                        :memory/citizen [:citizen/id :alice],
+                        :memory/trade-at [(:db/id (first (people base))) 1],
+                        :memory/originator :alice,
+                        :memory/partner :will,
+                        :memory/good :flax,
+                        :memory/role :buyer,
+                        :memory/outcome :out-of-stock,
+                        :memory/occurred-ms 1}])
+        meal (town/advance db 60000)
+        history (town/conversations meal :hugh)
+        {:keys [start-ms end-ms id subject]} (first history)
+        served (first (field meal :citizen/action))
+        finish (:complete-ms served)]
+    (is (= 1 (count history)))
+    (is (= "Breakfast" subject))
+    (is (= (:serve-ms served) start-ms))
+    (is (= 20000 (- end-ms start-ms)))
+    (is (= [:alice :hugh] (mapv :speaker (:turns (town/conversation meal id)))))
+    (is (= (+ start-ms (* 15 minute-ms)) finish))
+    (is (not (breakfast? (town/advance meal (- finish (town/time-ms meal))))))))
+
+(deftest a-turn-finishing-as-breakfast-ends-is-complete
+  (let [base (ready {:roots 1200} {} {})
+        alice (:db/id (first (people base)))
+        db (d/db-with base
+                      (mapcat (fn [time]
+                                (let [id (str "purchase-" time)]
+                                  [{:db/id id, :trade/entry {:time-ms time}}
+                                   {:memory/type :trade,
+                                    :memory/interaction id,
+                                    :memory/citizen alice,
+                                    :memory/trade-at [alice time],
+                                    :memory/originator :alice,
+                                    :memory/partner :will,
+                                    :memory/good :flax,
+                                    :memory/role :buyer,
+                                    :memory/outcome :out-of-stock,
+                                    :memory/occurred-ms time}]))
+                        (range 90)))
+        meal (town/advance db minute-ms)
+        finish (:complete-ms (first (field meal :citizen/action)))
+        done (town/advance meal (- finish (town/time-ms meal)))
+        history (town/conversation done
+                                   (:id (first (town/conversations done
+                                                                   :alice))))]
+    (is
+      (= 90 (count (:turns history)) (count (get-in history [:learned :hugh]))))
+    (is (= finish (:end-ms history) (:time-ms (peek (:turns history)))))
+    (is (= "Breakfast ended." (:end-reason history)))))

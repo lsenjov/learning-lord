@@ -4,6 +4,7 @@
             [learning-lord.town.growth :as growth]
             [datascript.core :as d]
             [learning-lord.town.construction :as construction]
+            [learning-lord.town.conversation :as conversation]
             [learning-lord.town.food :as food]
             [learning-lord.town.learning :as learning]
             [learning-lord.town.memory :as memory]
@@ -169,7 +170,9 @@
                :energy-kcal (food/energy-kcal (energy-deadline town citizen)
                                               time),
                :thirsty? (<= ml thirsty-water-ml),
-               :activity (:citizen/activity citizen :idle)}))
+               :activity (if (:citizen/stopped-to-talk? citizen)
+                           :talking
+                           (:citizen/activity citizen :idle))}))
       (entities town :citizen/id))))
 
 (defn explored-regions
@@ -252,6 +255,12 @@
              (< (:citizen/last-bedtime-ms citizen -1) due))
       due
       (+ due day-ms))))
+
+(defn- urgent?
+  [town citizen time]
+  (or (>= time (thirst-time citizen time))
+      (>= time (energy-deadline town citizen))
+      (>= time (sleep-deadline citizen time))))
 
 (defn inspect-citizen
   [town name]
@@ -764,10 +773,11 @@
                         changes
                         residents
                         served)]
-          (household/record-shortage (d/db-with town changes)
-                                     household-id
-                                     missing
-                                     (calendar-day serve-ms)))
+          (-> (d/db-with town changes)
+              (household/record-shortage household-id
+                                         missing
+                                         (calendar-day serve-ms))
+              (conversation/breakfast members serve-ms)))
         (cancel-breakfast town residents)))))
 
 (defn- serve-breakfasts
@@ -893,6 +903,9 @@
                                        [[:db/retract entity-id
                                          :citizen/wake-ms]])]
                   (recur (trade/wake awake (d/entity awake entity-id)) time))
+        (and (:citizen/stopped-to-talk? citizen)
+             (not (urgent? town citizen time)))
+          (track-time town citizen time end :talking)
         action
           (let [[next-town next-time]
                   (case (:kind action)
@@ -1058,8 +1071,9 @@
     arrivals))
 
 (defn- advance-to-event
-  [town citizens start end]
-  (let [walk (fn [stop]
+  [town citizens start end active]
+  (let [contact #(when (seq active) (conversation/first-contact % start))
+        walk (fn [stop]
                (reduce #(advance-citizen %1 %2 start stop)
                  (schedule-breakfasts town start stop)
                  citizens))
@@ -1067,12 +1081,14 @@
                    (sort-by
                      (juxt :v :e)
                      (d/datoms snapshot :aevt :citizen/sleep-arrival-ms)))]
-    ;; A later citizen can reach a bed earlier within the same movement
-    ;; slice.
+    ;; Movement order must not delay another citizen's sleep or a
+    ;; negotiation interrupting a conversation.
     (loop [stop end]
       (let [snapshot (walk stop)
             pending (arrivals snapshot)
-            earliest (:v (first pending))
+            earliest (if-let [meeting (contact snapshot)]
+                       (min meeting (:v (first pending) stop))
+                       (:v (first pending)))
             serving (reduce (fn [boundary {:keys [v]}]
                               (min boundary (:serve-ms v)))
                       stop
@@ -1084,7 +1100,7 @@
               :else
                 (let [snapshot-at-start (walk start)
                       immediate (arrivals snapshot-at-start)]
-                  (if (seq immediate)
+                  (if (or (seq immediate) (contact snapshot-at-start))
                     [(commit-sleep-arrivals snapshot-at-start immediate) start]
                     ;; An action can resolve differently when its slice
                     ;; shrinks.
@@ -1094,8 +1110,17 @@
 
 (defn- advance-slice
   [town citizens start end]
-  (let [[snapshot stop] (advance-to-event town citizens start end)]
-    [(cond-> (serve-breakfasts snapshot stop)
+  (let [active (conversation/active town)
+        ;; Walkers can leave earshot between fast-forward steps.
+        end (if (some #(get-in % [:v :walking?]) active)
+              (min end (+ start interval-ms))
+              end)
+        end (conversation/deadline town active start end false next-decision)
+        [snapshot stop] (advance-to-event town citizens start end active)
+        served (serve-breakfasts snapshot stop)]
+    [(cond-> (if (> stop start)
+               (conversation/advance served active stop urgent?)
+               (conversation/progress-active served active stop urgent?))
        (and (> stop start) (zero? (mod (civil-time-ms stop) day-ms)))
          (-> (workload/finish-day stop)
              (growth/finish-day stop)
@@ -1178,17 +1203,29 @@
       (reduce (fn [limit citizen]
                 (let [until (waiting-until start citizen)]
                   (if (<= until start) (reduced start) (min limit until))))
-        (min midnight (+ start quiet-window-ms))
+        (conversation/deadline town
+                               (conversation/active town)
+                               start
+                               (min midnight (+ start quiet-window-ms))
+                               true
+                               next-decision)
         (entities town :citizen/id)))))
 
 (defn- advance-residents
   [town start end]
   (let [citizens (mapv :db/id (entities town :citizen/id))]
     (loop [town (-> town
+                    memory/with-schema
                     world/with-workstations
                     (household/migrate-furniture-grid citizens)
                     (migrate-citizens citizens start)
-                    (migrate-food citizens start))
+                    (migrate-food citizens start)
+                    ;; Direct town edits can interrupt a conversation
+                    ;; before either participant spends another tick
+                    ;; talking.
+                    (conversation/progress-active (conversation/active town)
+                                                  start
+                                                  urgent?))
            time start]
       (if (= time end)
         town

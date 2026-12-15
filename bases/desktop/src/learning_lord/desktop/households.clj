@@ -1,6 +1,7 @@
 (ns learning-lord.desktop.households
   (:require [clojure.string :as str]
             [learning-lord.desktop.cartography :as cart]
+            [learning-lord.desktop.conversations :as conversations]
             [learning-lord.desktop.heraldry :as heraldry]
             [learning-lord.desktop.inspection :as inspection]
             [learning-lord.desktop.theme :as theme]
@@ -8,7 +9,7 @@
   (:import
     (java.awt BorderLayout Dimension GridBagConstraints GridBagLayout Insets)
     (java.util Locale)
-    (javax.swing Box BoxLayout JComponent JPanel SwingConstants)))
+    (javax.swing Box BoxLayout JComponent JPanel JTabbedPane SwingConstants)))
 
 (defn- title
   [value]
@@ -228,13 +229,19 @@
                   (.setText (buttons id) (household-text id members))))}))
 
 (defn- record-view
-  [{:keys [person id members arms]} navigate!]
+  [current-town {:keys [person id members arms]} navigate!]
   (let [buttons (mapv (fn [resident]
                         (theme/button (member resident)
                                       #(navigate! {:household id,
                                                    :name (:name resident)})))
                   members)
-        body (doto (JPanel. (BorderLayout.)) (.setOpaque false))]
+        body (doto (JPanel. (BorderLayout.)) (.setOpaque false))
+        tabs (when person (JTabbedPane.))
+        conversations-view (when person
+                             (conversations/panel current-town (:name person)))]
+    (when tabs
+      (.addTab tabs "Information" body)
+      (.addTab tabs "Conversations" (:panel conversations-view)))
     {:panel (stack (if person
                      (theme/button "Household" #(navigate! {:household id}))
                      (theme/button "Household register" #(navigate! {})))
@@ -247,7 +254,7 @@
                                       (str (title id) " household")))
                            BorderLayout/CENTER))
                    (apply stack buttons)
-                   body),
+                   (or tabs body)),
      :update! (fn [{:keys [house home members details]}]
                 (doseq [[button resident] (map vector buttons members)]
                   (.setText button (member resident)))
@@ -256,7 +263,10 @@
                       (if person (lines details) (shared-view house home))
                       BorderLayout/CENTER)
                 (.revalidate body)
-                (.repaint body))}))
+                (.repaint body)),
+     :refresh! (when conversations-view
+                 #(when (= 1 (.getSelectedIndex tabs))
+                    ((:refresh conversations-view))))}))
 
 (defn- display
   [db {id :household, citizen :name}]
@@ -289,6 +299,7 @@
   (let [pane (theme/scroll (JPanel.))
         previous (volatile! nil)
         update-view (volatile! nil)
+        refresh-view (volatile! nil)
         refresh (fn []
                   (let [data (display @current-town selection)]
                     (when (not= @previous data)
@@ -300,12 +311,14 @@
                                      (register-view (:groups data)
                                                     (:arms data)
                                                     navigate!)
-                                     (record-view data navigate!))]
+                                     (record-view current-town data navigate!))]
                           (.setViewportView pane (:panel view))
-                          (vreset! update-view (:update! view))))
+                          (vreset! update-view (:update! view))
+                          (vreset! refresh-view (:refresh! view))))
                       (@update-view data)
                       (vreset! previous data)
-                      nil)))]
+                      nil)
+                    (when @refresh-view (@refresh-view))))]
     (refresh)
     {:panel (doto (JPanel. (BorderLayout.))
               (.setPreferredSize (Dimension. 390 560))

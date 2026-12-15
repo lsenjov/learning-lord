@@ -43,6 +43,7 @@
   [details citizen role partner]
   (assoc details
     :memory/citizen (:db/id citizen)
+    :memory/trade-at [(:db/id citizen) (:memory/occurred-ms details)]
     :memory/originator (:citizen/id citizen)
     :memory/role role
     :memory/partner partner))

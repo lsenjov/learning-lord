@@ -288,7 +288,7 @@
 
 (defn approach-distance
   [from waypoints stop-distance]
-  (let [destination (peek waypoints)
+  (let [destination (or (peek waypoints) from)
         last-start (or (first (drop-while #(zero? (distance % destination))
                                           (rseq waypoints)))
                        from)

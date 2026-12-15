@@ -17,6 +17,9 @@
     (is (some (partial room/route layout (room/inner-door layout))
               (room/access-points layout bed)))))
 
+(deftest a-route-that-already-ends-here-needs-no-approach
+  (is (zero? (navigation/approach-distance [375.0 147.3264] [] 0))))
+
 (deftest walking-through-a-one-meter-door-and-passage
   (let [room (room/with-furniture {:bounds [0.0 0.0 3.0 5.0],
                                    :door [1.5 5.0],

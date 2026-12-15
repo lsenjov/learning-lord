@@ -11,8 +11,8 @@
             [learning-lord.town.production :as production]
             [learning-lord.town.report :as report]))
 
-(def ^:private turn-ms 10000)
-(def ^:private talking-distance 2.0)
+(def turn-ms 10000)
+(def talking-distance 2.0)
 (def ^:private arrival-tolerance 1e-8)
 (def ^:private speed-per-ms 0.0014)
 (def ^:private stock-floor-kcal 4800)
@@ -649,7 +649,7 @@
                                                (fnil conj #{})
                                                [(or workshop seller) good])}])))
 
-(defn- in-talking-range?
+(defn in-talking-range?
   [room first-position second-position]
   (and (<= (navigation/distance first-position second-position)
            (+ talking-distance arrival-tolerance))

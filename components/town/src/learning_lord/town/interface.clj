@@ -1,5 +1,6 @@
 (ns learning-lord.town.interface
   (:require [learning-lord.town.tax :as tax]
+            [learning-lord.town.conversation :as conversation]
             [learning-lord.town.land :as land]
             [learning-lord.town.treasury :as treasury]
             [learning-lord.town.settlement :as settlement]
@@ -26,6 +27,8 @@
 (def household-balances simulation/household-balances)
 (def household-economy report/household-economy)
 (def inspect-citizen simulation/inspect-citizen)
+(def conversations conversation/conversations)
+(def conversation conversation/conversation)
 (def explored-regions simulation/explored-regions)
 (def discovered-places simulation/discovered-places)
 (def set-well-water simulation/set-well-water)

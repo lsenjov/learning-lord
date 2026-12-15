@@ -1,0 +1,349 @@
+(ns learning-lord.town.conversation
+  "Only active conversations have state. Completed turns stand alone so
+  later changes to personal memories cannot rewrite a conversation."
+  (:require [clojure.string :as str]
+            [datascript.core :as d]
+            [learning-lord.town.calendar :as calendar]
+            [learning-lord.town.household :as household]
+            [learning-lord.town.navigation :as navigation]
+            [learning-lord.town.speech :as speech]
+            [learning-lord.town.trade :as trade]))
+
+(def ^:private cooldown-ms 3600000)
+(def ^:private opportunity-ms 10000)
+(def ^:private stationary-ms 60000)
+
+(defn- location-text
+  [{:keys [home landmark position]}]
+  (if-let [place (or home landmark)]
+    (-> (name place)
+        (str/replace #"-home$" "'s home")
+        (str/replace "-" " ")
+        str/capitalize)
+    (apply format "Outdoors at (%.1f, %.1f)" (map double position))))
+
+(defn- summary
+  [{:conversation/keys [participants start-ms end-ms kind location end-reason
+                        subject],
+    id :db/id}]
+  {:id id,
+   :participants participants,
+   :start-ms start-ms,
+   :end-ms end-ms,
+   :location (location-text location),
+   :status (if end-ms :finished :ongoing),
+   :subject (if (= :breakfast kind) "Breakfast" (speech/subject subject)),
+   :end-reason (case end-reason
+                 :left "They moved out of earshot."
+                 :urgent "Someone had a more pressing need."
+                 :trading "A negotiation began."
+                 :breakfast "Breakfast ended."
+                 :activity "They went back to what they were doing."
+                 :finished "They had nothing more to share."
+                 nil)})
+
+(defn conversations
+  [town citizen-id]
+  (->> (:conversation/_members (d/entity town [:citizen/id citizen-id]))
+       (sort-by :conversation/start-ms >)
+       (mapv summary)))
+
+(defn conversation
+  [town id]
+  (let [record (d/entity town id)]
+    (when (:conversation/start-ms record)
+      (let [turns (:conversation/turns record)]
+        (assoc (summary record)
+          :turns (mapv (fn [{:keys [speaker time-ms], :as turn}]
+                         {:speaker speaker,
+                          :time-ms time-ms,
+                          :text (speech/spoken turn time-ms)})
+                   turns)
+          :learned (reduce (fn [by-person turn]
+                             (reduce #(update %1 %2 conj (speech/learned turn))
+                               by-person
+                               (:learners turn)))
+                     (zipmap (:conversation/participants record) (repeat []))
+                     turns))))))
+
+(defn- pairs
+  [people]
+  (for [[person & others] (take-while seq (iterate next people))
+        other others]
+    [person other]))
+
+(defn- available?
+  [citizen]
+  (not (or (:citizen/wake-ms citizen)
+           (:citizen/conversation citizen)
+           (#{:sleeping :seeking-water :seeking-food}
+            (:citizen/activity citizen))
+           (= :breakfast (:kind (:citizen/action citizen))))))
+
+(defn- negotiating
+  [town]
+  (into #{}
+        (mapcat (fn [{:keys [e v]}]
+                  (when (:next-turn v)
+                    [(:citizen/id (d/entity town e)) (:seller v)])))
+        (d/datoms town :aevt :citizen/action)))
+
+(defn first-contact
+  "Return the first negotiation that interrupts a conversation in this slice."
+  [town start]
+  (reduce (fn [earliest {:keys [e v]}]
+            (let [{:keys [contact-ms seller next-turn]} v]
+              (if (and next-turn
+                       contact-ms
+                       (<= start contact-ms)
+                       (or (:citizen/conversation (d/entity town e))
+                           (:citizen/conversation
+                             (d/entity town [:citizen/id seller]))))
+                (min (or earliest contact-ms) contact-ms)
+                earliest)))
+    nil
+    (d/datoms town :aevt :citizen/action)))
+
+(defn- recent?
+  [time [a b]]
+  (< time
+     (+ cooldown-ms
+        (get (:citizen/last-conversations a) (:citizen/id b) (- cooldown-ms)))))
+
+(defn- activity
+  [citizen]
+  (let [{:keys [kind started-ms complete-ms]} (:citizen/action citizen)]
+    [(:citizen/activity citizen) kind started-ms complete-ms
+     (:citizen/foraging citizen)]))
+
+(defn- walking?
+  [citizen]
+  (and (not (:citizen/foraging citizen))
+       (not (:citizen/idle-until-ms citizen))
+       (not (:complete-ms (:citizen/action citizen)))))
+
+(defn- start
+  [town citizens time kind topic stop?]
+  (let [position (:citizen/position (first citizens))
+        home (:home (household/room-at town position))
+        landmark (when-not home
+                   (some #(when (= position (:v %))
+                            (:place/id (d/entity town (:e %))))
+                         (d/datoms town :aevt :place/position)))
+        place {:home home, :landmark landmark, :position position}
+        scheduled-ends (keep #(get-in % [:citizen/action :complete-ms])
+                             citizens)
+        state {:walking? (and (not stop?) (boolean (some walking? citizens))),
+               :until-ms (when (seq scheduled-ends) (apply min scheduled-ends)),
+               :pending (dissoc topic :relevant?),
+               :due-ms (+ time trade/turn-ms),
+               :activities (mapv activity citizens)}
+        record {:db/id "conversation",
+                :conversation/start-ms time,
+                :conversation/kind kind,
+                :conversation/subject (select-keys topic [:kind :good]),
+                :conversation/location place,
+                :conversation/participants (mapv :citizen/id citizens),
+                :conversation/members (mapv :db/id citizens),
+                :conversation/turns [],
+                :conversation/state state}]
+    (d/db-with
+      town
+      (into [record]
+            (mapcat
+              (fn [citizen]
+                (let [e (:db/id citizen)]
+                  (cond-> [[:db/add e :citizen/conversation "conversation"]]
+                    stop? (conj [:db/add e :citizen/stopped-to-talk? true]
+                                [:db/retract e :citizen/idle-since-ms]
+                                [:db/retract e :citizen/idle-until-ms])))))
+            citizens))))
+
+(defn breakfast
+  [town members time]
+  (let [citizens (mapv #(d/entity town %) members)
+        busy (negotiating town)
+        room (household/room-geometry town)]
+    ;; Seats at opposite ends of a table can be over two metres apart.
+    (if-let [topic (when (and (not-any? #(or (:citizen/wake-ms %)
+                                             (:citizen/conversation %)
+                                             (busy (:citizen/id %)))
+                                        citizens)
+                              (not-any? #(recent? time %) (pairs citizens))
+                              (every? (fn [[a b]]
+                                        (navigation/direct?
+                                          room
+                                          (:citizen/position a)
+                                          (:citizen/position b)))
+                                      (pairs citizens)))
+                     (speech/topic citizens time))]
+      (start town citizens time :breakfast topic false)
+      town)))
+
+(defn- nearby
+  [town]
+  ;; Sweep positions by x so only neighbours need a distance and wall
+  ;; check.
+  (let [window (+ trade/talking-distance 1e-8)]
+    (for [[a & others] (take-while
+                         seq
+                         (iterate next
+                                  (sort-by
+                                    (comp first :v)
+                                    (d/datoms town :aevt :citizen/position))))
+          b others
+          :while (<= (- (first (:v b)) (first (:v a))) window)
+          :when (<= (abs (- (second (:v b)) (second (:v a)))) window)]
+      [(:e a) (:e b)])))
+
+(defn- opportunities
+  [town time urgent?]
+  (let [busy (delay (negotiating town))
+        room (delay (household/room-geometry town))]
+    (reduce (fn [town pair]
+              (let [[a b :as citizens] (mapv #(d/entity town %) pair)
+                    roll (mod (hash [pair time]) 100)]
+                (if-let [topic (when (and (< roll 30)
+                                          (every? available? citizens)
+                                          (or (zero? (mod time stationary-ms))
+                                              (some walking? citizens))
+                                          (not (recent? time citizens))
+                                          (not-any? #(or (@busy (:citizen/id %))
+                                                         (urgent? town % time))
+                                                    citizens)
+                                          (trade/in-talking-range?
+                                            @room
+                                            (:citizen/position a)
+                                            (:citizen/position b)))
+                                 (speech/topic citizens time))]
+                  (let [fresh? (< (- time (:occurred-ms topic)) calendar/day-ms)
+                        interesting? (:relevant? topic)
+                        stop? (and (or interesting? fresh?)
+                                   (< roll 12)
+                                   (some walking? citizens)
+                                   (every? #(or (walking? %)
+                                                (:citizen/idle-until-ms %))
+                                           citizens))]
+                    (if (< roll (+ 4 (if fresh? 8 0) (if interesting? 18 0)))
+                      (start town citizens time :encounter topic stop?)
+                      town))
+                  town)))
+      town
+      (nearby town))))
+
+(defn- finish
+  [town record citizens time reason]
+  (let [id (:db/id record)]
+    (d/db-with town
+               (into [[:db/add id :conversation/end-ms time]
+                      [:db/add id :conversation/end-reason reason]
+                      [:db/retract id :conversation/state]]
+                     (mapcat (fn [citizen]
+                               (let [e (:db/id citizen)
+                                     others (remove #{(:citizen/id citizen)}
+                                              (:conversation/participants
+                                                record))]
+                                 [[:db/retract e :citizen/conversation]
+                                  [:db/retract e :citizen/stopped-to-talk?]
+                                  [:db/add e :citizen/last-conversations
+                                   (merge (:citizen/last-conversations citizen)
+                                          (zipmap others (repeat time)))]])))
+                     citizens))))
+
+(defn- complete
+  [town record citizens time ending]
+  (let [id (:db/id record)
+        state (:conversation/state record)
+        utterance (speech/utterance (:pending state)
+                                    time
+                                    (peek (:conversation/turns record)))
+        reports (speech/reports citizens utterance id time)
+        names (into {} (map (juxt :db/id :citizen/id)) citizens)
+        turn (assoc utterance
+               :time-ms time
+               :learners (mapv #(names (:memory/citizen %)) reports))
+        turns (conj (:conversation/turns record) turn)
+        town (d/db-with town
+                        (conj reports [:db/add id :conversation/turns turns]))
+        people (mapv #(d/entity town (:db/id %)) citizens)
+        reply (when (and (nil? ending) (:interaction turn))
+                (let [other (first (remove #{(:speaker turn)}
+                                     (:conversation/participants record)))
+                      next-topic (speech/topic people time turn)]
+                  (if (and next-topic
+                           (or (= :breakfast (:conversation/kind record))
+                               (< (mod (hash [id time]) 100) 55)))
+                    next-topic
+                    (cond-> (speech/acknowledgement other)
+                      next-topic (assoc :return? true)))))]
+    (if reply
+      (d/db-with town
+                 [[:db/add id :conversation/state
+                   (assoc state
+                     :pending (dissoc reply :relevant?)
+                     :due-ms (+ time trade/turn-ms))]])
+      (finish town
+              record
+              people
+              time
+              (or ending (if (:return? turn) :activity :finished))))))
+
+(defn- progress
+  [town record time busy urgent?]
+  (let [citizens (mapv #(d/entity town [:citizen/id %])
+                   (:conversation/participants record))
+        breakfast? (= :breakfast (:conversation/kind record))
+        {:keys [activities due-ms until-ms]} (:conversation/state record)
+        [a b] citizens
+        reason (cond (some #(@busy (:citizen/id %)) citizens) :trading
+                     (some :citizen/wake-ms citizens) :urgent
+                     (and (not breakfast?)
+                          (some #(urgent? town % time) citizens))
+                       :urgent
+                     (not= activities (mapv activity citizens))
+                       (if breakfast? :breakfast :activity)
+                     (and (not breakfast?)
+                          (not (trade/in-talking-range? (household/room-geometry
+                                                          town)
+                                                        (:citizen/position a)
+                                                        (:citizen/position b))))
+                       :left)]
+    ;; A scheduled activity can finish at the same instant as a full turn.
+    (cond (and (= due-ms time)
+               (or (nil? reason)
+                   (and (= until-ms time) (#{:breakfast :activity} reason))))
+            (complete town record citizens time reason)
+          reason (finish town record citizens time reason)
+          :else town)))
+
+(defn active [town] (d/datoms town :aevt :conversation/state))
+
+(defn deadline
+  [town active time end quiet? next-decision]
+  (let [interval (if quiet? stationary-ms opportunity-ms)]
+    (reduce (fn [limit {:keys [e v]}]
+              (reduce (fn [until citizen]
+                        (next-decision town citizen time until))
+                (min limit
+                     (:due-ms v)
+                     (if (> (or (:until-ms v) 0) time) (:until-ms v) limit))
+                (:conversation/members (d/entity town e))))
+      (min end (+ time (- interval (mod time interval))))
+      active)))
+
+(defn progress-active
+  [town active time urgent?]
+  (if (seq active)
+    (let [busy (delay (negotiating town))]
+      (reduce #(progress %1 (d/entity %1 (:e %2)) time busy urgent?)
+        town
+        active))
+    town))
+
+(defn advance
+  [town active time urgent?]
+  (let [town (progress-active town active time urgent?)]
+    (if (and (zero? (mod time opportunity-ms))
+             (seq (d/datoms town :aevt :memory/interaction)))
+      (opportunities town time urgent?)
+      town)))
