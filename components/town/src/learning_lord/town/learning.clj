@@ -4,7 +4,8 @@
             [learning-lord.town.consolidation :as consolidation]
             [learning-lord.town.files :as files]
             [learning-lord.town.memory :as memory]
-            [learning-lord.town.trade :as trade])
+            [learning-lord.town.trade :as trade]
+            [learning-lord.town.question-needs :as question-needs])
   (:import (java.io PrintWriter)
            (java.time Instant)
            (java.util.concurrent ArrayBlockingQueue
@@ -43,6 +44,7 @@
   "Return transactions derived solely from the bedtime snapshot."
   [town id]
   {:prices (run-process :prices #(trade/learn-prices town id)),
+   :questions (run-process :questions #(question-needs/transactions town id)),
    :consolidation (run-process :consolidation
                                #(consolidation/transactions town id))})
 
@@ -54,6 +56,7 @@
         label (case process
                 :prices "Price learning"
                 :consolidation "Memory consolidation"
+                :questions "Question reassessment"
                 "Nighttime learning")
         message (str label
                      " failed for " (name (:citizen context))

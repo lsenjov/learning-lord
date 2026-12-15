@@ -6,6 +6,7 @@
             [learning-lord.town.calendar :as calendar]
             [learning-lord.town.household :as household]
             [learning-lord.town.navigation :as navigation]
+            [learning-lord.town.questions :as questions]
             [learning-lord.town.speech :as speech]
             [learning-lord.town.trade :as trade]))
 
@@ -176,7 +177,7 @@
                                           (:citizen/position a)
                                           (:citizen/position b)))
                                       (pairs citizens)))
-                     (speech/topic citizens time))]
+                     (questions/topic citizens time))]
       (start town citizens time :breakfast topic false)
       town)))
 
@@ -215,7 +216,7 @@
                                             @room
                                             (:citizen/position a)
                                             (:citizen/position b)))
-                                 (speech/topic citizens time))]
+                                 (questions/topic citizens time))]
                   (let [fresh? (< (- time (:occurred-ms topic)) calendar/day-ms)
                         interesting? (:relevant? topic)
                         stop? (and (or interesting? fresh?)
@@ -265,17 +266,23 @@
         turns (conj (:conversation/turns record) turn)
         town (d/db-with town
                         (conj reports [:db/add id :conversation/turns turns]))
+        updates (questions/record-turn town turn id (dec (count turns)))
+        town (if (seq updates) (d/db-with town updates) town)
         people (mapv #(d/entity town (:db/id %)) citizens)
-        reply (when (and (nil? ending) (:interaction turn))
-                (let [other (first (remove #{(:speaker turn)}
-                                     (:conversation/participants record)))
-                      next-topic (speech/topic people time turn)]
-                  (if (and next-topic
-                           (or (= :breakfast (:conversation/kind record))
-                               (< (mod (hash [id time]) 100) 55)))
-                    next-topic
-                    (cond-> (speech/acknowledgement other)
-                      next-topic (assoc :return? true)))))]
+        reply
+          (when-not ending
+            (cond (or (:question-id turn) (:answer-to turn))
+                    (questions/reply town turn time)
+                  (:interaction turn)
+                    (let [other (first (remove #{(:speaker turn)}
+                                         (:conversation/participants record)))
+                          next-topic (speech/topic people time turn)]
+                      (if (and next-topic
+                               (or (= :breakfast (:conversation/kind record))
+                                   (< (mod (hash [id time]) 100) 55)))
+                        next-topic
+                        (cond-> (speech/acknowledgement other)
+                          next-topic (assoc :return? true))))))]
     (if reply
       (d/db-with town
                  [[:db/add id :conversation/state
@@ -344,6 +351,7 @@
   [town active time urgent?]
   (let [town (progress-active town active time urgent?)]
     (if (and (zero? (mod time opportunity-ms))
-             (seq (d/datoms town :aevt :memory/interaction)))
+             (or (seq (d/datoms town :aevt :memory/interaction))
+                 (seq (d/datoms town :aevt :question/active-for))))
       (opportunities town time urgent?)
       town)))

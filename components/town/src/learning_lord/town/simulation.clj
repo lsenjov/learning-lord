@@ -14,6 +14,7 @@
             [learning-lord.town.household :as household]
             [learning-lord.town.economy :as economy]
             [learning-lord.town.trade :as trade]
+            [learning-lord.town.questions :as questions]
             [learning-lord.town.workload :as workload]
             [learning-lord.town.report :as report]
             [learning-lord.town.world :as world]))
@@ -412,7 +413,13 @@
         managed? (household/managed? town citizen)
         provision? (if managed?
                      (household/provisioner? town citizen)
-                     (:citizen/restocking? citizen))]
+                     (:citizen/restocking? citizen))
+        fallback (fn []
+                   (or (when-let [job (and (:citizen/household citizen)
+                                           (farm-job town citizen time false))]
+                         [(:activity job) job])
+                       (return-home town citizen home-memory time)
+                       [:idle nil]))]
     (or (when sleep-due?
           (if (= :home (:kind home-memory))
             [:going-home (household/sleep-target town citizen time home-memory)]
@@ -432,30 +439,35 @@
               (when-let [job (when-not provision?
                                (construction/decision town citizen))]
                 [(:activity job) job])
-              (when-let [{:keys [activity], :as action}
+              (when-let [{:keys [activity questions], :as choice}
                            (when-not (farming-only? town)
                              (economy/decision town citizen time provision?))]
-                (case activity
-                  :explore-forest
-                    (when-let [target (explore-target town citizen position)]
-                      [:exploring (assoc target :purpose :work-travel)])
-                  :explore-commerce
-                    (if-let [target (explore-target town citizen position)]
-                      [:exploring (assoc target :purpose (:purpose action))]
-                      (when (= :forage (:fallback action))
-                        (when-let [target (food-target town citizen position)]
-                          [:seeking-food target])))
-                  (if (and managed? provision? (= :trade (:kind action)))
-                    [:shopping-for-home action]
-                    [activity action])))
-              (when-let [job (farm-job town citizen time false)]
-                [(:activity job) job]))
+                (let [action (dissoc choice :questions)]
+                  (conj
+                    (case activity
+                      :explore-forest
+                        (if-let [target (explore-target town citizen position)]
+                          [:exploring (assoc target :purpose :work-travel)]
+                          (fallback))
+                      :explore-commerce
+                        (or (when-let [target
+                                         (explore-target town citizen position)]
+                              [:exploring
+                               (assoc target :purpose (:purpose action))])
+                            (when (= :forage (:fallback action))
+                              (when-let [target
+                                           (food-target town citizen position)]
+                                [:seeking-food target]))
+                            (fallback))
+                      (if (and managed? provision? (= :trade (:kind action)))
+                        [:shopping-for-home action]
+                        [activity action]))
+                    questions))))
           (when (< (food/carried-kcal (:citizen/inventory citizen {}))
                    food/provision-kcal)
             (when-let [target (food-target town citizen position)]
               [:seeking-food target])))
-        (return-home town citizen home-memory time)
-        [:idle nil])))
+        (fallback))))
 
 (defn- update-citizen
   [town citizen attributes]
@@ -1004,8 +1016,17 @@
                                                 (d/entity town entity-id)
                                                 time))
                 citizen (d/entity town entity-id)
-                [activity target]
+                [activity target problems]
                   (if well [:seeking-water well] (decision town citizen time))
+                ;; Trade selection also returns no destination when the
+                ;; pack is full.
+                tx (when (seq problems)
+                     (mapcat
+                       (fn [{:keys [type good cause]}]
+                         (when (pos? (goods/pack-space citizen good))
+                           (questions/raise citizen type good time cause)))
+                       problems))
+                town (if (seq tx) (d/db-with town tx) town)
                 town (if (and idle-until-ms (not= :idle activity))
                        (d/db-with
                          town

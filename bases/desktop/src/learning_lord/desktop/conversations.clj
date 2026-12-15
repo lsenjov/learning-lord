@@ -129,6 +129,14 @@
                            (town/time-ms db)
                            row-ids)
                     (render-detail)))
+        select! (fn [id]
+                  (refresh)
+                  (let [index (.indexOf ^java.util.List @row-ids id)]
+                    (when (>= index 0)
+                      (.setRowSelectionInterval table index index)
+                      (.scrollRectToVisible
+                        table
+                        (.getCellRect table index 0 true)))))
         selection-listener (reify
                              javax.swing.event.ListSelectionListener
                                (valueChanged [_ event]
@@ -144,4 +152,4 @@
     (.setResizeWeight split 0.34)
     (.addListSelectionListener (.getSelectionModel table) selection-listener)
     (refresh)
-    {:panel split, :refresh refresh}))
+    {:panel split, :refresh refresh, :select! select!}))

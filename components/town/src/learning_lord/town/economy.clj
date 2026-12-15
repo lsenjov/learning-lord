@@ -8,6 +8,7 @@
             [learning-lord.town.navigation :as navigation]
             [learning-lord.town.pricing :as pricing]
             [learning-lord.town.production :as production]
+            [learning-lord.town.speech :as speech]
             [learning-lord.town.trade :as trade]))
 
 (defn- prices
@@ -56,6 +57,18 @@
   (when (pos? (balance town citizen))
     (trade/decision town citizen time good quantity)))
 
+(defn- supplier-question
+  [good purpose quantity time]
+  {:type :supplier,
+   :good good,
+   :cause {:kind :no-supplier,
+           :purpose purpose,
+           :wanted quantity,
+           :time-ms time,
+           :text (str "Could not find anyone who can supply "
+                      (speech/goods good nil)
+                      ".")}})
+
 (declare workstation-job blocked-station)
 
 (defn- food-purchase
@@ -71,7 +84,17 @@
                   [[(/ (or (:quote action) (personal-limit citizen good)) kcal)
                     (navigation/path-distance room position (:position action))
                     good] action])]
-    (second (first (sort-by first choices)))))
+    (or (second (first (sort-by first choices)))
+        (when (and (pos? needed) (pos? (balance town citizen)))
+          {:activity :explore-commerce,
+           :fallback :forage,
+           :questions [(supplier-question :potatoes
+                                          :food
+                                          (long (Math/ceil
+                                                  (double (/ needed
+                                                             (food/kcal-per-unit
+                                                               :potatoes)))))
+                                          time)]}))))
 
 (defn- craft-or-shop
   [town citizen time]
@@ -141,9 +164,16 @@
     (or (first (filter confirmed? choices))
         (first choices)
         (when (and (seq ranked) (not (blocked-station town citizen)))
-          {:activity :explore-commerce,
-           :fallback :forage,
-           :purpose :work-travel}))))
+          (let [[good n] (some #(first (sort (:missing (production/next-job
+                                                         %
+                                                         inventory))))
+                               ranked)]
+            (cond-> {:activity :explore-commerce,
+                     :fallback :forage,
+                     :purpose :work-travel}
+              (and good (pos? (balance town citizen)))
+                (assoc :questions
+                  [(supplier-question good :production n time)])))))))
 
 (defn- usable-workstation?
   [citizen fixture kind]
@@ -263,16 +293,21 @@
               {:kind :dress, :activity :dressing}
               (or (household/fetch town citizen :garment 1)
                   (purchase town citizen time :garment 1))))
-          (when (= :carpenter (:citizen/profession citizen))
-            (construction/plank-purchase town
-                                         citizen
-                                         time
-                                         (balance town citizen)))
-          (when (#{:weaver :tailor} (:citizen/profession citizen))
-            (craft-or-shop town citizen time))
-          (when (= :woodcutter (:citizen/profession citizen))
-            (woodcutter-job town citizen))
-          (when clothes-due? {:activity :explore-commerce})))))
+          (let [job (or (when (= :carpenter (:citizen/profession citizen))
+                          (construction/plank-purchase town
+                                                       citizen
+                                                       time
+                                                       (balance town citizen)))
+                        (when (#{:weaver :tailor} (:citizen/profession citizen))
+                          (craft-or-shop town citizen time))
+                        (when (= :woodcutter (:citizen/profession citizen))
+                          (woodcutter-job town citizen))
+                        (when clothes-due? {:activity :explore-commerce}))]
+            (cond-> job
+              (and clothes-due? (pos? (balance town citizen)))
+                (update :questions
+                        (fnil conj [])
+                        (supplier-question :garment :clothing 1 time))))))))
 
 (defn- finish-action
   [town citizen inventory costs extra]

@@ -189,6 +189,13 @@
            (set (map :memory/outcome (trade-memories settled :farmer)))))
     (is (= 2
            (count (set (map interaction-id (trade-memories settled :farmer))))))
+    (is (= :failed-purchase
+           (-> (citizen settled :other)
+               :question/_active-for
+               first
+               :question/causes
+               first
+               :kind)))
     (let [failed (first (trade-memories settled :other))]
       (is (= 0 (:memory/purchased failed)))
       (is (nil? (:memory/coins failed)))
@@ -590,3 +597,71 @@
           (trade/step moved buyer (:citizen/action buyer) 1000 2000 ceiling)]
     (is (= [:lost-contact] (mapv :outcome (trade/ledger result))))
     (is (= [3.2 10.5] (:citizen/position (citizen result :weaver))))))
+
+(deftest a-failed-lead-reopens-the-same-question-and-a-purchase-closes-it
+  (let [empty-shop (d/db-with (fixture)
+                              [{:citizen/id :farmer, :citizen/inventory {}}])
+        first-try (haggle empty-shop 200)
+        question (first (:question/_active-for (citizen first-try :weaver)))
+        heard (d/db-with first-try
+                         [[:db/add (:db/id question) :question/status
+                           :answered]])
+        action {:good :flax, :seller :farmer, :wanted 1000}
+        failed (haggle heard action 200)
+        active (:question/_active-for (citizen failed :weaver))
+        supplied (haggle (d/db-with failed
+                                    [{:citizen/id :farmer,
+                                      :citizen/inventory {:flax 1000}}])
+                         action
+                         200)]
+    (is (= :supplier (:question/type question)))
+    (is (= (interaction-id (first (trade-memories first-try :weaver)))
+           (:interaction (first (:question/causes question)))))
+    (is (empty? (:question/_citizen (citizen first-try :farmer))))
+    (is (= #{:supplier :availability} (set (map :question/type active))))
+    (is (every? #(= :open (:question/status %)) active))
+    (is (= 2 (count (:question/causes (d/entity failed (:db/id question))))))
+    (is (empty? (:question/_active-for (citizen supplied :weaver))))
+    (is (= [:resolved :resolved]
+           (mapv :question/status
+             (:question/_citizen (citizen supplied :weaver)))))))
+
+(deftest price-questions-use-expected-unit-price-instead-of-the-wallet-limit
+  (let [low (d/db-with (fixture)
+                       [{:citizen/id :weaver,
+                         :citizen/trade-memory
+                           {:expected {:buy {:flax {:coins 45,
+                                                    :quantity 1000}}}}}])
+        attempt (fn [db]
+                  (haggle db {:seller :farmer, :good :flax, :wanted 1000} 18))
+        types #(set (map :question/type
+                      (:question/_active-for (citizen (attempt %) :weaver))))]
+    (is (= #{:supplier} (types (fixture))))
+    (is (= #{:supplier :price} (types low)))))
+
+(deftest partial-purchases-do-not-resolve-an-outstanding-shortage
+  (let [db (d/db-with (fixture)
+                      [{:citizen/id :farmer, :citizen/inventory {}}
+                       {:citizen/id :weaver, :citizen/inventory {:flax 700}}])
+        order {:seller :farmer, :good :flax, :wanted 300}
+        missing (haggle db order 100)
+        partial (haggle (d/db-with missing
+                                   [{:citizen/id :farmer,
+                                     :citizen/inventory {:flax 1}}])
+                        order
+                        100)
+        smaller (haggle (d/db-with partial
+                                   [{:citizen/id :farmer,
+                                     :citizen/inventory {:flax 1}}])
+                        (assoc order :wanted 1)
+                        100)
+        q (first (:question/_active-for (citizen partial :weaver)))]
+    (is (= 701 (get (:citizen/inventory (citizen partial :weaver)) :flax)))
+    (is (= 1000 (:question/target-stock q)))
+    (is (= 702 (get (:citizen/inventory (citizen smaller :weaver)) :flax)))
+    (is (= :open (:question/status (d/entity smaller (:db/id q)))))
+    (is (= :open (:question/status q)))
+    (is (empty? (:questions (learning/learn (d/db-with partial
+                                                       [{:town/id :town,
+                                                         :town/time-ms 180000}])
+                                            :weaver))))))

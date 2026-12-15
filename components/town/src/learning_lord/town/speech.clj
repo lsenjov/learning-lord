@@ -6,7 +6,7 @@
             [learning-lord.town.trade-experience :as experience])
   (:import (java.util Locale)))
 
-(defn- relevant?
+(defn relevant?
   [citizen good]
   (some (fn [[product {:keys [profession inputs]}]]
           (and (= profession (:citizen/profession citizen))
@@ -33,16 +33,35 @@
                                   :quoted-ms (:time-ms last-ask)}
                :else {:kind :failed})))
 
-(defn- account
-  [memory]
+(defn- terms-at
+  [memory time]
+  (when-let [terms (:memory/terms memory)]
+    (when (<= (:learned-ms terms) time) terms)))
+
+(defn account
+  [memory time]
   (case (:memory/type memory)
     :trade (fact memory)
-    :report (when-let [original (:memory/fact memory)]
-              (assoc original
-                :speaker (:citizen/id (:memory/citizen memory))
-                :originator (:memory/originator memory)
-                :informant (:memory/informant memory)))
+    :report (let [terms (terms-at memory time)]
+              (when-let [original (or (:fact terms) (:memory/fact memory))]
+                (assoc original
+                  :speaker (:citizen/id (:memory/citizen memory))
+                  :originator (:speaker original)
+                  :informant (or (:informant terms)
+                                 (:memory/informant memory)))))
     nil))
+
+(defn- partial-deal?
+  [memory time]
+  (let [fact (:memory/fact memory)]
+    (and (= :deal (:kind fact))
+         (nil? (:coins fact))
+         (nil? (terms-at memory time)))))
+
+(defn- new-information?
+  [memory event time]
+  (or (nil? memory)
+      (and (:coins event) (= :deal (:kind event)) (partial-deal? memory time))))
 
 (defn- listener?
   [{:keys [speaker originator partner]} citizen]
@@ -53,14 +72,20 @@
   ([citizens time] (topic citizens time nil))
   ([citizens time previous]
    (let [experiences (mapv #(vec (experience/recent % time)) citizens)
-         known (mapv #(into #{} (map (comp :db/id :memory/interaction)) %)
+         known (mapv #(into {}
+                            (map (juxt (comp :db/id :memory/interaction)
+                                       identity))
+                            %)
                  experiences)
          candidates
            (for [memory (mapcat identity experiences)
                  :let [{:keys [interaction speaker good occurred-ms], :as event}
-                         (account memory)
-                       listeners (keep-indexed #(when (and (not ((known %1)
-                                                                  interaction))
+                         (account memory time)
+                       listeners (keep-indexed #(when (and (new-information?
+                                                             (get (known %1)
+                                                                  interaction)
+                                                             event
+                                                             time)
                                                            (listener? event %2))
                                                   %2)
                                                citizens)]
@@ -84,7 +109,7 @@
 
 (defn- person [id] (str/capitalize (str/replace (name id) "-" " ")))
 
-(defn- goods
+(defn goods
   [good quantity]
   (case good
     :garment (if (= 1 quantity) "garment" "garments")
@@ -93,10 +118,19 @@
     :planks (if (= 1 quantity) "plank" "planks")
     (name good)))
 
+(defn question-text
+  [type good]
+  (let [what (goods good nil)]
+    (case type
+      :supplier (str "Who sells " what "?")
+      :availability (str "Has anyone managed to buy " what " recently?")
+      :price (str "How much have people been paying for " what "?"))))
+
 (defn subject
   [{:keys [good kind]}]
   (str (str/capitalize (goods good nil))
        (case kind
+         :question " enquiries"
          :deal " sales"
          :out-of-stock " supplies"
          :quote " prices"
@@ -143,7 +177,12 @@
     (str
       lead
       (case kind
-        :deal (str buyer " bought " amount " from " seller " for " price)
+        :deal (str buyer
+                   " bought "
+                   (or amount (str "some " (goods good nil)))
+                   " from "
+                   seller
+                   (when price (str " for " price)))
         :quote (str seller " quoted " buyer " " price " for " amount)
         :out-of-stock (str seller " had no " (goods good nil) " to sell " buyer)
         :failed (str buyer " couldn't buy " (goods good nil) " from " seller))
@@ -155,9 +194,30 @@
 (defn spoken
   [{:keys [kind variant partner role good occurred-ms], :as turn} time-ms]
   (cond
+    (= :question kind) (cond (:about turn) "How much did that cost?"
+                             (:excluding turn) (str "Who sells "
+                                                    (goods good nil)
+                                                    " besides "
+                                                    (person (:excluding turn))
+                                                    "?")
+                             :else (question-text (:question-type turn) good))
+    (= :unknown kind) (nth ["Sorry, I don't know."
+                            "I'm afraid I couldn't tell you."
+                            "I haven't heard."]
+                           variant)
     (= :acknowledgement kind)
       (nth ["I see." "That's good to know." "Thanks for telling me."] variant)
     (:originator turn) (retold turn time-ms)
+    (and (= :deal kind) (not (:coins turn)))
+      (str (if (= role :buyer) "I bought some " "I sold some ")
+           (goods good nil)
+           (if (= role :buyer) " from " " to ")
+           (person partner)
+           " "
+           (date-text occurred-ms time-ms)
+           ".")
+    (:about turn) (let [[amount price] (terms turn)]
+                    (str price " for " amount "."))
     :else
       (let [buyer? (= role :buyer)
             other (person partner)
@@ -284,24 +344,29 @@
   [{:keys [kind speaker originator informant good occurred-ms], :as turn}]
   (let [[buyer seller] (traders turn false)
         [amount price] (when (:coins turn) (terms turn))
-        account
-          (case kind
-            :deal (str buyer " bought " amount " from " seller " for " price)
-            :quote (str seller
-                        " quoted "
-                        buyer
-                        " "
-                        price
-                        " for "
-                        amount
-                        " on Day "
-                        (calendar/calendar-day (or (:quoted-ms turn)
-                                                   occurred-ms))
-                        ". The trade fell through")
-            :out-of-stock
-              (str seller " had no " (goods good nil) " to sell " buyer)
-            :failed
-              (str buyer " couldn't buy " (goods good nil) " from " seller))]
+        account (case kind
+                  :deal (str buyer
+                             " bought "
+                             (or amount (str "some " (goods good nil)))
+                             " from "
+                             seller
+                             (when price (str " for " price)))
+                  :quote (str seller
+                              " quoted "
+                              buyer
+                              " "
+                              price
+                              " for "
+                              amount
+                              " on Day "
+                              (calendar/calendar-day (or (:quoted-ms turn)
+                                                         occurred-ms))
+                              ". The trade fell through")
+                  :out-of-stock
+                    (str seller " had no " (goods good nil) " to sell " buyer)
+                  :failed (str buyer
+                               " couldn't buy " (goods good nil)
+                               " from " seller))]
     (str account
          " on Day " (calendar/calendar-day occurred-ms)
          "." (when originator
@@ -311,10 +376,13 @@
                     (person informant)
                     ".")))))
 
-(defn- heard?
+(defn- existing
   [citizen interaction time]
   (let [db (d/entity-db citizen)]
-    (some #(= interaction (:db/id (:memory/interaction (d/entity db (:e %)))))
+    (some (fn [{:keys [e]}]
+            (let [memory (d/entity db e)]
+              (when (= interaction (:db/id (:memory/interaction memory)))
+                memory)))
           (d/datoms db :avet :memory/trade-at [(:db/id citizen) time]))))
 
 (defn reports
@@ -323,22 +391,33 @@
   (if-not interaction
     []
     (let [source (or originator speaker)
-          ;; Retellings keep one copy of the original account, never a
-          ;; nested transcript or a fresh event timestamp.
-          original (-> turn
-                       (dissoc :originator :informant :relevant? :variant)
-                       (assoc :speaker source))]
-      (vec (for [citizen citizens
-                 :when (and (listener? turn citizen)
-                            (not (heard? citizen interaction occurred-ms)))]
-             {:memory/type :report,
-              :memory/citizen (:db/id citizen),
-              :memory/trade-at [(:db/id citizen) occurred-ms],
-              :memory/interaction interaction,
-              :memory/originator source,
-              :memory/informant speaker,
-              :memory/occurred-ms occurred-ms,
-              :memory/learned-ms time-ms,
-              :memory/conversation conversation-id,
-              :memory/good good,
-              :memory/fact original})))))
+          original (assoc (select-keys turn
+                                       [:partner :interaction :occurred-ms :good
+                                        :role :kind :quantity :coins
+                                        :quoted-ms])
+                     :speaker source)]
+      (vec
+        (for [citizen citizens
+              :when (listener? turn citizen)
+              :let [known (existing citizen interaction occurred-ms)]
+              :when (new-information? known turn time-ms)]
+          (if known
+            ;; The price may have arrived through a different participant.
+            ;; Leave the first account and its provenance intact.
+            {:db/id (:db/id known),
+             :memory/citizen (:db/id citizen),
+             :memory/terms {:fact original,
+                            :informant speaker,
+                            :learned-ms time-ms,
+                            :conversation conversation-id}}
+            {:memory/type :report,
+             :memory/citizen (:db/id citizen),
+             :memory/trade-at [(:db/id citizen) occurred-ms],
+             :memory/interaction interaction,
+             :memory/originator source,
+             :memory/informant speaker,
+             :memory/occurred-ms occurred-ms,
+             :memory/learned-ms time-ms,
+             :memory/conversation conversation-id,
+             :memory/good good,
+             :memory/fact original}))))))

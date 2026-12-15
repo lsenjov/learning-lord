@@ -7,6 +7,7 @@
             [learning-lord.town.pricing :as pricing]
             [learning-lord.town.production :as production]
             [learning-lord.town.room :as room]
+            [learning-lord.town.questions :as questions]
             [learning-lord.town.report :as report]
             [learning-lord.town.trade :as trade]
             [learning-lord.town.workload :as workload]))
@@ -93,7 +94,7 @@
         :let [purse (d/entity town e)]]
     (assoc (order purse) :customer (:household/id purse))))
 
-(defn- missing-planks
+(defn missing-planks
   [town carpenter {:keys [kind position]}]
   (max 0
        (- (:planks (projects kind))
@@ -102,7 +103,7 @@
                      [:town/construction-stockpiles position :planks]
                      0)))))
 
-(defn- assigned-order
+(defn assigned-order
   [town carpenter]
   (some #(when (= (:citizen/id carpenter) (:carpenter %)) %) (orders town)))
 
@@ -260,7 +261,19 @@
                   :commission object
                   :customer customer
                   :unit-price-limit (/ budget missing))
-                {:activity :explore-commerce, :purpose :buying-planks})))))))
+                {:activity :explore-commerce,
+                 :purpose :buying-planks,
+                 :questions
+                   [{:type :supplier,
+                     :good :planks,
+                     :cause
+                       {:kind :no-supplier,
+                        :purpose :commission,
+                        :commission object,
+                        :wanted missing,
+                        :time-ms time,
+                        :text
+                          "Could not find anyone who can supply planks for the commissioned project."}}]})))))))
 
 (defn decision
   [town citizen]
@@ -286,12 +299,22 @@
   [carpenter]
   [:db/retract (:db/id carpenter) :citizen/action])
 
+(defn- close-questions
+  [carpenter order status time]
+  (let [reason (if (= status :resolved)
+                 "I had enough planks to finish the work."
+                 "The commission was cancelled.")]
+    (mapcat #(when (= (:object order) (:commission (peek (:question/causes %))))
+               (questions/close % status time reason))
+      (questions/active carpenter))))
+
 (defn- cancel
   [town carpenter purse kind order time]
   [(d/db-with town
-              [(clear-action carpenter)
-               [:db/retract (:db/id purse) (order-attribute kind)]
-               (report/payment purse {:construction (:coins order)})]) time])
+              (into [(clear-action carpenter)
+                     [:db/retract (:db/id purse) (order-attribute kind)]
+                     (report/payment purse {:construction (:coins order)})]
+                    (close-questions carpenter order :obsolete time))) time])
 
 (defn step-purchase
   [town carpenter
@@ -331,7 +354,8 @@
             (room/access-points furnished fixture)))))
 
 (defn- finish
-  [town carpenter purse kind {:keys [object position coins shell]}]
+  [town carpenter purse kind {:keys [object position coins shell], :as order}
+   time]
   (let [payee (d/entity town [:household/id (:citizen/household carpenter)])
         {:keys [planks]} (projects kind)
         pile (site-pile town position)
@@ -354,11 +378,13 @@
       (if shell
         (buildings/install town (:household/home purse) object shell)
         (household/add-object town (:household/id purse) object kind position))
-      [(clear-action carpenter) [:db/retract (:db/id purse) attribute]
-       (report/payment payee {:commissions coins, :revenue-tax (- net coins)})
-       {:db/id (:db/id carpenter),
-        :citizen/inventory inventory,
-        :citizen/costs costs}])))
+      (into [(clear-action carpenter) [:db/retract (:db/id purse) attribute]
+             (report/payment payee
+                             {:commissions coins, :revenue-tax (- net coins)})
+             {:db/id (:db/id carpenter),
+              :citizen/inventory inventory,
+              :citizen/costs costs}]
+            (close-questions carpenter order :resolved time)))))
 
 (defn- update-action
   [town carpenter action]
@@ -396,7 +422,7 @@
                             (assoc action
                               :waiting-for-site? true
                               :complete-ms (+ time retry-ms))) time]
-            [(finish town carpenter purse kind order) time]))
+            [(finish town carpenter purse kind order time) time]))
       delivering?
         (let [target (or work-target (work-position town kind position))]
           (cond (nil? target) (cancel town carpenter purse kind order time)

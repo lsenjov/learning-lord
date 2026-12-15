@@ -9,6 +9,7 @@
             [learning-lord.town.navigation :as navigation]
             [learning-lord.town.pricing :as pricing]
             [learning-lord.town.production :as production]
+            [learning-lord.town.questions :as questions]
             [learning-lord.town.report :as report]))
 
 (def turn-ms 10000)
@@ -347,7 +348,7 @@
                  (ledger-entry buyer seller action time :cancelled)))
     town))
 
-(defn- close-trade
+(defn- settle-trade
   [town buyer seller action time outcome]
   (let [town (memory/with-schema town)
         {:keys [good quantity turns workshop]} action
@@ -466,10 +467,10 @@
                          {:db/id (:db/id seller),
                           :citizen/inventory seller-stock,
                           :citizen/costs seller-costs}])]
-        (d/db-with
-          town
-          (into transaction
-                (concat transfers
+        (d/with town
+                (into transaction
+                      (concat
+                        transfers
                         (when (not= (:db/id buyer-purse) (:db/id seller-purse))
                           [(report/payment buyer-purse
                                            {(report/purchase-kind good)
@@ -477,7 +478,15 @@
                            (report/payment seller-purse
                                            {:sales amount,
                                             :revenue-tax (- net amount)})])))))
-      (d/db-with town transaction))))
+      (d/with town transaction))))
+
+(defn- close-trade
+  [town buyer seller action time outcome]
+  (let [{:keys [db-after tempids]}
+          (settle-trade town buyer seller action time outcome)
+        purchase (get tempids "purchase")
+        tx (when purchase (questions/purchase (d/entity db-after purchase)))]
+    (if (seq tx) (d/db-with db-after tx) db-after)))
 
 (defn- introduce
   [town buyer other]

@@ -8,6 +8,7 @@
             [learning-lord.town.inspection :as inspection]
             [learning-lord.town.learning :as learning]
             [learning-lord.town.memory :as memory]
+            [learning-lord.town.questions :as questions]
             [learning-lord.town.report :as report]
             [learning-lord.town.simulation :as simulation]
             [learning-lord.town.trade :as trade]))
@@ -27,6 +28,8 @@
 (def household-balances simulation/household-balances)
 (def household-economy report/household-economy)
 (def inspect-citizen simulation/inspect-citizen)
+(def questions questions/questions)
+(def question questions/question)
 (def conversations conversation/conversations)
 (def conversation conversation/conversation)
 (def explored-regions simulation/explored-regions)

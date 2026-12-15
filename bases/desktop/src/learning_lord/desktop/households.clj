@@ -4,6 +4,7 @@
             [learning-lord.desktop.conversations :as conversations]
             [learning-lord.desktop.heraldry :as heraldry]
             [learning-lord.desktop.inspection :as inspection]
+            [learning-lord.desktop.questions :as questions]
             [learning-lord.desktop.theme :as theme]
             [learning-lord.town.interface :as town])
   (:import
@@ -238,10 +239,18 @@
         body (doto (JPanel. (BorderLayout.)) (.setOpaque false))
         tabs (when person (JTabbedPane.))
         conversations-view (when person
-                             (conversations/panel current-town (:name person)))]
+                             (conversations/panel current-town (:name person)))
+        questions-view (when person
+                         (questions/panel current-town
+                                          (:name person)
+                                          (fn [id]
+                                            (.setSelectedIndex tabs 1)
+                                            ((:select! conversations-view)
+                                              id))))]
     (when tabs
       (.addTab tabs "Information" body)
-      (.addTab tabs "Conversations" (:panel conversations-view)))
+      (.addTab tabs "Conversations" (:panel conversations-view))
+      (.addTab tabs "Questions" (:panel questions-view)))
     {:panel (stack (if person
                      (theme/button "Household" #(navigate! {:household id}))
                      (theme/button "Household register" #(navigate! {})))
@@ -265,8 +274,10 @@
                 (.revalidate body)
                 (.repaint body)),
      :refresh! (when conversations-view
-                 #(when (= 1 (.getSelectedIndex tabs))
-                    ((:refresh conversations-view))))}))
+                 #(case (.getSelectedIndex tabs)
+                    1 ((:refresh conversations-view))
+                    2 ((:refresh questions-view))
+                    nil))}))
 
 (defn- display
   [db {id :household, citizen :name}]

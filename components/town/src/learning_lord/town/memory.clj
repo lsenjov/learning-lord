@@ -3,6 +3,8 @@
 
 (def schema
   {:memory/citizen {:db/valueType :db.type/ref},
+   :question/citizen {:db/valueType :db.type/ref},
+   :question/active-for {:db/valueType :db.type/ref},
    :memory/interaction {:db/valueType :db.type/ref},
    :memory/trade-at {:db/index true},
    :memory/conversation {:db/valueType :db.type/ref},
@@ -19,15 +21,17 @@
   ;; Live development towns can predate these attributes. Their first
   ;; transaction needs the reference types before resolving temporary IDs.
   (let [existing (d/schema town)]
-    (if (contains? existing :memory/trade-at)
-      town
-      (let [db (d/with-schema town (merge existing schema))]
-        (d/db-with db
-                   (for [{:keys [e]} (d/datoms db :aevt :memory/interaction)
-                         :let [memory (d/entity db e)]]
-                     [:db/add e :memory/trade-at
-                      [(:db/id (:memory/citizen memory))
-                       (:memory/occurred-ms memory)]]))))))
+    (cond (and (:memory/trade-at existing) (:question/active-for existing)) town
+          (:memory/trade-at existing) (d/with-schema town
+                                                     (merge existing schema))
+          :else (let [db (d/with-schema town (merge existing schema))]
+                  (d/db-with db
+                             (for [{:keys [e]}
+                                     (d/datoms db :aevt :memory/interaction)
+                                   :let [memory (d/entity db e)]]
+                               [:db/add e :memory/trade-at
+                                [(:db/id (:memory/citizen memory))
+                                 (:memory/occurred-ms memory)]]))))))
 
 (defn- observations
   [town citizen]
