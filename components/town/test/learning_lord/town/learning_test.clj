@@ -2,9 +2,12 @@
   (:require [clojure.edn :as edn]
             [clojure.test :refer [deftest is]]
             [datascript.core :as d]
+            [learning-lord.town.consolidation :as consolidation]
             [learning-lord.town.files :as files]
             [learning-lord.town.interface :as town]
-            [learning-lord.town.learning :as learning])
+            [learning-lord.town.learning :as learning]
+            [learning-lord.town.memory :as memory]
+            [learning-lord.town.trade :as trade])
   (:import (java.nio.file Files)
            (java.nio.file.attribute FileAttribute)))
 
@@ -24,6 +27,15 @@
                :citizen/trade-memory
                  {:expected {:buy {:flax {:quantity 1, :coins 10}}},
                   :pending-finals {:flax {:price 14, :quantity 1}}}}]))
+
+(defn- water-observation
+  [time available?]
+  {:observation/citizen [:citizen/id :joan],
+   :observation/place [:place/id :chapel-well],
+   :observation/activity :draw,
+   :observation/good :water,
+   :observation/available? available?,
+   :observation/time-ms time})
 
 (defn- price
   [db]
@@ -110,7 +122,8 @@
     (with-redefs [learning/learn (fn [_ id]
                                    (deliver started true)
                                    (deref release 3000 nil)
-                                   [{:citizen/id id, :citizen/learned? true}])]
+                                   {:prices [{:citizen/id id,
+                                              :citizen/learned? true}]})]
       (try (let [asleep (learning/start ready
                                         (resident ready :hugh)
                                         (+ bedtime hour)
@@ -151,6 +164,84 @@
                                          :flax :coins])))
                          (is (= (inc bedtime) (:town/time-ms attrs))))))))
 
+(deftest price-job-started-before-consolidation-still-finishes
+  (let [asleep (with-redefs [learning/learn trade/learn-prices]
+                 (town/advance (evening) 1))
+        learned (town/finish-learning asleep)]
+    (is (= 12 (price learned)))
+    (is (identical? learned (town/finish-learning learned)))))
+
+(deftest town-created-before-consolidation-keeps-its-history
+  (let [db (evening)
+        old-schema (apply dissoc (d/schema db) (keys memory/summary-schema))
+        before (d/db-with (d/with-schema db old-schema)
+                          [(water-observation (dec bedtime) true)
+                           (water-observation bedtime false)])
+        learned (town/finish-learning (town/advance before 1))
+        records (:memory/_citizen (resident learned :joan))]
+    (is (= [2] (mapv :memory/count records)))
+    (is (= {:chapel-well false}
+           (memory/remembered-availability learned :joan :draw :water)))
+    (is (= 12 (price learned)))
+    (is (= (d/schema db) (d/schema learned)))))
+
+(deftest delayed-consolidation-uses-the-bedtime-snapshot
+  (let [before (d/db-with (evening) [(water-observation bedtime true)])
+        started (promise)
+        release (promise)
+        consolidate consolidation/transactions]
+    (with-redefs [consolidation/transactions
+                    (fn [snapshot id]
+                      (deliver started [(town/time-ms snapshot) id])
+                      (deref release 3000 nil)
+                      (consolidate snapshot id))]
+      (try
+        (let [job (town/advance before 1)
+              _ (is (= [bedtime :joan] (deref started 2000 nil)))
+              later (d/db-with job [(water-observation (inc bedtime) false)])]
+          (deliver release true)
+          (let [learned (learning/finish later :joan)
+                memories (d/datoms learned :aevt :memory/citizen)
+                record (d/entity learned (:e (first memories)))]
+            (is (= {:chapel-well false}
+                   (memory/remembered-availability learned :joan :draw :water)))
+            (is (= 1 (:memory/count record)))
+            (is (= :day (:memory/period record)))
+            (is (= true (:observation/available? record)))))
+        (finally (deliver release true))))))
+
+(deftest dump-contains-consolidated-water-record
+  (with-temp-paths
+    (fn [file _]
+      (let [observed (d/db-with (evening)
+                                [(water-observation (dec bedtime) false)
+                                 (water-observation bedtime true)])]
+        (town/dump-town! (town/advance observed 1))
+        (let [datoms (:datoms (edn/read-string (slurp file)))
+              id (some (fn [[e a]] (when (= :memory/citizen a) e)) datoms)
+              attrs (into {} (for [[e a v] datoms :when (= id e)] [a v]))]
+          (is (= [:day 2 :water true]
+                 ((juxt :memory/period :memory/count
+                        :observation/good :observation/available?)
+                   attrs)))
+          (is (not-any? #(= :observation/citizen (second %)) datoms)))))))
+
+(deftest consolidation-failure-aborts-the-whole-night
+  (doseq [fail [(fn [_ _] (throw (ex-info "broken consolidation" {})))
+                (fn [_ _] [[:db.fn/call
+                            (fn [_]
+                              (throw (ex-info "broken consolidation" {})))]])]]
+    (with-temp-paths
+      (fn [_ log-file]
+        (with-redefs [consolidation/transactions fail]
+          (let [current (atom (town/advance (evening) 1))
+                error (try (swap! current learning/finish-all)
+                           nil
+                           (catch clojure.lang.ExceptionInfo error error))]
+            (is (= :consolidation (:process (ex-data error))))
+            (is (= 10 (price @current)))
+            (is (re-find #"broken consolidation" (slurp log-file)))))))))
+
 (deftest errors-include-the-original-cause-and-do-not-replace-an-export
   (with-temp-paths
     (fn [file log-file]
@@ -165,6 +256,7 @@
                          (catch clojure.lang.ExceptionInfo error error))
               log (slurp log-file)]
           (is (:learning-failure (ex-data error)))
+          (is (= :prices (:process (ex-data error))))
           (is (= :joan (:citizen (ex-data error))))
           (is (= "previous export\n" (slurp file)))
           (is (= "22:00" (:clock (ex-data error))))

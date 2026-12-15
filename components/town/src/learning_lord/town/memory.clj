@@ -1,9 +1,25 @@
 (ns learning-lord.town.memory
   (:require [datascript.core :as d]))
 
+(def summary-schema
+  {:memory/citizen {:db/valueType :db.type/ref},
+   :memory/current-for {:db/valueType :db.type/ref},
+   :memory/key {:db/index true},
+   :memory/due {:db/index true}})
+
+(defn with-summary-schema
+  [town]
+  ;; A running development town can predate the summary attributes. No
+  ;; existing values need to be reindexed when these new attributes appear.
+  (let [schema (d/schema town)]
+    (if (contains? schema :memory/due)
+      town
+      (d/with-schema town (merge schema summary-schema)))))
+
 (defn- observations
   [town citizen]
-  (:observation/_citizen (d/entity town [:citizen/id citizen])))
+  (let [owner (d/entity town [:citizen/id citizen])]
+    (concat (:observation/_citizen owner) (:memory/_current-for owner))))
 
 (defn- rank
   [observation]

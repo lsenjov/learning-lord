@@ -1,5 +1,6 @@
 (ns learning-lord.town.simulation
-  (:require [learning-lord.town.tax :as tax]
+  (:require [learning-lord.town.calendar :as calendar]
+            [learning-lord.town.tax :as tax]
             [learning-lord.town.growth :as growth]
             [datascript.core :as d]
             [learning-lord.town.construction :as construction]
@@ -25,8 +26,7 @@
 (def ^:private quiet-window-ms 60000)
 (def ^:private idle-wait-ms 300000)
 (def ^:private hour-ms 3600000)
-(def ^:private day-ms (* 24 hour-ms))
-(def ^:private dawn-ms (* 6 hour-ms))
+(def ^:private day-ms calendar/day-ms)
 (def ^:private first-bedtime-ms (* 16 hour-ms))
 (def ^:private full-water-ml 900)
 (def ^:private thirsty-water-ml 300)
@@ -107,9 +107,9 @@
   [town]
   (or (:town/time-ms (d/entity town [:town/id :town])) 0))
 
-(defn civil-time-ms [elapsed-ms] (+ dawn-ms elapsed-ms))
+(def civil-time-ms calendar/civil-time-ms)
 
-(defn calendar-day [elapsed-ms] (inc (quot (civil-time-ms elapsed-ms) day-ms)))
+(def calendar-day calendar/calendar-day)
 
 (defn clock-minute
   "Return the civil minute of the day."

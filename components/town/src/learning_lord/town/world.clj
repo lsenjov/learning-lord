@@ -2,17 +2,19 @@
   (:require [datascript.core :as d]
             [learning-lord.town.farming :as farming]
             [learning-lord.town.household :as household]
+            [learning-lord.town.memory :as memory]
             [learning-lord.town.land :as land]))
 
 (declare initial-land-grants)
 
 (def ^:private schema
-  {:town/id {:db/unique :db.unique/identity},
-   :household/id {:db/unique :db.unique/identity},
-   :citizen/id {:db/unique :db.unique/identity},
-   :place/id {:db/unique :db.unique/identity},
-   :observation/citizen {:db/valueType :db.type/ref},
-   :observation/place {:db/valueType :db.type/ref}})
+  (merge memory/summary-schema
+         {:town/id {:db/unique :db.unique/identity},
+          :household/id {:db/unique :db.unique/identity},
+          :citizen/id {:db/unique :db.unique/identity},
+          :place/id {:db/unique :db.unique/identity},
+          :observation/citizen {:db/valueType :db.type/ref},
+          :observation/place {:db/valueType :db.type/ref}}))
 
 (def initial-homes [[:joan :joan-home] [:will :will-home]])
 

@@ -405,7 +405,7 @@
                   (move-citizen :joan [91.0 144.0]))
         after-first (town/advance ready 1500)
         after-second (town/advance after-first 700)
-        asleep (town/advance after-second 1500)]
+        asleep (town/finish-learning (town/advance after-second 1500))]
     (is (= :seeking-water (activity after-first :joan)))
     (is (empty? (remembered-water after-first :joan)))
     (is (= :going-home (activity after-second :joan)))
@@ -413,7 +413,12 @@
     (is (= 3 (count (observation-ids after-second :joan))))
     (is (= :sleeping (activity asleep :joan)))
     (is (= [90.0 144.0] (:position (peasant asleep :joan))))
-    (is (= 3 (count (observation-ids asleep :joan))))))
+    (is (empty? (observation-ids asleep :joan)))
+    (is (= #{:dry-well} (remembered-water asleep :joan)))
+    (is (= [1 2]
+           (sort (map :memory/count
+                   (:memory/_citizen (d/entity asleep
+                                               [:citizen/id :joan]))))))))
 
 (deftest water-discovered-on-the-way-home
   (let [ready (-> (town/initial-town :exploration)

@@ -1,7 +1,9 @@
 (ns learning-lord.town.learning
   (:require [clojure.java.io :as io]
             [datascript.core :as d]
+            [learning-lord.town.consolidation :as consolidation]
             [learning-lord.town.files :as files]
+            [learning-lord.town.memory :as memory]
             [learning-lord.town.trade :as trade])
   (:import (java.io PrintWriter)
            (java.time Instant)
@@ -29,21 +31,37 @@
                                (ThreadPoolExecutor$CallerRunsPolicy.))
       (.allowCoreThreadTimeOut true))))
 
+(defn- run-process
+  [process f]
+  (try (f)
+       (catch Throwable cause
+         (throw (ex-info (or (.getMessage cause) (str cause))
+                         {:process process}
+                         cause)))))
+
 (defn learn
   "Return transactions derived solely from the bedtime snapshot."
   [town id]
-  (trade/learn-prices town id))
+  {:prices (run-process :prices #(trade/learn-prices town id)),
+   :consolidation (run-process :consolidation
+                               #(consolidation/transactions town id))})
 
 (defn- failure
   [context cause]
   (let [file (.toFile (files/workspace-path "logs/learning-errors.log"))
-        message (str "Nighttime price learning failed for " (name (:citizen
-                                                                    context))
+        ;; The original price-only worker returned unlabelled failures.
+        process (or (:process (ex-data cause)) :prices)
+        label (case process
+                :prices "Price learning"
+                :consolidation "Memory consolidation"
+                "Nighttime learning")
+        message (str label
+                     " failed for " (name (:citizen context))
                      ". " (.getMessage ^Throwable cause))
         minutes (quot (:civil-time-ms context) 60000)
         details (assoc context
                   :learning-failure true
-                  :process :prices
+                  :process process
                   :day (inc (quot minutes 1440))
                   :clock (format "%02d:%02d"
                                  (mod (quot minutes 60) 24)
@@ -64,7 +82,8 @@
 
 (defn start
   [town citizen time civil-time]
-  (let [id (:citizen/id citizen)
+  (let [town (memory/with-summary-schema town)
+        id (:citizen/id citizen)
         context {:citizen id,
                  :household (:citizen/household citizen),
                  :bedtime-ms time,
@@ -80,11 +99,18 @@
     (-> (trade/begin-night town citizen)
         (vary-meta assoc-in [::jobs id] [task context]))))
 
+(defn- apply-batch
+  [db process tx]
+  (if (seq tx) (run-process process #(d/db-with db tx)) db))
+
 (defn finish
   [town id]
   (if-let [[^Future task context] (get (::jobs (meta town)) id)]
-    (try (let [tx (.get task)
-               updated (if (seq tx) (d/db-with town tx) town)]
+    (try (let [result (.get task)
+               ;; Jobs started before a live reload can still return just
+               ;; price transactions.
+               batches (if (map? result) result {:prices result})
+               updated (reduce-kv apply-batch town batches)]
            (vary-meta updated update ::jobs dissoc id))
          (catch InterruptedException ex (throw ex))
          (catch ExecutionException ex (throw (failure context (.getCause ex))))
