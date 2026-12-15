@@ -1,8 +1,51 @@
 (ns learning-lord.town.trade-experience
-  "Each participant owns a firsthand account. The ledger entity identifies
-  the shared interaction and retains the full transcript."
-  (:require [learning-lord.town.food :as food]
+  "Firsthand trade accounts and reports share the original interaction.
+  Citizens choose suppliers from their own recent memories."
+  (:require [datascript.core :as d]
+            [learning-lord.town.calendar :as calendar]
+            [learning-lord.town.food :as food]
             [learning-lord.town.memory :as memory]))
+
+(def ^:private week-ms (* 7 calendar/day-ms))
+
+(defn recent
+  [citizen time]
+  (let [db (d/entity-db citizen)
+        id (:db/id citizen)]
+    (when (:memory/trade-at (d/schema db))
+      (for [datom (d/index-range db
+                                 :memory/trade-at
+                                 [id (- time week-ms)]
+                                 [id time])
+            :let [memory (d/entity db (:e datom))]
+            :when (<= (:memory/learned-ms memory 0) time)]
+        memory))))
+
+(defn- evidence-order
+  [memory]
+  ;; At the same instant, trust personal experience first. Two reports
+  ;; are ordered by the original trades, regardless of when they arrived.
+  [(:memory/occurred-ms memory) (= :trade (:memory/type memory))
+   (:db/id (:memory/interaction memory))])
+
+(defn supplier-reports
+  "Return each seller's latest report unless superseded by firsthand evidence."
+  [citizen time good]
+  (reduce (fn [leads
+               {:memory/keys [type role partner fact originator negotiated]}]
+            ;; An unanswered inquiry supplies no new information about
+            ;; stock.
+            (cond (and (= type :trade) (= role :buyer) (some? negotiated))
+                    (dissoc leads partner)
+                  (and (= type :report)
+                       (#{:deal :quote :out-of-stock} (:kind fact)))
+                    (assoc leads
+                      (if (= :seller (:role fact)) originator (:partner fact))
+                        (:kind fact))
+                  :else leads))
+    {}
+    (sort-by evidence-order
+             (filter #(= good (:memory/good %)) (recent citizen time)))))
 
 (defn- purpose
   [{:keys [good plan commission]}]

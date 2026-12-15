@@ -182,6 +182,15 @@
       (or (:profession recipe)
           (when (pos? (food/kcal-per-unit good)) :farmer)))))
 
+(defn- supplier-rank
+  [reports seller quote]
+  (let [evidence (get @reports seller)]
+    (cond (= evidence :out-of-stock) 4
+          quote 0
+          (= evidence :deal) 1
+          (= evidence :quote) 2
+          :else 3)))
+
 (defn decision
   [town citizen time good quantity]
   (when (and (pos? quantity)
@@ -223,17 +232,21 @@
                           :let [position (homes/workshop-position room place)]
                           :when position]
                       {:workshop id, :position position})
-          strangers (for [[id point] nearby
-                          :when (and (not (contains? people id))
-                                     (not (contains? (or missed #{})
-                                                     [id good])))]
-                      {:seller id, :position point})
-          target (first (sort-by (juxt #(or (:quote %) ##Inf)
-                                       #(navigation/path-distance room
-                                                                  position
-                                                                  (:position %))
-                                       #(str (or (:seller %) (:workshop %))))
-                                 (concat contacts locations strangers)))]
+          strangers
+            (for [[id point] nearby
+                  :when (and (not (contains? people id))
+                             (not (contains? (or blocked #{}) [id good]))
+                             (not (contains? (or missed #{}) [id good])))]
+              {:seller id, :position point})
+          reports (delay (experience/supplier-reports citizen time good))
+          target (first (sort-by
+                          (juxt #(supplier-rank reports (:seller %) (:quote %))
+                                #(or (:quote %) ##Inf)
+                                #(navigation/path-distance room
+                                                           position
+                                                           (:position %))
+                                #(str (or (:seller %) (:workshop %))))
+                          (concat contacts locations strangers)))]
       (when target
         (merge target
                {:kind :trade,
@@ -656,8 +669,9 @@
        (navigation/direct? room first-position second-position)))
 
 (defn- nearby-contact
-  [town room buyer {:keys [good]}]
-  (let [position (:citizen/position buyer)
+  [town room buyer {:keys [good]} time]
+  (let [reports (delay (experience/supplier-reports buyer time good))
+        position (:citizen/position buyer)
         {:keys [blocked people]} (:citizen/trade-memory buyer)
         profession (supplier-profession good)]
     (->> (citizens town)
@@ -672,7 +686,8 @@
                           (in-talking-range? room
                                              position
                                              (:citizen/position other))))))
-         (sort-by (juxt #(if (contains? people (:citizen/id %)) 0 1)
+         (sort-by (juxt #(supplier-rank reports (:citizen/id %) nil)
+                        #(if (contains? people (:citizen/id %)) 0 1)
                         #(navigation/distance position (:citizen/position %))
                         :citizen/id))
          first)))
@@ -743,7 +758,7 @@
             [(begin town buyer seller action time ceiling-fn) time]
           :else
             (if-let [other (when-not (:seller action)
-                             (nearby-contact town room buyer action))]
+                             (nearby-contact town room buyer action time))]
               [(begin town buyer other action time ceiling-fn) time]
               (let [destination (if seen? seller-position position)
                     stop-distance (if seen? talking-distance 0)

@@ -116,3 +116,90 @@
            (:interaction (speech/topic (mapv #(citizen upgraded %)
                                          [:farmer :weaver])
                                        now))))))
+
+(deftest relayed-economic-turns-name-the-source-and-actual-traders
+  (let [base {:speaker :edith,
+              :originator :alice,
+              :informant :hugh,
+              :partner :will,
+              :role :buyer,
+              :good :planks,
+              :quantity 12,
+              :coins 30,
+              :occurred-ms (- now 86400000),
+              :kind :deal}]
+    (doseq [variant (range 3)]
+      (let [turn (assoc base :variant variant)
+            spoken (speech/spoken turn now)
+            learned (speech/learned turn)]
+        (is (re-find #"Hugh|heard from Hugh" spoken))
+        (is (re-find #"Alice bought 12 planks from Will for 30 coins yesterday"
+                     spoken))
+        (is
+          (re-find
+            #"Alice bought 12 planks from Will for 30 coins on Day 20. Edith heard it from Hugh"
+            learned))
+        (is (not (re-find #"Alice told me" spoken)))))))
+
+(deftest relayed-quote-keeps-quote-date-and-failed-outcome
+  (let [turn {:kind :quote,
+              :variant 0,
+              :speaker :edith,
+              :originator :alice,
+              :informant :hugh,
+              :partner :will,
+              :role :buyer,
+              :good :planks,
+              :quantity 12,
+              :coins 30,
+              :occurred-ms (- now 86400000),
+              :quoted-ms (- now (* 2 86400000))}]
+    (is
+      (re-find
+        #"Hugh told me that Will quoted Alice 30 coins for 12 planks on day 19, but the trade fell through"
+        (speech/spoken turn now)))
+    (is
+      (re-find
+        #"Will quoted Alice 30 coins for 12 planks on Day 19. The trade fell through on Day 20"
+        (speech/learned turn)))))
+
+(deftest relayed-stock-and-failed-trade-summaries-preserve-outcomes
+  (doseq [[kind expected] [[:out-of-stock "Will had no planks to sell Alice"]
+                           [:failed "Alice couldn't buy planks from Will"]]]
+    (let [turn {:kind kind,
+                :variant 1,
+                :speaker :edith,
+                :originator :alice,
+                :informant :hugh,
+                :partner :will,
+                :role :buyer,
+                :good :planks,
+                :occurred-ms (- now 86400000)}]
+      (is (re-find #"I heard from Hugh that" (speech/spoken turn now)))
+      (is (re-find (re-pattern expected) (speech/spoken turn now)))
+      (is (re-find (re-pattern expected) (speech/learned turn)))
+      (is (re-find #"Edith heard it from Hugh" (speech/learned turn))))))
+
+(deftest directly-attributed-speech-uses-the-original-participants-role
+  (let [base {:kind :deal,
+              :good :flax,
+              :quantity 1000,
+              :coins 120,
+              :variant 0,
+              :originator :alice,
+              :speaker :hugh,
+              :informant :alice,
+              :partner :will,
+              :occurred-ms now}]
+    (is
+      (=
+        "Alice bought 1,000 flax from Will for 120 coins on Day 21. Hugh heard it from Alice."
+        (speech/learned (assoc base :role :buyer))))
+    (is
+      (=
+        "Alice told me that they bought 1,000 flax from Will for 120 coins today."
+        (speech/spoken (assoc base :role :buyer) now)))
+    (is
+      (=
+        "Alice told me that Will bought 1,000 flax from them for 120 coins today."
+        (speech/spoken (assoc base :role :seller) now)))))
