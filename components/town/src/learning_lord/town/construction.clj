@@ -1,5 +1,6 @@
 (ns learning-lord.town.construction
-  (:require [learning-lord.town.skills :as skills]
+  (:require [learning-lord.town.knowledge :as knowledge]
+            [learning-lord.town.skills :as skills]
             [learning-lord.town.tax :as tax]
             [datascript.core :as d]
             [learning-lord.town.buildings :as buildings]
@@ -188,10 +189,9 @@
   [town purse citizen]
   (when (and (seq (household/needs purse)) (not (order purse)))
     (let [booked (into #{} (map :carpenter) (orders town))
-          carpenters (for [{:keys [e v]}
-                             (d/datoms town :aevt :citizen/profession)
-                           :when (= v :carpenter)
+          carpenters (for [{:keys [e]} (d/datoms town :aevt :citizen/id)
                            :let [carpenter (d/entity town e)]
+                           :when (knowledge/known? carpenter :carpentry)
                            :when (and (not= (:household/id purse)
                                             (:citizen/household carpenter))
                                       (not (booked (:citizen/id carpenter))))]
@@ -285,7 +285,7 @@
 
 (defn decision
   [town citizen]
-  (when (= :carpenter (:citizen/profession citizen))
+  (when (knowledge/known? citizen :carpentry)
     (when-let [{:keys [customer kind ordered-ms], :as project}
                  (assigned-order town citizen)]
       (when (or (not (sourcing? town citizen project))

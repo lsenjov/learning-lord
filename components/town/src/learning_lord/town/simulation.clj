@@ -1,5 +1,6 @@
 (ns learning-lord.town.simulation
-  (:require [learning-lord.town.skills :as skills]
+  (:require [learning-lord.town.knowledge :as knowledge]
+            [learning-lord.town.skills :as skills]
             [clojure.java.io :as io]
             [learning-lord.town.calendar :as calendar]
             [learning-lord.town.tax :as tax]
@@ -310,7 +311,8 @@
 
 (defn- food-target
   [town citizen position]
-  (when (>= (goods/pack-space citizen :roots) (goods/weight food/harvest))
+  (when (and (knowledge/known? citizen :forage)
+             (>= (goods/pack-space citizen :roots) (goods/weight food/harvest)))
     (let [room (household/room-geometry town)]
       (or (first (sort-by
                    (juxt #(navigation/path-distance room position (:position %))
@@ -343,7 +345,7 @@
 
 (defn- farm-job
   [town citizen time provision?]
-  (when (and (= :farmer (:citizen/profession citizen))
+  (when (and (some #(knowledge/known? citizen %) [:flax :onions :potatoes])
              (farming/could-produce-job? (:citizen/fields citizen) time))
     (let [position (:citizen/position citizen)
           room (household/room-geometry town)
@@ -351,7 +353,9 @@
           travel-ms (partial travel-ms room)
           crop (when-not provision?
                  (if (farming-only? town)
-                   (farming/crop-to-sow citizen)
+                   (first (filter #(knowledge/known? citizen %)
+                            [(farming/crop-to-sow citizen) :potatoes :onions
+                             :flax]))
                    (first (economy/crop-order
                             town
                             citizen
@@ -365,15 +369,18 @@
       (let [citizen
               (assoc (into {} citizen)
                 :citizen/fields
-                  (into {}
-                        (remove
-                          (fn [[_ {:keys [state]}]]
-                            (and (:crop state)
-                                 (= farming/maturity-ms
-                                    (:growth (farming/project state time)))
-                                 (> (farming/yields (:crop state))
-                                    (goods/pack-space citizen (:crop state))))))
-                        (:citizen/fields citizen)))
+                  (into
+                    {}
+                    (remove
+                      (fn [[_ {:keys [state]}]]
+                        (and (:crop state)
+                             (or (not (knowledge/known? citizen (:crop state)))
+                                 (and (= farming/maturity-ms
+                                         (:growth (farming/project state time)))
+                                      (> (farming/yields (:crop state))
+                                         (goods/pack-space citizen
+                                                           (:crop state))))))))
+                    (:citizen/fields citizen)))
             job (farming/choose citizen time well travel-ms provision? crop)
             dry-field (when (and (not well) (not provision?))
                         (farming/choose citizen
@@ -433,20 +440,26 @@
         (when-let [target (household/stock-target town citizen)]
           [(:activity target) target])
         (if (:citizen/household citizen)
-          (or (when provision?
-                (if-let [job (farm-job town citizen time true)]
-                  [:farming job]
-                  (when (farming-only? town)
-                    (when-let [target (food-target town citizen position)]
-                      [:seeking-food target]))))
-              (when-let [job (when-not provision?
-                               (construction/decision town citizen))]
-                [(:activity job) job])
-              (when-let [{:keys [activity questions], :as choice}
-                           (when-not (farming-only? town)
-                             (economy/decision town citizen time provision?))]
-                (let [action (dissoc choice :questions)]
-                  (conj
+          (or
+            (when provision?
+              (if-let [job (farm-job town citizen time true)]
+                [:farming job]
+                (when (farming-only? town)
+                  (when-let [target (food-target town citizen position)]
+                    [:seeking-food target]))))
+            (when-let [job (when-not provision?
+                             (construction/decision town citizen))]
+              [(:activity job) job])
+            (when-let [{:keys [activity questions], :as choice}
+                         (when-not (farming-only? town)
+                           (economy/decision town citizen time provision?))]
+              (let [action (dissoc choice :questions)]
+                (conj
+                  (or
+                    (when (and (not provision?)
+                               (#{:explore-forest :explore-commerce} activity))
+                      (when-let [job (farm-job town citizen time false)]
+                        [(:activity job) job]))
                     (case activity
                       :explore-forest
                         (if-let [target (explore-target town citizen position)]
@@ -464,8 +477,8 @@
                             (fallback))
                       (if (and managed? provision? (= :trade (:kind action)))
                         [:shopping-for-home action]
-                        [activity action]))
-                    questions))))
+                        [activity action])))
+                  questions))))
           (when (< (food/carried-kcal (:citizen/inventory citizen {}))
                    food/provision-kcal)
             (when-let [target (food-target town citizen position)]
@@ -877,27 +890,23 @@
                  end
                  (report-category citizen activity blocked-reason))
                town)]
-    (cond (= :carpenter profession)
-            (workload/record-time town
-                                  citizen
-                                  start
-                                  end
-                                  (case activity
-                                    (:build-bed :build-object :buying-planks)
-                                      :busy
-                                    :idle :idle
-                                    :personal))
-          managed-work? (growth/record-time town
-                                            citizen
-                                            start
-                                            end
-                                            (case activity
-                                              (:farm :craft :shopping
-                                                     :collect :household-stock)
-                                                :busy
-                                              :idle (or blocked-reason :idle)
-                                              :personal))
-          :else town)))
+    (cond-> town
+      (knowledge/known? citizen :carpentry)
+        (workload/record-time citizen
+                              start
+                              end
+                              (case activity
+                                (:build-bed :build-object :buying-planks) :busy
+                                :idle :idle
+                                :personal))
+      managed-work? (growth/record-time
+                      citizen
+                      start
+                      end
+                      (case activity
+                        (:farm :craft :shopping :collect :household-stock) :busy
+                        :idle (or blocked-reason :idle)
+                        :personal)))))
 
 (defn- forage-batch [started time] (inc (quot (- time started) food/batch-ms)))
 
@@ -1049,7 +1058,8 @@
              (zero? (mod (civil-time-ms end) day-ms)))
           town
         :else
-          (let [well (when (>= time (thirst-time citizen time))
+          (let [well (when (and (knowledge/known? citizen :water)
+                                (>= time (thirst-time citizen time)))
                        (water-target town citizen position))
                 town (if well town (eat town citizen time))
                 town (update-restocking town (d/entity town entity-id))
@@ -1232,12 +1242,17 @@
   (let [homes (into {} world/initial-homes)
         changes
           (for [entity-id citizens
-                :let [{:citizen/keys [id home thirsty? profession skills],
+                :let [{:citizen/keys [id home thirsty? profession skills
+                                      knowledge],
                        :as citizen}
                         (d/entity town entity-id)]
-                :when (or (some? thirsty?) (and profession (nil? skills)))
+                :when (or (some? thirsty?)
+                          (and profession (or (nil? skills) (nil? knowledge))))
                 :let [original-home (homes id)]]
             (cond-> []
+              (and profession (nil? knowledge))
+                (conj [:db/add entity-id :citizen/knowledge
+                       (knowledge/initial profession)])
               (and profession (nil? skills))
                 (conj [:db/add entity-id :citizen/skills
                        (skills/initial profession)])

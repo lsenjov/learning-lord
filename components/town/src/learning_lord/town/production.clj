@@ -1,5 +1,6 @@
 (ns learning-lord.town.production
-  (:require [learning-lord.town.skills :as skills]
+  (:require [learning-lord.town.knowledge :as knowledge]
+            [learning-lord.town.skills :as skills]
             [learning-lord.town.goods :as goods]))
 
 (def recipes
@@ -46,6 +47,10 @@
     (* quantity (/ (:hours recipe) (:quantity recipe)))
     0))
 
+(defn workshop-good?
+  [good]
+  (not (#{:farmer :woodcutter} (:profession (recipes good)))))
+
 (defn- owned-cost
   [inventory costs buy-prices good quantity]
   (if (contains? costs good)
@@ -75,10 +80,10 @@
   ([worker inventory prices extra-hours]
    (ranked-jobs worker inventory {} prices prices extra-hours))
   ([worker inventory costs buy-prices sell-prices extra-hours]
-   (let [profession (:citizen/profession worker worker)]
+   (let [known (knowledge/known worker)]
      (->> recipes
           (keep (fn [[good recipe]]
-                  (when (= profession (:profession recipe))
+                  (when (known good)
                     (let [earnings (hourly-return worker
                                                   good
                                                   inventory
@@ -103,15 +108,19 @@
         (:inputs (recipes good))))
 
 (defn next-job
-  [good inventory]
-  (let [missing (missing-inputs good inventory)
-        profession (:profession (recipes good))
-        intermediate (first (sort (filter #(= profession
-                                              (:profession (recipes %)))
-                                    (keys missing))))]
-    (if intermediate
-      (next-job intermediate inventory)
-      {:good good, :missing missing})))
+  ([good inventory] (next-job (:profession (recipes good)) good inventory))
+  ([worker good inventory]
+   (let [missing (missing-inputs good inventory)
+         intermediate (first (sort (filter
+                                     #(and (knowledge/known? worker %)
+                                           (or (= (:profession (recipes good))
+                                                  (:profession (recipes %)))
+                                               (and (workshop-good? %)
+                                                    (workshop-good? good))))
+                                     (keys missing))))]
+     (if intermediate
+       (next-job worker intermediate inventory)
+       {:good good, :missing missing}))))
 
 (defn- remove-inputs
   [inventory costs buy-prices quantities]
@@ -179,14 +188,17 @@
           costs costs
           hours 0
           plan []]
-     (if-let [target (or (when (empty? plan) first-target)
-                         (first (ranked-jobs worker
-                                             inventory
-                                             costs
-                                             buy-prices
-                                             sell-prices
-                                             0)))]
-       (let [{:keys [good missing]} (next-job target inventory)
+     (if-let [target (or (when (and (empty? plan)
+                                    (knowledge/known? worker first-target))
+                           first-target)
+                         (first (filter workshop-good?
+                                  (ranked-jobs worker
+                                               inventory
+                                               costs
+                                               buy-prices
+                                               sell-prices
+                                               0))))]
+       (let [{:keys [good missing]} (next-job worker target inventory)
              recipe (recipes good)
              labour (good-hours worker good)
              hours (+ hours labour)]

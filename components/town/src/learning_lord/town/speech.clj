@@ -2,16 +2,18 @@
   (:require [clojure.string :as str]
             [datascript.core :as d]
             [learning-lord.town.calendar :as calendar]
+            [learning-lord.town.knowledge :as knowledge]
             [learning-lord.town.production :as production]
             [learning-lord.town.trade-experience :as experience])
   (:import (java.util Locale)))
 
 (defn relevant?
   [citizen good]
-  (some (fn [[product {:keys [profession inputs]}]]
-          (and (= profession (:citizen/profession citizen))
-               (or (= good product) (contains? inputs good))))
-        production/recipes))
+  (or (knowledge/known? citizen good)
+      (some (fn [[product {:keys [inputs]}]]
+              (and (knowledge/known? citizen product)
+                   (or (= good product) (contains? inputs good))))
+            production/recipes)))
 
 (defn- fact
   [{:memory/keys [originator partner interaction occurred-ms good outcome role

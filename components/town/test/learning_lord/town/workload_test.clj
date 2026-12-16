@@ -1,5 +1,6 @@
 (ns learning-lord.town.workload-test
-  (:require [clojure.test :refer [deftest is testing]]
+  (:require [learning-lord.town.knowledge :as knowledge]
+            [clojure.test :refer [deftest is testing]]
             [datascript.core :as d]
             [learning-lord.town.pricing :as pricing]
             [learning-lord.town.interface :as town]
@@ -136,12 +137,14 @@
                 {:citizen/id buyer,
                  :citizen/household :alice,
                  :citizen/profession :weaver,
+                 :citizen/knowledge (knowledge/initial :weaver),
                  :citizen/skills (skills/initial :weaver),
                  :citizen/wake-ms midnight-ms,
                  :citizen/hydration [900 start]}
                 {:citizen/id carpenter,
                  :citizen/household :thomas,
                  :citizen/profession :carpenter,
+                 :citizen/knowledge (knowledge/initial :carpenter),
                  :citizen/skills (skills/initial :carpenter),
                  :citizen/inventory {:planks 2, :roots 4800},
                  :citizen/costs {:planks 20},

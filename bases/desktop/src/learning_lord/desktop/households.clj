@@ -4,6 +4,7 @@
             [learning-lord.desktop.conversations :as conversations]
             [learning-lord.desktop.heraldry :as heraldry]
             [learning-lord.desktop.inspection :as inspection]
+            [learning-lord.desktop.knowledge :as knowledge]
             [learning-lord.desktop.questions :as questions]
             [learning-lord.desktop.skills :as skills]
             [learning-lord.desktop.theme :as theme]
@@ -248,12 +249,15 @@
                                             (.setSelectedIndex tabs 1)
                                             ((:select! conversations-view)
                                               id))))
-        skills-view (when person (skills/panel current-town (:name person)))]
+        skills-view (when person (skills/panel current-town (:name person)))
+        knowledge-view (when person
+                         (knowledge/panel current-town (:name person)))]
     (when tabs
       (.addTab tabs "Information" body)
       (.addTab tabs "Conversations" (:panel conversations-view))
       (.addTab tabs "Questions" (:panel questions-view))
-      (.addTab tabs "Skills" (:panel skills-view)))
+      (.addTab tabs "Skills" (:panel skills-view))
+      (.addTab tabs "Knowledge" (:panel knowledge-view)))
     {:panel (stack (if person
                      (theme/button "Household" #(navigate! {:household id}))
                      (theme/button "Household register" #(navigate! {})))
@@ -281,6 +285,7 @@
                     1 ((:refresh conversations-view))
                     2 ((:refresh questions-view))
                     3 ((:refresh skills-view))
+                    4 ((:refresh knowledge-view))
                     nil))}))
 
 (defn- display

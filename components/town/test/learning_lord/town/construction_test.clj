@@ -1,5 +1,6 @@
 (ns learning-lord.town.construction-test
-  (:require [clojure.test :refer [deftest is testing]]
+  (:require [learning-lord.town.knowledge :as knowledge]
+            [clojure.test :refer [deftest is testing]]
             [datascript.core :as d]
             [learning-lord.town.construction :as construction]
             [learning-lord.town.household :as household]
@@ -308,6 +309,7 @@
                         :household/needs #{:chair}}
                        {:citizen/id :edith,
                         :citizen/profession :carpenter,
+                        :citizen/knowledge (knowledge/initial :carpenter),
                         :citizen/carpentry-rate 60,
                         :citizen/inventory {:planks 2},
                         :citizen/costs {:planks 20}}])

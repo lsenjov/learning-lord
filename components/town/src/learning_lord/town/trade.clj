@@ -5,6 +5,7 @@
             [learning-lord.town.food :as food]
             [learning-lord.town.goods :as goods]
             [learning-lord.town.household :as homes]
+            [learning-lord.town.knowledge :as knowledge]
             [learning-lord.town.memory :as memory]
             [learning-lord.town.navigation :as navigation]
             [learning-lord.town.pricing :as pricing]
@@ -30,16 +31,15 @@
   [citizen good]
   (let [{:keys [inputs quantity]} (production/recipes good)]
     (if (seq inputs)
-      (/ (reduce-kv
-           (fn [sum input n]
-             (let [internal? (= (:citizen/profession citizen)
-                                (:profession (production/recipes input)))]
-               (+ sum
-                  (*
-                    n
-                    (expected-price citizen (if internal? :sell :buy) input)))))
-           0
-           inputs)
+      (/ (reduce-kv (fn [sum input n]
+                      (let [internal? (knowledge/known? citizen input)]
+                        (+ sum
+                           (* n
+                              (expected-price citizen
+                                              (if internal? :sell :buy)
+                                              input)))))
+                    0
+                    inputs)
          quantity)
       0)))
 
@@ -55,7 +55,9 @@
               (- cost
                  (or (:materials estimate)
                      (when (= side :sell)
-                       (materials (select-keys citizen [:citizen/profession])
+                       (materials (select-keys citizen
+                                               [:citizen/profession
+                                                :citizen/knowledge])
                                   good))
                      0))))
       (if (and (= side :sell) (seq (:inputs (production/recipes good))))
@@ -183,6 +185,19 @@
       (or (:profession recipe)
           (when (pos? (food/kcal-per-unit good)) :farmer)))))
 
+(defn- seller-knows-good?
+  [seller good]
+  (or (knowledge/known? seller good)
+      (and (= :farmer (:citizen/profession seller))
+           (food/harvest good)
+           (knowledge/known? seller :forage))))
+
+(defn- supplier-lead?
+  [contact profession good]
+  (if-let [goods (:goods contact)]
+    (contains? goods good)
+    (= profession (:profession contact))))
+
 (defn- supplier-rank
   [reports seller quote]
   (let [evidence (get @reports seller)]
@@ -214,9 +229,12 @@
                                     (navigation/direct? room position point))
                                [(:citizen/id other) point]))))
                        eligible)
+          reports (delay (experience/supplier-reports citizen time good))
           contacts (for [[id contact] people
                          :when (and (eligible-ids id)
-                                    (= profession (:profession contact))
+                                    (or (supplier-lead? contact profession good)
+                                        (and (not (:goods contact))
+                                             (contains? @reports id)))
                                     (not (contains? (or blocked #{}) [id good]))
                                     (or (nearby id)
                                         (not (contains? (or missed #{})
@@ -239,7 +257,6 @@
                              (not (contains? (or blocked #{}) [id good]))
                              (not (contains? (or missed #{}) [id good])))]
               {:seller id, :position point})
-          reports (delay (experience/supplier-reports citizen time good))
           target (first (sort-by
                           (juxt #(supplier-rank reports (:seller %) (:quote %))
                                 #(or (:quote %) ##Inf)
@@ -261,6 +278,8 @@
   (assoc-in (:citizen/trade-memory citizen {})
     [:people (:citizen/id other)]
     {:profession (:citizen/profession other),
+     :goods (cond-> (knowledge/known other)
+              (seller-knows-good? other :roots) (into #{:roots :berries})),
      :position (:citizen/position other)}))
 
 (defn- inventory [citizen] (:citizen/inventory citizen {}))
@@ -542,7 +561,7 @@
                    0)))
         quantity
           (if (pos? share) (affordable-quantity minimum-price offered coins) 0)]
-    (cond (not= (supplier-profession good) (:citizen/profession seller))
+    (cond (not (seller-knows-good? seller good))
             (set-action town
                         buyer
                         (assoc action
@@ -683,23 +702,22 @@
         position (:citizen/position buyer)
         {:keys [blocked people]} (:citizen/trade-memory buyer)
         profession (supplier-profession good)]
-    (->> (citizens town)
-         (filter (fn [other]
-                   (let [id (:citizen/id other)
-                         known-profession (get-in people [id :profession])]
-                     (and (not= (:db/id other) (:db/id buyer))
-                          (not (same-household? buyer other))
-                          (or (not (contains? people id))
-                              (= profession known-profession))
-                          (not (contains? (or blocked #{}) [id good]))
-                          (in-talking-range? room
-                                             position
-                                             (:citizen/position other))))))
-         (sort-by (juxt #(supplier-rank reports (:citizen/id %) nil)
-                        #(if (contains? people (:citizen/id %)) 0 1)
-                        #(navigation/distance position (:citizen/position %))
-                        :citizen/id))
-         first)))
+    (->>
+      (citizens town)
+      (filter
+        (fn [other]
+          (let [id (:citizen/id other)
+                contact (get people id)]
+            (and (not= (:db/id other) (:db/id buyer))
+                 (not (same-household? buyer other))
+                 (or (not contact) (supplier-lead? contact profession good))
+                 (not (contains? (or blocked #{}) [id good]))
+                 (in-talking-range? room position (:citizen/position other))))))
+      (sort-by (juxt #(supplier-rank reports (:citizen/id %) nil)
+                     #(if (contains? people (:citizen/id %)) 0 1)
+                     #(navigation/distance position (:citizen/position %))
+                     :citizen/id))
+      first)))
 
 (defn- position-at
   [room before after time stop end]

@@ -1,5 +1,6 @@
 (ns learning-lord.town.world
-  (:require [learning-lord.town.skills :as skills]
+  (:require [learning-lord.town.knowledge :as knowledge]
+            [learning-lord.town.skills :as skills]
             [datascript.core :as d]
             [learning-lord.town.farming :as farming]
             [learning-lord.town.household :as household]
@@ -143,6 +144,7 @@
                          :citizen/position position
                          :citizen/home home
                          :citizen/household name
+                         :citizen/knowledge (knowledge/initial profession)
                          :citizen/skills (skills/initial profession)
                          :citizen/profession profession
                          :citizen/fields

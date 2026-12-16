@@ -5,16 +5,16 @@
             [learning-lord.town.construction :as construction]
             [learning-lord.town.goods :as goods]
             [learning-lord.town.household :as household]
+            [learning-lord.town.knowledge :as knowledge]
             [learning-lord.town.production :as production]
             [learning-lord.town.questions :as questions]
             [learning-lord.town.trade-experience :as experience]))
 
 (defn- still-producing?
   [citizen good]
-  (some (fn [{:keys [profession inputs]}]
-          (and (= profession (:citizen/profession citizen))
-               (contains? inputs good)))
-        (vals production/recipes)))
+  (some (fn [[product {:keys [inputs]}]]
+          (and (knowledge/known? citizen product) (contains? inputs good)))
+        production/recipes))
 
 (defn- repeated-failure
   [purchases q]

@@ -1,5 +1,6 @@
 (ns learning-lord.town.settlement
-  (:require [learning-lord.town.skills :as skills]
+  (:require [learning-lord.town.knowledge :as knowledge]
+            [learning-lord.town.skills :as skills]
             [datascript.core :as d]
             [learning-lord.town.buildings :as buildings]
             [learning-lord.town.food :as food]
@@ -34,6 +35,7 @@
   {:citizen/id id,
    :citizen/home home,
    :citizen/household owner,
+   :citizen/knowledge (knowledge/initial profession),
    :citizen/skills (skills/initial profession),
    :citizen/profession profession,
    :citizen/position position,
