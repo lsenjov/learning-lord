@@ -24,7 +24,7 @@
   (doto (JPanel. (FlowLayout. FlowLayout/LEFT 4 5)) (.setBackground theme/ink)))
 
 (defn workspace
-  [frame state]
+  [frame state restart!]
   (let [current (volatile! (:db @state))
         selected (volatile! {})
         record (volatile! nil)
@@ -132,6 +132,7 @@
                                 frame
                                 button
                                 (fn [] (playback/snapshot! state))))))
+      (.add pages (theme/button "Restart" restart!))
       (doseq [[text rate] [["Pause" :pause] ["1×" 1] ["5×" 5] ["10×" 10]
                            ["FF" :ff] ["FFF" :fff]]]
         (let [button (theme/control (JToggleButton. text (= rate 1))
@@ -161,8 +162,12 @@
 (defn- show-town
   [initial-town]
   (let [frame (JFrame. "Learning Lord")
+        restarting? (volatile! false)
         {:keys [state stop]} (playback/start! initial-town)
-        {:keys [panel refresh]} (workspace frame state)
+        {:keys [panel refresh]} (workspace frame
+                                           state
+                                           #(do (vreset! restarting? true)
+                                                (.dispose frame)))
         timer (Timer. 33
                       (reify
                         ActionListener
@@ -170,7 +175,11 @@
     (doto frame
       (.setDefaultCloseOperation WindowConstants/DISPOSE_ON_CLOSE)
       (.addWindowListener (proxy [WindowAdapter] []
-                            (windowClosed [_] (.stop timer) (stop))))
+                            (windowClosed [_]
+                              (.stop timer)
+                              (stop)
+                              (when @restarting?
+                                (show-town (town/initial-town))))))
       (.setContentPane panel)
       (.pack)
       (.setMinimumSize (Dimension. 990 550))
