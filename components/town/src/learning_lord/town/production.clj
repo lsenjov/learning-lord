@@ -154,6 +154,15 @@
   ([inventory costs buy-prices good input-cost quantity]
    (complete-job inventory costs buy-prices good input-cost quantity nil))
   ([inventory costs buy-prices good input-cost quantity citizen]
+   (complete-job inventory
+                 costs
+                 buy-prices
+                 good
+                 input-cost
+                 quantity
+                 citizen
+                 minimum-hourly-return))
+  ([inventory costs buy-prices good input-cost quantity citizen hourly-rate]
    (let [hours (good-hours citizen good)
          costs (if (and (not (contains? costs good))
                         (pos? (get inventory good 0)))
@@ -168,7 +177,7 @@
                       costs
                       good
                       quantity
-                      (+ input-cost (* minimum-hourly-return hours))))))
+                      (+ input-cost (* hourly-rate hours))))))
 
 (defn material-plan
   ([worker inventory prices] (material-plan worker inventory prices nil))

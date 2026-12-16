@@ -888,7 +888,9 @@
                  citizen
                  start
                  end
-                 (report-category citizen activity blocked-reason))
+                 (if (:domestic (:citizen/action citizen))
+                   :personal
+                   (report-category citizen activity blocked-reason)))
                town)]
     (cond-> town
       (knowledge/known? citizen :carpentry)

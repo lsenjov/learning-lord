@@ -665,3 +665,13 @@
                                                        [{:town/id :town,
                                                          :town/time-ms 180000}])
                                             :weaver))))))
+
+(deftest domestic-inputs-are-charged-to-the-household-need
+  (let [db (fixture)
+        action (trade/decision db (citizen db :weaver) 0 :flax 1000)
+        result (haggle db (assoc action :domestic :garment) 140)
+        receipts (:household/receipts (d/entity result
+                                                [:household/id :weaver]))]
+    (is (= {:clothing (- (:coins (first (trade/ledger result))))} receipts))
+    (is (= :clothing
+           (:memory/purpose (first (trade-memories result :weaver)))))))

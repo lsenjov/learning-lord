@@ -464,35 +464,37 @@
               (goods/add-stock (inventory buyer) costs good quantity amount)
             [seller-stock seller-costs]
               (goods/remove-stock (:stock source) (:costs source) good quantity)
-            transfers (if chest
-                        [{:db/id (:db/id fixture),
-                          :chest/inventory seller-stock,
-                          :chest/costs seller-costs,
-                          :chest/reserved-grams
-                            (+ (:chest/reserved-grams fixture 0)
-                               (* quantity (goods/grams good)))}
-                         {:db/id (:db/id buyer),
-                          :citizen/costs costs,
-                          :citizen/action {:kind :collect,
-                                           :chest chest,
-                                           :position pickup,
-                                           :good good,
-                                           :quantity quantity,
-                                           :coins amount},
-                          :citizen/activity :collecting}]
-                        [{:db/id (:db/id buyer),
-                          :citizen/inventory buyer-stock,
-                          :citizen/costs buyer-costs}
-                         {:db/id (:db/id seller),
-                          :citizen/inventory seller-stock,
-                          :citizen/costs seller-costs}])]
+            transfers
+              (if chest
+                [{:db/id (:db/id fixture),
+                  :chest/inventory seller-stock,
+                  :chest/costs seller-costs,
+                  :chest/reserved-grams (+ (:chest/reserved-grams fixture 0)
+                                           (* quantity (goods/grams good)))}
+                 {:db/id (:db/id buyer),
+                  :citizen/costs costs,
+                  :citizen/action (merge (select-keys action [:domestic])
+                                         {:kind :collect,
+                                          :chest chest,
+                                          :position pickup,
+                                          :good good,
+                                          :quantity quantity,
+                                          :coins amount}),
+                  :citizen/activity :collecting}]
+                [{:db/id (:db/id buyer),
+                  :citizen/inventory buyer-stock,
+                  :citizen/costs buyer-costs}
+                 {:db/id (:db/id seller),
+                  :citizen/inventory seller-stock,
+                  :citizen/costs seller-costs}])]
         (d/with town
                 (into transaction
                       (concat
                         transfers
                         (when (not= (:db/id buyer-purse) (:db/id seller-purse))
                           [(report/payment buyer-purse
-                                           {(report/purchase-kind good)
+                                           {(report/purchase-kind
+                                              (or (:domestic action) good))
                                               (- amount)})
                            (report/payment seller-purse
                                            {:sales amount,
