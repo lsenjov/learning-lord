@@ -123,8 +123,9 @@
 
 (deftest a-new-commission-waits-for-the-next-idle-check
   (let [ready (d/db-with (commissioned-bed 0 5000)
-                         [{:citizen/id :thomas,
-                           :citizen/inventory {:roots 4800}}])
+                         [{:citizen/id :thomas, :citizen/inventory {:roots 600}}
+                          {:place/id :thomas-chest,
+                           :chest/inventory {:roots 4200}}])
         before (nth (iterate #(town/advance % 1000) ready) 299)
         ordered (town/advance before 1000)]
     (is (= :idle (:citizen/activity (citizen before :thomas))))

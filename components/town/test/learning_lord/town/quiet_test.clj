@@ -95,7 +95,7 @@
         original household/stock-target
         calls (atom 0)]
     (with-redefs [household/stock-target
-                    (fn [db person] (swap! calls inc) (original db person))]
+                    (fn [& args] (swap! calls inc) (apply original args))]
       (let [first-step (town/advance start 1000)
             checked @calls
             later (town/advance first-step 298999)]

@@ -345,17 +345,22 @@
     (when-let [center (first (sort-by (juxt distance-to identity) unexplored))]
       {:position center})))
 
-(defn- food-target
+(defn- forage-decision
   [town citizen position]
-  (when (and (knowledge/known? citizen :forage)
-             (>= (goods/pack-space citizen :roots) (goods/weight food/harvest)))
-    (let [room (household/room-geometry town)]
-      (or (first (sort-by
-                   (juxt #(navigation/path-distance room position (:position %))
-                         :id)
-                   (filter #(= :forest (:kind %))
-                     (vals (:citizen/discovered-places citizen)))))
-          (explore-target town citizen position)))))
+  (when (knowledge/known? citizen :forage)
+    (if (< (goods/pack-space citizen :roots) (goods/weight food/harvest))
+      (when-let [target (household/unload-food town citizen)]
+        [(:activity target) target])
+      (let [room (household/room-geometry town)
+            forest (first (sort-by
+                            (juxt #(navigation/path-distance room
+                                                             position
+                                                             (:position %))
+                                  :id)
+                            (filter #(= :forest (:kind %))
+                              (vals (:citizen/discovered-places citizen)))))]
+        (when-let [target (or forest (explore-target town citizen position))]
+          [:seeking-food target])))))
 
 (defn- walking-ms
   [distance]
@@ -402,7 +407,10 @@
                                           citizen
                                           :chest/inventory))
                             (expected-hauling-hours citizen well travel-ms)))))]
-      (let [citizen
+      (let [unload (delay (household/unload-food town citizen))
+            fits? (fn [crop]
+                    (<= (farming/yields crop) (goods/pack-space citizen crop)))
+            citizen
               (assoc (into {} citizen)
                 :citizen/fields
                   (into
@@ -413,9 +421,8 @@
                              (or (not (knowledge/known? citizen (:crop state)))
                                  (and (= farming/maturity-ms
                                          (:growth (farming/project state time)))
-                                      (> (farming/yields (:crop state))
-                                         (goods/pack-space citizen
-                                                           (:crop state))))))))
+                                      (not (fits? (:crop state)))
+                                      (not @unload))))))
                     (:citizen/fields citizen)))
             job (farming/choose citizen time well travel-ms provision? crop)
             dry-field (when (and (not well) (not provision?))
@@ -431,7 +438,12 @@
                 (assoc target
                   :activity :seeking-water
                   :purpose :work-travel)))
-            job)))))
+            (if (and (= :harvest (:job job))
+                     (not (fits? (get-in citizen
+                                         [:citizen/fields (:section job) :state
+                                          :crop]))))
+              @unload
+              job))))))
 
 (defn- return-home
   [town {:citizen/keys [position home activity idle-since-ms]} memory time]
@@ -468,23 +480,28 @@
                        [:idle nil]))]
     (or (when sleep-due?
           (if (= :home (:kind home-memory))
-            [:going-home (household/sleep-target town citizen time home-memory)]
+            (if-let [target (household/unload-food town citizen)]
+              [(:activity target) target]
+              [:going-home
+               (household/sleep-target town citizen time home-memory)])
             [:idle nil]))
+        (when-let [target (household/stock-target
+                            town
+                            citizen
+                            (>= time (energy-deadline town citizen)))]
+          [(:activity target) target])
         (when thirsty?
           (when-let [target (explore-target town citizen position)]
             [:seeking-water target]))
         (when-let [target (when-not thirsty? (water-run town citizen))]
           [:fetching-water target])
-        (when-let [target (household/stock-target town citizen)]
-          [(:activity target) target])
         (if (:citizen/household citizen)
           (or
             (when provision?
               (if-let [job (farm-job town citizen time true)]
-                [:farming job]
+                [(:activity job) job]
                 (when (farming-only? town)
-                  (when-let [target (food-target town citizen position)]
-                    [:seeking-food target]))))
+                  (forage-decision town citizen position))))
             (when-let [job (when-not provision?
                              (construction/decision town citizen))]
               [(:activity job) job])
@@ -509,9 +526,7 @@
                               [:exploring
                                (assoc target :purpose (:purpose action))])
                             (when (= :forage (:fallback action))
-                              (when-let [target
-                                           (food-target town citizen position)]
-                                [:seeking-food target]))
+                              (forage-decision town citizen position))
                             (fallback))
                       (if (and managed? provision? (= :trade (:kind action)))
                         [:shopping-for-home action]
@@ -519,8 +534,7 @@
                   questions))))
           (when (< (food/carried-kcal (:citizen/inventory citizen {}))
                    food/provision-kcal)
-            (when-let [target (food-target town citizen position)]
-              [:seeking-food target])))
+            (forage-decision town citizen position)))
         (fallback))))
 
 (defn- update-citizen
@@ -1168,7 +1182,11 @@
           (let [well (when (and (knowledge/known? citizen :water)
                                 (>= time (thirst-time citizen time)))
                        (drink-target town citizen position))
-                town (if well town (eat town citizen time))
+                leaving-home? (and (= :well (:kind well))
+                                   (household/at-home? town citizen))
+                town (if (and well (not leaving-home?))
+                       town
+                       (eat town citizen time))
                 town (update-restocking town (d/entity town entity-id))
                 town (if well
                        town
@@ -1182,9 +1200,12 @@
                                                 time))
                 citizen (d/entity town entity-id)
                 [activity target problems]
-                  (if well [:seeking-water well] (decision town citizen time))
-                ;; Trade selection also returns no destination when the
-                ;; pack is full.
+                  (if well
+                    (if-let [target (when leaving-home?
+                                      (household/stock-target town citizen))]
+                      [(:activity target) target]
+                      [:seeking-water well])
+                    (decision town citizen time))
                 tx (when (seq problems)
                      (mapcat
                        (fn [{:keys [type good cause]}]

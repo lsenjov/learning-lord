@@ -22,8 +22,8 @@
     (d/db-with db
                [{:citizen/id :alice,
                  :citizen/hydration [900 0],
-                 :citizen/inventory {:thread 6, :roots 4800},
-                 :citizen/costs {:thread 12, :roots 400},
+                 :citizen/inventory {:thread 6, :roots 600},
+                 :citizen/costs {:thread 12, :roots 50},
                  :citizen/discovered-places knowledge}])))
 
 (deftest cloth-work-uses-a-reachable-loom-approach
@@ -78,7 +78,7 @@
         finished (town/advance started (- complete-ms 60000))]
     (is (= :weaving-cloth (:citizen/activity alice)))
     (is (= position (:citizen/position alice)))
-    (is (= {:roots 4800} (:citizen/inventory alice)))
+    (is (= {:roots 600} (:citizen/inventory alice)))
     (is (= 2 (:cloth (:citizen/inventory (citizen finished :alice)))))
     (is (= 32 (:cloth (:citizen/costs (citizen finished :alice)))))))
 

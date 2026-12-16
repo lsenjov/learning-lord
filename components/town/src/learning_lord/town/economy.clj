@@ -105,39 +105,56 @@
     (or (seq inputs)
         (<= quantity (goods/pack-space citizen (production/output good))))))
 
+(defn- craft-site
+  [town citizen good]
+  (if (:workstation (production/recipes good))
+    (workstation-job town
+                     citizen
+                     good
+                     (case good
+                       :cloth :weaving-cloth
+                       :clay :digging-clay
+                       :bowl :making-bowls
+                       :water-jug :making-water-jugs
+                       :gather-firewood :gathering-firewood
+                       :crafting))
+    (let [home (:citizen/home citizen)
+          place (get (:citizen/discovered-places citizen) home)
+          room (household/room-geometry town home)]
+      (when-let [position (household/workshop-position room place)]
+        (when (navigation/route (household/room-geometry town)
+                                (:citizen/position citizen)
+                                position)
+          {:kind :craft,
+           :activity :crafting,
+           :good good,
+           :position position})))))
+
 (defn craft-location
   [town citizen good]
-  (when (batch-fits? citizen good)
-    (if (:workstation (production/recipes good))
-      (workstation-job town
-                       citizen
-                       good
-                       (case good
-                         :cloth :weaving-cloth
-                         :clay :digging-clay
-                         :bowl :making-bowls
-                         :water-jug :making-water-jugs
-                         :gather-firewood :gathering-firewood
-                         :crafting))
-      (let [home (:citizen/home citizen)
-            place (get (:citizen/discovered-places citizen) home)
-            room (household/room-geometry town home)]
-        (when-let [position (household/workshop-position room place)]
-          (when (navigation/route (household/room-geometry town)
-                                  (:citizen/position citizen)
-                                  position)
-            {:kind :craft,
-             :activity :crafting,
-             :good good,
-             :position position}))))))
+  (when (batch-fits? citizen good) (craft-site town citizen good)))
+
+(defn- craft-action
+  [town citizen good]
+  (when-let [site (craft-site town citizen good)]
+    (if (batch-fits? citizen good) site (household/unload-food town citizen))))
+
+(defn- fetch
+  [town citizen good quantity]
+  (if (pos? (goods/pack-space citizen good))
+    (household/fetch town citizen good quantity)
+    (when (pos? (get (household/storage-total town citizen :chest/inventory)
+                     good
+                     0))
+      (household/unload-food town citizen))))
 
 (defn- start-craft
   [town citizen good]
   (if-let [needed (seq (production/missing-inputs good
                                                   (:citizen/inventory citizen
                                                                       {})))]
-    (some (fn [[input n]] (household/fetch town citizen input n)) needed)
-    (craft-location town citizen good)))
+    (some (fn [[input n]] (fetch town citizen input n)) needed)
+    (craft-action town citizen good)))
 
 (defn domestic-action
   [town citizen time target quantity]
@@ -146,7 +163,7 @@
                                       citizen
                                       target
                                       quantity
-                                      #(craft-location town citizen %)
+                                      #(craft-action town citizen %)
                                       offer)
         {:keys [kind action good]} step]
     (when-let [choice (case kind
@@ -337,11 +354,12 @@
                         (when-let [action (craft-location town citizen good)]
                           (assoc action :activity :splitting-firewood))))
                     (sort-by first options))
-            (pos? (:logs inventory 0)) (household/fetch town citizen :logs 1)
-            (and (knowledge/known? citizen :logs)
-                 (pos? (goods/pack-space citizen :logs)))
-              (or (workstation-job town citizen :logs :cutting-logs)
-                  {:activity :explore-forest})))))
+            (pos? (:logs inventory 0)) (fetch town citizen :logs 1)
+            (knowledge/known? citizen :logs)
+              (if (pos? (goods/pack-space citizen :logs))
+                (or (workstation-job town citizen :logs :cutting-logs)
+                    {:activity :explore-forest})
+                (household/unload-food town citizen))))))
 
 (defn- station-demand
   [town citizen]
@@ -395,7 +413,7 @@
                        :position point,
                        :good good,
                        :domestic good}))
-                  (when-let [action (household/fetch town citizen good 1)]
+                  (when-let [action (fetch town citizen good 1)]
                     (assoc action :domestic good))
                   (when (or (knowledge/known? citizen good)
                             @potter?
@@ -417,7 +435,7 @@
       (or (when clothes-due?
             (if (pos? (get inventory :garment 0))
               {:kind :dress, :activity :dressing}
-              (or (household/fetch town citizen :garment 1)
+              (or (fetch town citizen :garment 1)
                   (domestic-action town citizen time :garment 1))))
           (ware-action town citizen time)
           (let [commission (when (knowledge/known? citizen :carpentry)

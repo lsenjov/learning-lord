@@ -254,6 +254,7 @@
                         (- (get (household/stock town carpenter) :planks 0)
                            carried)))]
         (cond
+          (zero? load-capacity) (household/unload-food town carpenter)
           (pos? fetch-quantity)
             (household/fetch town carpenter :planks fetch-quantity)
           :else

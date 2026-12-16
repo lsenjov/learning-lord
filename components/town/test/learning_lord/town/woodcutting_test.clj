@@ -13,14 +13,17 @@
 (defn- ready
   []
   (d/db-with (town/initial-town)
-             (cons {:citizen/id :agnes,
-                    :citizen/knowledge (dissoc (knowledge/initial :woodcutter)
-                                         :firewood),
-                    :citizen/hydration [900 0],
-                    :citizen/inventory {:roots 4800},
-                    :citizen/costs {:roots 320}}
-                   (for [id [:joan :will :alice :hugh :thomas :edith :robert]]
-                     {:citizen/id id, :citizen/wake-ms 10000000}))))
+             (concat [{:citizen/id :agnes,
+                       :citizen/knowledge
+                         (dissoc (knowledge/initial :woodcutter) :firewood),
+                       :citizen/hydration [900 0],
+                       :citizen/inventory {:roots 600},
+                       :citizen/costs {:roots 40}}
+                      {:place/id :agnes-chest,
+                       :chest/inventory {:roots 4200},
+                       :chest/costs {:roots 280}}]
+                     (for [id [:joan :will :alice :hugh :thomas :edith :robert]]
+                       {:citizen/id id, :citizen/wake-ms 10000000}))))
 
 (defn- stocked
   []
@@ -59,8 +62,8 @@
 (deftest a-woodcutter-keeps-sawing-available-logs
   (let [initial (d/db-with (stocked)
                            [{:place/id :agnes-chest,
-                             :chest/inventory {:logs 2},
-                             :chest/costs {:logs 10}}])
+                             :chest/inventory {:logs 2, :roots 4200},
+                             :chest/costs {:logs 10, :roots 280}}])
         bench (:place/position (d/entity initial [:place/id :agnes-sawbench]))
         walking (town/advance initial 1000)
         working (town/advance walking 29000)
@@ -184,3 +187,43 @@
                         :citizen/knowledge (knowledge/initial :woodcutter)}
                        {:place/id :agnes-chest, :chest/inventory {:planks 8}}])]
     (is (= :planks (:good (economy/decision db (agnes db) 0 false))))))
+
+(deftest food-only-triggers-a-logging-trip-home-when-the-log-would-not-fit
+  (let [db (ready)
+        forest {:id :forest, :kind :forest, :position [275.0 246.0]}
+        start (fn [roots]
+                (town/advance (d/db-with db
+                                         [{:citizen/id :agnes,
+                                           :citizen/position (:position forest),
+                                           :citizen/inventory {:roots roots},
+                                           :citizen/discovered-places
+                                             (assoc (:citizen/discovered-places
+                                                      (agnes db))
+                                               :forest forest)}])
+                              1))
+        full (start 5001)
+        back (town/advance full 360000)]
+    (is (= :cutting-logs (:citizen/activity (agnes (start 5000)))))
+    (is (= :agnes-chest (get-in (agnes full) [:citizen/action :chest])))
+    (is (= :cutting-logs (:citizen/activity (agnes back))))
+    (is (= {:roots 600} (:citizen/inventory (agnes back))))))
+
+(deftest a-chest-can-take-food-even-when-it-cannot-fit-the-pending-firewood
+  (let [db (ready)
+        forest {:id :forest, :kind :forest, :position [275.0 246.0]}
+        ready (d/db-with db
+                         [{:citizen/id :agnes,
+                           :citizen/position (:position forest),
+                           :citizen/inventory {:roots 3500, :firewood 1},
+                           :citizen/deposit :firewood,
+                           :citizen/discovered-places
+                             (assoc (:citizen/discovered-places (agnes db))
+                               :forest forest)}
+                          {:place/id :agnes-chest,
+                           :chest/inventory {:roots 99000}}])
+        working (town/advance ready 360000)]
+    (is (= :cutting-logs (:citizen/activity (agnes working))))
+    (is (= {:roots 2500, :firewood 1} (:citizen/inventory (agnes working))))
+    (is (= :firewood (:citizen/deposit (agnes working))))
+    (is (= {:roots 100000}
+           (:chest/inventory (d/entity working [:place/id :agnes-chest]))))))

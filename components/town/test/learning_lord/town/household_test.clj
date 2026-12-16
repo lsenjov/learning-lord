@@ -5,7 +5,8 @@
             [learning-lord.town.household :as household]
             [learning-lord.town.interface :as town]
             [learning-lord.town.navigation :as navigation]
-            [learning-lord.town.room :as room]))
+            [learning-lord.town.room :as room]
+            [learning-lord.town.simulation :as simulation]))
 
 (defn- citizen [db id] (d/entity db [:citizen/id id]))
 (defn- chest [db] (d/entity db [:place/id :alice-chest]))
@@ -205,6 +206,7 @@
                          (into [{:town/id :town, :town/time-ms time}]
                                (for [id [:alice :hugh]]
                                  {:citizen/id id,
+                                  :citizen/inventory {:roots 600},
                                   :citizen/position (if (= id bed-winner)
                                                       [225.0 100.0]
                                                       [226.0 101.5]),
@@ -347,9 +349,11 @@
         ready (d/db-with (town/initial-town)
                          [{:town/id :town, :town/time-ms bedtime}
                           {:citizen/id :alice,
+                           :citizen/inventory {:roots 600},
                            :citizen/hydration [900 bedtime],
                            :citizen/position [226.0 100.0]}
                           {:citizen/id :hugh,
+                           :citizen/inventory {:roots 600},
                            :citizen/hydration [900 bedtime]}])]
     (doseq [[x arrival-ms] [[225.0 0] [225.3 215]]]
       (let [ready (d/db-with ready
@@ -364,12 +368,12 @@
         (is (= (:citizen/wake-ms (citizen coarse :alice))
                (:citizen/wake-ms (citizen fine :alice))))))))
 
-(deftest food-and-costs-travel-through-the-chest
+(deftest home-stocking-leaves-one-meal-and-preserves-cost-basis
   (let [ready (d/db-with (town/initial-town)
                          [{:citizen/id :alice,
                            :citizen/hydration [900 0],
-                           :citizen/inventory {:roots 3600},
-                           :citizen/costs {:roots 1800}}
+                           :citizen/inventory {:roots 1800},
+                           :citizen/costs {:roots 900}}
                           {:citizen/id :hugh,
                            :citizen/hydration [900 0],
                            :citizen/inventory {},
@@ -380,22 +384,21 @@
         withdrew (town/advance deposited 30000)]
     (testing "Stock waits until the carrier reaches the chest"
       (is (= {} (:chest/inventory (chest walking))))
-      (is (= {:roots 3600} (:citizen/inventory (citizen walking :alice))))
+      (is (= {:roots 1800} (:citizen/inventory (citizen walking :alice))))
       (is (= {:roots 1200} (:chest/inventory (chest deposited))))
       (is (= {:roots 600} (:chest/costs (chest deposited))))
-      (is (= {:roots 2400} (:citizen/inventory (citizen deposited :alice))))
-      (is (= {:roots 1200} (:citizen/costs (citizen deposited :alice)))))
+      (is (= {:roots 600} (:citizen/inventory (citizen deposited :alice))))
+      (is (= {:roots 300} (:citizen/costs (citizen deposited :alice)))))
     (testing "The other member withdraws the same goods and cost basis"
-      (is (= {:roots 1200} (:citizen/inventory (citizen withdrew :hugh))))
-      (is (= {:roots 600} (:citizen/costs (citizen withdrew :hugh))))
-      (is (= {}
-             (:chest/inventory (chest withdrew))
-             (:chest/costs (chest withdrew)))))))
+      (is (= {:roots 600} (:citizen/inventory (citizen withdrew :hugh))))
+      (is (= {:roots 300} (:citizen/costs (citizen withdrew :hugh))))
+      (is (= {:roots 600} (:chest/inventory (chest withdrew))))
+      (is (= {:roots 300} (:chest/costs (chest withdrew)))))))
 
 (deftest fractional-food-surplus-does-not-create-an-empty-transfer
   (let [db (d/db-with (town/initial-town)
                       [{:citizen/id :alice,
-                        :citizen/inventory {:onions 12001}}])]
+                        :citizen/inventory {:onions 1501}}])]
     (is (nil? (household/stock-target db (citizen db :alice))))))
 
 (deftest household-restocks-with-a-single-outstanding-food-purchase
@@ -415,7 +418,70 @@
     (is (household/provisioner? busy-with-clothing
                                 (citizen busy-with-clothing :hugh)))))
 
-(deftest one-household-purchase-stocks-two-packs
+(deftest away-residents-return-for-food-only-when-still-hungry
+  (let [db (d/db-with (town/initial-town)
+                      [{:citizen/id :alice,
+                        :citizen/position [260.0 180.0],
+                        :citizen/hydration [900 0],
+                        :citizen/energy-deadline-ms 0}
+                       {:place/id :alice-chest, :chest/inventory {:roots 600}}])
+        advance (fn [inventory]
+                  (let [ready (d/db-with db
+                                         [{:citizen/id :alice,
+                                           :citizen/inventory inventory}])]
+                    (citizen (town/advance ready 1000) :alice)))
+        fed (advance {:roots 600})
+        hungry (advance {})]
+    (is (empty? (:citizen/inventory fed)))
+    (is (= (* 6 hour-ms) (:citizen/energy-deadline-ms fed)))
+    (is (not= :household-stock (:kind (:citizen/action fed))))
+    (is (= :alice-chest (:chest (:citizen/action hungry))))))
+
+(deftest away-resident-shares-surplus-with-a-short-household-member
+  (let [db (d/db-with
+             (town/initial-town)
+             [{:citizen/id :alice,
+               :citizen/position [260.0 180.0],
+               :citizen/inventory {:roots 1800},
+               :citizen/costs {:roots 900}}
+              {:citizen/id :hugh, :citizen/inventory {}, :citizen/costs {}}
+              {:place/id :alice-chest, :chest/inventory {}, :chest/costs {}}])
+        target (household/stock-target db (citizen db :alice))
+        arrived (d/db-with db
+                           [{:citizen/id :alice,
+                             :citizen/position (:position target)}])
+        transferred
+          (household/transfer arrived (citizen arrived :alice) target)]
+    (is (= :alice-chest (:chest target)))
+    (is (= {:roots 600} (:citizen/inventory (citizen transferred :alice))))
+    (is (= {:roots 300} (:citizen/costs (citizen transferred :alice))))
+    (is (= {:roots 1200} (:chest/inventory (chest transferred))))
+    (is (= {:roots 600} (:chest/costs (chest transferred))))))
+
+(deftest a-forager-keeps-gathering-when-the-household-has-enough-food
+  (let [initial (town/initial-town)
+        db (d/db-with
+             initial
+             [{:citizen/id :alice,
+               :citizen/position [275.0 246.0],
+               :citizen/hydration [900 0],
+               :citizen/energy-deadline-ms (* 10 hour-ms),
+               :citizen/foraging [:forest 0],
+               :citizen/explored-regions
+                 (set (map :center (#'simulation/regions initial))),
+               :citizen/inventory {:roots 600},
+               :citizen/costs {},
+               :citizen/discovered-places {:forest {:id :forest,
+                                                    :kind :forest,
+                                                    :position [275.0 246.0]}}}
+              {:place/id :alice-chest, :chest/inventory {:roots 12000}}])
+        result (town/advance db (* 2 hour-ms))
+        alice (citizen result :alice)]
+    (is (= [275.0 246.0] (:citizen/position alice)))
+    (is (= {:roots 1000, :berries 400} (:citizen/inventory alice)))
+    (is (not= :household-stock (:kind (:citizen/action alice))))))
+
+(deftest one-household-purchase-keeps-household-target-and-one-carried-meal
   (let [ready (d/db-with (town/initial-town)
                          [{:citizen/id :alice,
                            :citizen/position [228.0 120.0],
@@ -450,9 +516,9 @@
              (+ (get-in shared [:costs :onions] 0)
                 (get (:citizen/costs (citizen stocked :alice)) :onions 0)
                 (get (:citizen/costs (citizen stocked :hugh)) :onions 0)))))
-    (is (= {:onions 6000} (:inventory shared)))
-    (is (= {:onions 6000} (:citizen/inventory (citizen stocked :alice))))
-    (is (= {:onions 12000} (:citizen/inventory (citizen stocked :hugh))))))
+    (is (= {:onions 22500} (:inventory shared)))
+    (is (= {:onions 1500} (:citizen/inventory (citizen stocked :alice))))
+    (is (= {} (:citizen/inventory (citizen stocked :hugh))))))
 
 (deftest visitors-can-use-known-public-beds-and-storage
   (let [db (d/db-with (town/initial-town)

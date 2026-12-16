@@ -209,9 +209,7 @@
 
 (defn decision
   [town citizen time good quantity]
-  (when (and (pos? quantity)
-             (pos? (goods/pack-space citizen good))
-             (supplier-profession good))
+  (when (and (pos? quantity) (supplier-profession good))
     (let [{:keys [people blocked missed]} (:citizen/trade-memory citizen)
           position (:citizen/position citizen)
           profession (supplier-profession good)
@@ -268,12 +266,14 @@
                                 #(str (or (:seller %) (:workshop %))))
                           (concat contacts locations strangers)))]
       (when target
-        (merge target
-               {:kind :trade,
-                :activity :shopping,
-                :good good,
-                :wanted quantity,
-                :started-ms time})))))
+        (if (zero? (goods/pack-space citizen good))
+          (homes/unload-food town citizen)
+          (merge target
+                 {:kind :trade,
+                  :activity :shopping,
+                  :good good,
+                  :wanted quantity,
+                  :started-ms time}))))))
 
 (defn- remember
   [citizen other]

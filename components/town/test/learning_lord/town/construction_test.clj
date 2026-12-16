@@ -149,7 +149,13 @@
                   (cond-> {:citizen/id name, :citizen/hydration [900 0]}
                     (not= :agnes name) (assoc :citizen/wake-ms (inc time)))))]
     (d/db-with (town/advance ready time)
-               [{:household/id :alice, :household/needs-bed? true}])))
+               [{:household/id :alice, :household/needs-bed? true}
+                {:citizen/id :thomas,
+                 :citizen/inventory {:roots 600},
+                 :citizen/costs {:roots 40}}
+                {:place/id :thomas-chest,
+                 :chest/inventory {:roots 7400, :berries 8000},
+                 :chest/costs {:roots (/ 7400 15), :berries (/ 8000 30)}}])))
 
 (deftest an-affordable-bed-need-triggers-a-plank-purchase
   (let [ready (ready-market)

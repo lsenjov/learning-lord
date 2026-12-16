@@ -155,3 +155,55 @@
     (is (= :clothing-block (:citizen/deposit success)))
     (is (= 4 (:clothing-block (:citizen/inventory failed))))
     (is (= :clothing-block (:citizen/deposit failed)))))
+
+(deftest food-is-unloaded-on-the-way-to-bed
+  (let [bedtime (* 16 3600000)
+        ready (d/db-with (town/initial-town)
+                         [{:town/id :town, :town/time-ms bedtime}
+                          {:citizen/id :edith,
+                           :citizen/position [275.0 246.0],
+                           :citizen/hydration [900 bedtime],
+                           :citizen/energy-deadline-ms (+ bedtime 3600000),
+                           :citizen/inventory {:roots 2400},
+                           :citizen/costs {:roots 160}}])
+        walking (town/advance ready 1000)
+        asleep (town/advance walking 180000)
+        edith (person asleep :edith)
+        chest (d/entity asleep [:place/id :edith-chest])]
+    (is (= :edith-chest
+           (get-in (person walking :edith) [:citizen/action :chest])))
+    (is (= :sleeping (:citizen/activity edith)))
+    (is (= {:roots 600} (:citizen/inventory edith)))
+    (is (= {:roots 1800} (:chest/inventory chest)))
+    (is (= {:roots 120} (:chest/costs chest)))))
+
+(deftest hungry-residents-eat-and-pack-a-meal-before-leaving-for-the-well
+  (let [db (town/initial-town)
+        known (into {} (map (juxt :id identity)) (town/places db))
+        ready (d/db-with db
+                         [{:citizen/id :joan,
+                           :citizen/discovered-places known,
+                           :citizen/inventory {:roots 600},
+                           :citizen/energy-deadline-ms 0}
+                          {:place/id :joan-chest,
+                           :chest/inventory {:roots 6000}}])
+        away (town/advance ready 60000)
+        joan (person away :joan)]
+    (is (= :seeking-water (:citizen/activity joan)))
+    (is (= (* 6 3600000) (:citizen/energy-deadline-ms joan)))
+    (is (= {:roots 600} (:citizen/inventory joan)))
+    (is (= {:roots 5400}
+           (:chest/inventory (d/entity away [:place/id :joan-chest]))))))
+
+(deftest a-blocked-deposit-does-not-recall-a-fed-resident-for-a-refill
+  (let [db (d/db-with (town/initial-town)
+                      [{:citizen/id :edith,
+                        :citizen/position [275.0 246.0],
+                        :citizen/deposit :bowl,
+                        :citizen/inventory {:bowl 1}}
+                       {:place/id :edith-chest,
+                        :chest/inventory {:roots 100000}}])
+        edith (person db :edith)]
+    (is (household/missing-storage? db edith))
+    (is (nil? (household/stock-target db edith false)))
+    (is (= :edith-chest (:chest (household/stock-target db edith true))))))

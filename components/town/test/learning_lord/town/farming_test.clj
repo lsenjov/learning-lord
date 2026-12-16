@@ -93,3 +93,29 @@
         no-travel (fn [_ _] 0)]
     (is (= :sow (:job (farm/choose citizen 0 nil no-travel false :flax))))
     (is (= :weed (:job (farm/choose citizen 0 nil travel false :flax))))))
+
+(deftest a-grower-unloads-food-only-when-the-next-harvest-needs-space
+  (let [db (town/initial-town)
+        section [:place/id :joan-section-1]
+        spot (:place/position (d/entity db section))
+        state {:at 0,
+               :crop :onions,
+               :growth farm/maturity-ms,
+               :water 0,
+               :weeded? true}
+        start (fn [roots]
+                (town/advance (d/db-with db
+                                         [{:citizen/id :joan,
+                                           :citizen/position spot,
+                                           :citizen/hydration [900 0],
+                                           :citizen/inventory {:roots roots},
+                                           :citizen/fields {:joan-section-1
+                                                              {:position spot,
+                                                               :state state}}}
+                                          {:db/id section, :field/state state}])
+                              1))
+        action #(:citizen/action (d/entity % [:citizen/id :joan]))
+        full (start 19001)]
+    (is (= :harvest (:job (action (start 19000)))))
+    (is (= :joan-chest (:chest (action full))))
+    (is (= :harvest (:job (action (town/advance full 60000)))))))
