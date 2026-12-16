@@ -1,7 +1,8 @@
 (ns learning-lord.town.conversation
   "Only active conversations have state. Completed turns stand alone so
   later changes to personal memories cannot rewrite a conversation."
-  (:require [clojure.string :as str]
+  (:require [learning-lord.town.knowledge :as knowledge]
+            [clojure.string :as str]
             [datascript.core :as d]
             [learning-lord.town.calendar :as calendar]
             [learning-lord.town.household :as household]
@@ -33,7 +34,11 @@
    :end-ms end-ms,
    :location (location-text location),
    :status (if end-ms :finished :ongoing),
-   :subject (if (= :breakfast kind) "Breakfast" (speech/subject subject)),
+   :subject (case kind
+              :breakfast "Breakfast"
+              :instruction (str (first (knowledge/catalogue (:good subject)))
+                                " lesson")
+              (speech/subject subject)),
    :end-reason (case end-reason
                  :left "They moved out of earshot."
                  :urgent "Someone had a more pressing need."
@@ -58,7 +63,7 @@
           :turns (mapv (fn [{:keys [speaker time-ms], :as turn}]
                          {:speaker speaker,
                           :time-ms time-ms,
-                          :text (speech/spoken turn time-ms)})
+                          :text (or (:text turn) (speech/spoken turn time-ms))})
                    turns)
           :learned (reduce (fn [by-person turn]
                              (reduce #(update %1 %2 conj (speech/learned turn))
@@ -79,9 +84,10 @@
            (:citizen/conversation citizen)
            (#{:sleeping :seeking-water :seeking-food}
             (:citizen/activity citizen))
-           (= :breakfast (:kind (:citizen/action citizen))))))
+           (#{:breakfast :study :experiment-trip}
+            (:kind (:citizen/action citizen))))))
 
-(defn- negotiating
+(defn negotiating
   [town]
   (into #{}
         (mapcat (fn [{:keys [e v]}]

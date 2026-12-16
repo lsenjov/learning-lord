@@ -57,6 +57,13 @@
    :logs :felling,
    :planks :sawing})
 
+(defn recipe-skill
+  [recipe]
+  (case recipe
+    (:potatoes :onions :flax) :cultivation
+    :carpentry :woodworking
+    (recipes recipe)))
+
 (def ^:private farm-skills
   {:sow :cultivation,
    :weed :cultivation,
@@ -244,7 +251,11 @@
                     groups)))))
 
 (def ^:private labels
-  {:sow "Sowing",
+  {:potatoes "Growing potatoes",
+   :onions "Growing onions",
+   :flax "Growing flax",
+   :carpentry "Carpentry",
+   :sow "Sowing",
    :weed "Weeding",
    :harvest "Harvesting",
    :fill "Collecting irrigation water",
@@ -283,12 +294,23 @@
                                                    :pending? true)))))
         learned (records citizen)]
     (->> (mapcat val professions)
-         (map (fn [skill]
-                (let [history (recent skill)]
-                  (assoc (get learned skill novice)
-                    :skill skill
-                    :pending-ms
-                      (reduce + (map :experience-ms (filter :pending? history)))
-                    :recent (mapv #(update % :activity labels) history)))))
+         (map
+           (fn [skill]
+             (let [history (recent skill)]
+               (assoc (get learned skill novice)
+                 :skill skill
+                 :pending-ms (reduce +
+                               (map :experience-ms (filter :pending? history)))
+                 :recent (mapv (fn [{:keys [mode activity], :as item}]
+                                 (assoc item
+                                   :activity
+                                     (str (case mode
+                                            :observation "Observation - "
+                                            :teaching "Teaching - "
+                                            :instruction "Instruction - "
+                                            :experimentation "Experiment - "
+                                            "")
+                                          (labels activity))))
+                           history)))))
          (sort-by (juxt (comp - :experience-ms) :skill))
          vec)))

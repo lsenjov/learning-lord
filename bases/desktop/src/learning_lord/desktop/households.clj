@@ -76,12 +76,13 @@
    ["Revenue tax" :revenue-tax :coins]
    ["Production materials" :materials :coins]
    ["Net production income" :production-income :coins] ["Food" :food :coins]
-   ["Clothing" :clothing :coins] ["Construction" :construction :coins]
-   ["Wealth tax" :wealth-tax :coins] ["Net cash flow" :cash-flow :coins]
-   ["Hours"] ["Production" :production] ["Travel and shopping" :travel]
-   ["Blocked" :blocked] ["Idle" :idle] ["Available" :available]
-   ["Utilisation" :utilisation :percent] ["Hourly return (coins)"]
-   ["Productive" :productive-rate] ["Effective" :effective-rate]])
+   ["Clothing" :clothing :coins] ["Tuition" :tuition :coins]
+   ["Construction" :construction :coins] ["Wealth tax" :wealth-tax :coins]
+   ["Net cash flow" :cash-flow :coins] ["Hours"] ["Production" :production]
+   ["Travel and shopping" :travel] ["Blocked" :blocked] ["Idle" :idle]
+   ["Available" :available] ["Utilisation" :utilisation :percent]
+   ["Hourly return (coins)"] ["Productive" :productive-rate]
+   ["Effective" :effective-rate]])
 
 (defn- economy-value
   [value kind]

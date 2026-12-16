@@ -1,5 +1,6 @@
 (ns learning-lord.town.simulation
-  (:require [learning-lord.town.knowledge :as knowledge]
+  (:require [learning-lord.town.instruction :as instruction]
+            [learning-lord.town.knowledge :as knowledge]
             [learning-lord.town.skills :as skills]
             [clojure.java.io :as io]
             [learning-lord.town.calendar :as calendar]
@@ -851,6 +852,10 @@
   (let [{:keys [complete-ms good fetch store position waiting-for-site?]}
           (:citizen/action citizen)]
     (case activity
+      :study (if (and (= :teaching (:citizen/activity citizen))
+                      (:paid? (:citizen/action citizen)))
+               :production
+               :personal)
       :idle (if blocked-reason :blocked :idle)
       (:farm :craft :build-bed :build-object)
         (cond waiting-for-site? :blocked
@@ -978,6 +983,16 @@
         action
           (let [[next-town next-time]
                   (case (:kind action)
+                    :experiment-trip (instruction/approach
+                                       town
+                                       citizen
+                                       action
+                                       time
+                                       end
+                                       move-towards
+                                       urgent?
+                                       economy/craft-location)
+                    :study [town end]
                     :breakfast (breakfast-step town citizen action time end)
                     :farm (farm-step town citizen action time end)
                     (:build-bed :build-object) (construction/step town
@@ -1201,14 +1216,20 @@
 
 (defn- advance-slice
   [town citizens start end]
-  (let [active (conversation/active town)
+  (let [town (instruction/schedule town
+                                   citizens
+                                   start
+                                   urgent?
+                                   economy/craft-location)
+        end (instruction/deadline town start end)
+        active (conversation/active town)
         ;; Walkers can leave earshot between fast-forward steps.
         end (if (some #(get-in % [:v :walking?]) active)
               (min end (+ start interval-ms))
               end)
         end (conversation/deadline town active start end false next-decision)
         [snapshot stop] (advance-to-event town citizens start end active)
-        served (serve-breakfasts snapshot stop)]
+        served (instruction/finish (serve-breakfasts snapshot stop) stop)]
     [(cond-> (if (> stop start)
                (conversation/advance served active stop urgent?)
                (conversation/progress-active served active stop urgent?))
@@ -1282,13 +1303,14 @@
 (defn- waiting-until
   [start {:citizen/keys [wake-ms action foraging idle-until-ms]}]
   (cond wake-ms wake-ms
-        action
-          (case (:kind action)
-            (:farm :craft :build-bed :build-object) (:complete-ms action start)
-            :breakfast (if (<= (:arrival-ms action) (:serve-ms action) start)
-                         (:complete-ms action)
-                         start)
-            start)
+        action (case (:kind action)
+                 (:study :farm :craft :build-bed :build-object)
+                   (:complete-ms action start)
+                 :breakfast
+                   (if (<= (:arrival-ms action) (:serve-ms action) start)
+                     (:complete-ms action)
+                     start)
+                 start)
         foraging (let [[_ since] foraging]
                    (+ since (* (forage-batch since start) food/batch-ms)))
         idle-until-ms idle-until-ms
@@ -1308,7 +1330,10 @@
         (conversation/deadline town
                                (conversation/active town)
                                start
-                               (min midnight (+ start quiet-window-ms))
+                               (instruction/deadline
+                                 town
+                                 start
+                                 (min midnight (+ start quiet-window-ms)))
                                true
                                next-decision)
         (entities town :citizen/id)))))

@@ -216,7 +216,9 @@
           position (:citizen/position citizen)
           profession (supplier-profession good)
           room (homes/room-geometry town)
-          eligible (remove #(or (= (:citizen/id citizen) (:citizen/id %))
+          eligible (remove #(or (#{:study :experiment-trip}
+                                 (:kind (:citizen/action %)))
+                                (= (:citizen/id citizen) (:citizen/id %))
                                 (same-household? citizen %))
                      (citizens town))
           eligible-ids (into #{} (map :citizen/id) eligible)
@@ -710,7 +712,9 @@
         (fn [other]
           (let [id (:citizen/id other)
                 contact (get people id)]
-            (and (not= (:db/id other) (:db/id buyer))
+            (and (not (#{:study :experiment-trip}
+                       (:kind (:citizen/action other))))
+                 (not= (:db/id other) (:db/id buyer))
                  (not (same-household? buyer other))
                  (or (not contact) (supplier-lead? contact profession good))
                  (not (contains? (or blocked #{}) [id good]))
@@ -750,7 +754,9 @@
         seen? (and seller-position
                    (<= (navigation/distance buyer-position seller-position) 84)
                    (navigation/direct? room buyer-position seller-position))]
-    (cond (same-household? buyer seller) [(miss town buyer action) time]
+    (cond (#{:study :experiment-trip} (:kind (:citizen/action seller)))
+            [(miss town buyer action) time]
+          (same-household? buyer seller) [(miss town buyer action) time]
           (and next-turn (not seen?))
             [(close-trade town buyer seller action time :lost-contact) time]
           next-turn

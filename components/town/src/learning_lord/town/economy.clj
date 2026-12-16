@@ -99,7 +99,7 @@
                                                                :potatoes)))))
                                           time)]}))))
 
-(defn- craft-location
+(defn craft-location
   [town citizen good]
   (if (:workstation (production/recipes good))
     (workstation-job town

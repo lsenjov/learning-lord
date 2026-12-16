@@ -2,7 +2,8 @@
   (:require [datascript.core :as d]))
 
 (def schema
-  {:practice/detail-for {:db/valueType :db.type/ref},
+  {:study/pending-for {:db/valueType :db.type/ref},
+   :practice/detail-for {:db/valueType :db.type/ref},
    :practice/due {:db/index true},
    :memory/citizen {:db/valueType :db.type/ref},
    :question/citizen {:db/valueType :db.type/ref},
@@ -25,7 +26,8 @@
   (let [existing (d/schema town)]
     (cond (and (:memory/trade-at existing)
                (:question/active-for existing)
-               (:practice/due existing))
+               (:practice/due existing)
+               (:study/pending-for existing))
             town
           (:memory/trade-at existing) (d/with-schema town
                                                      (merge existing schema))

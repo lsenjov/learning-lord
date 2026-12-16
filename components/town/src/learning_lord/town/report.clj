@@ -58,7 +58,8 @@
         available (+ productive blocked idle)]
     (assoc period
       :production-income income
-      :cash-flow (+ income food clothing construction wealth-tax)
+      :cash-flow
+        (+ income food clothing construction wealth-tax (:tuition period 0))
       :available available
       :utilisation (when (pos? available) (/ productive available))
       :productive-rate (when (pos? productive) (/ income productive))

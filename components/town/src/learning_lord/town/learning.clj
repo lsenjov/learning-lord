@@ -1,5 +1,6 @@
 (ns learning-lord.town.learning
-  (:require [learning-lord.town.skills :as skills]
+  (:require [learning-lord.town.study :as study]
+            [learning-lord.town.skills :as skills]
             [clojure.java.io :as io]
             [datascript.core :as d]
             [learning-lord.town.consolidation :as consolidation]
@@ -44,7 +45,8 @@
 (defn learn
   "Return transactions derived solely from the bedtime snapshot."
   [town id]
-  {:skills (run-process :skills #(skills/learn town id)),
+  {:study (run-process :study #(study/learn town id)),
+   :skills (run-process :skills #(skills/learn town id)),
    :prices (run-process :prices #(trade/learn-prices town id)),
    :questions (run-process :questions #(question-needs/transactions town id)),
    :consolidation (run-process :consolidation
@@ -56,6 +58,7 @@
         ;; The original price-only worker returned unlabelled failures.
         process (or (:process (ex-data cause)) :prices)
         label (case process
+                :study "Recipe learning"
                 :skills "Skill learning"
                 :prices "Price learning"
                 :consolidation "Memory consolidation"

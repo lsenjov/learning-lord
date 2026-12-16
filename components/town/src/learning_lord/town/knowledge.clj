@@ -44,10 +44,32 @@
 
 (defn required-ms [recipe] (* 3600000 (second (catalogue recipe))))
 
+(defn pending
+  [citizen recipe]
+  (reduce +
+    (for [item (:study/_pending-for citizen)
+          :when (= recipe (:study/recipe item))]
+      (:study/progress-ms item))))
+
 (defn inspect
   [town id]
   (let [citizen (d/entity town [:citizen/id id])]
-    (->> (records citizen)
+    (->> (reduce (fn [rows item]
+                   (let [recipe (:study/recipe item)
+                         mode (:study/mode item)]
+                     (if (or (= mode :teaching) (known? citizen recipe))
+                       rows
+                       (assoc rows
+                         recipe (merge {:state :aware}
+                                       (get rows recipe)
+                                       (when (pos? (pending citizen recipe))
+                                         {:state :learning})
+                                       {:source mode,
+                                        :teacher (:study/teacher item),
+                                        :pending-ms (pending citizen
+                                                             recipe)})))))
+           (records citizen)
+           (sort-by :study/end-ms (:study/_pending-for citizen)))
          (map (fn [[recipe data]]
                 (merge {:recipe recipe,
                         :name (first (catalogue recipe)),
