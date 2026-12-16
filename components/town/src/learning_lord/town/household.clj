@@ -154,6 +154,16 @@
     (room/work-position home position)
     position))
 
+(defn home-point
+  [town citizen]
+  (when-let [home (get (:citizen/discovered-places citizen)
+                       (:citizen/home citizen))]
+    (let [world (room-geometry town)
+          point (workshop-position world home)]
+      (when (and point
+                 (navigation/route world (:citizen/position citizen) point))
+        point))))
+
 (defn migrate-furniture-grid
   [town citizens]
   (let [entity (d/entity town [:town/id :town])]
@@ -219,12 +229,22 @@
   (->> (d/datoms town :aevt :citizen/household)
        (keep #(when (= household-id (:v %)) (d/entity town (:e %))))))
 
-(defn- purse
+(defn purse
   [town citizen]
   (when-let [id (:citizen/household citizen)]
     (d/entity town [:household/id id])))
 
 (defn managed? [town citizen] (boolean (:household/home (purse town citizen))))
+
+(defn ware-needs
+  [town citizen]
+  (let [purse (purse town citizen)]
+    (when (:household/home purse)
+      (cond-> []
+        (not (:household/jug? purse)) (conj :water-jug)
+        (< (:household/bowls purse 0)
+           (count (members town (:citizen/household citizen))))
+          (conj :bowl)))))
 
 (defn record-bed-shortage
   [town citizen night]
@@ -288,7 +308,7 @@
                     (and last-day (<= 1 (- day last-day) 2))
                       (assoc :household/needs (conj needed kind)))]))))
 
-(def outdoor? #{:sawbench :well})
+(def outdoor? #{:sawbench :well :kiln})
 
 (defn- outdoor-sites
   [town purse]
@@ -389,7 +409,7 @@
                         (dissoc (:household/shortage-counts purse {}) kind),
                       :household/shortages
                         (dissoc (:household/shortages purse {}) kind)}]
-                    (when (#{:loom :well :sawbench} kind)
+                    (when (#{:loom :well :sawbench :kiln} kind)
                       (concat (when (#{:loom :sawbench} kind)
                                 [[:db/retract (:db/id purse)
                                   :household/workdays]])
@@ -423,6 +443,8 @@
                :order (:household/order purse),
                :inventory (storage-total town citizen :chest/inventory),
                :costs (storage-total town citizen :chest/costs)}
+        (:household/jug? purse) (assoc :water-ml (:household/water-ml purse 0))
+        (:household/bowls purse) (assoc :bowls (:household/bowls purse))
         (:household/bed-order purse) (assoc :bed-order
                                        (:household/bed-order purse))
         (:household/needs-bed? purse) (assoc :bed-site

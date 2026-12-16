@@ -7,6 +7,21 @@
   {:potatoes {:inputs {}, :quantity 3000, :hours 7/2, :profession :farmer},
    :onions {:inputs {}, :quantity 6000, :hours 7/2, :profession :farmer},
    :flax {:inputs {}, :quantity 1000, :hours 7/2, :profession :farmer},
+   :clay {:inputs {},
+          :quantity 5000,
+          :hours 1,
+          :profession :potter,
+          :workstation :clay-deposit},
+   :bowl {:inputs {:clay 2000, :firewood 1},
+          :quantity 4,
+          :hours 2,
+          :profession :potter,
+          :workstation :kiln},
+   :water-jug {:inputs {:clay 3000, :firewood 1},
+               :quantity 2,
+               :hours 2,
+               :profession :potter,
+               :workstation :kiln},
    :thread {:inputs {:flax 200}, :quantity 5, :hours 1, :profession :weaver},
    :gather-firewood {:inputs {},
                      :output :firewood,
@@ -104,7 +119,7 @@
                                                   extra-hours)
                           stock (stock-hours good (get inventory good 0))]
                       (when (and (>= earnings minimum-hourly-return)
-                                 (or (empty? (:inputs recipe))
+                                 (or (= :farmer (:profession recipe))
                                      (< stock stock-target-hours)))
                         [good (/ stock earnings) (- earnings)])))))
           (sort-by (juxt second #(nth % 2) first))

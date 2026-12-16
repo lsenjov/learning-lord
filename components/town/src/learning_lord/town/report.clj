@@ -6,6 +6,7 @@
   [good]
   (cond (pos? (food/kcal-per-unit good)) :food
         (= good :garment) :clothing
+        (#{:bowl :water-jug} good) :housewares
         :else :materials))
 
 (defn payment
@@ -58,8 +59,13 @@
         available (+ productive blocked idle)]
     (assoc period
       :production-income income
-      :cash-flow
-        (+ income food clothing construction wealth-tax (:tuition period 0))
+      :cash-flow (+ income
+                    food
+                    clothing
+                    construction
+                    wealth-tax
+                    (:tuition period 0)
+                    (:housewares period 0))
       :available available
       :utilisation (when (pos? available) (/ productive available))
       :productive-rate (when (pos? productive) (/ income productive))

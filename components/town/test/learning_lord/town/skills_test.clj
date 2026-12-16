@@ -24,7 +24,7 @@
                            [:agnes #{:felling :sawing :splitting}]
                            [:thomas #{:woodworking :construction}]]]
       (let [rows (town/skills db id)]
-        (is (= 13 (count rows)))
+        (is (= 15 (count rows)))
         (is (= subjects
                (set (map :skill (filter #(= :skilled (:proficiency %)) rows)))))
         (is (every? #(= (if (subjects (:skill %)) 720000000 0) (:starting-ms %))

@@ -36,6 +36,9 @@
    :cloth 120,
    :clothing-block 160,
    :garment 1000,
+   :clay 1,
+   :bowl 500,
+   :water-jug 1500,
    :firewood 2000,
    :logs 20000,
    :planks 9000})

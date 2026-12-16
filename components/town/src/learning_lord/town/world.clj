@@ -23,6 +23,17 @@
 (def forest
   {:place/id :forest, :place/kind :forest, :place/position [275.0 246.0]})
 
+(def clay-deposit
+  {:place/id :clay-deposit,
+   :place/kind :clay-deposit,
+   :place/position [246.0 192.0]})
+
+(defn with-clay
+  [town]
+  (if (d/entity town [:place/id :clay-deposit])
+    town
+    (d/db-with town [clay-deposit])))
+
 (defn- initial-landmarks
   [sight thirsty-water-ml]
   (let [town (d/db-with (d/empty-db schema)
@@ -161,7 +172,7 @@
                          :citizen/hydration [thirsty-water-ml 0]
                          :citizen/activity :seeking-water)))]
           (if (= scenario :households)
-            (let [town (household/install town)
+            (let [town (household/install (with-clay town))
                   town (d/db-with
                          town
                          (for

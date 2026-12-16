@@ -259,12 +259,39 @@
       :well (sprite g (@terrain (if has-water? 1 2)) x y size)
       :rock (sprite g (@terrain 3) x y size)
       :sawbench (sprite g (@terrain 4) x y size)
+      :kiln (do (.setColor g (Color. 133 77 48))
+                (.fillRect g
+                           (int (- x (* size 0.55)))
+                           (int (- y (* size 0.4)))
+                           (int (* size 1.1))
+                           (int (* size 0.8)))
+                (.setColor g (Color. 74 45 34))
+                (.drawOval g
+                           (int (- x (* size 0.25)))
+                           (int (- y (* size 0.2)))
+                           (int (* size 0.5))
+                           (int (* size 0.5))))
+      :clay-deposit (do (.setColor g (Color. 151 99 73))
+                        (.fillOval g
+                                   (int (- x (* size 0.8)))
+                                   (int (- y (* size 0.35)))
+                                   (int (* size 1.6))
+                                   (int (* size 0.7)))
+                        (.setColor g (Color. 104 67 52))
+                        (.drawOval g
+                                   (int (- x (* size 0.8)))
+                                   (int (- y (* size 0.35)))
+                                   (int (* size 1.6))
+                                   (int (* size 0.7))))
       nil)
-    (when (and (>= scale 1) (#{:forest :well :sawbench} kind))
+    (when (and (>= scale 1)
+               (#{:forest :well :sawbench :kiln :clay-deposit} kind))
       (let [label (case kind
                     :forest "Woodland"
                     :well (if has-water? "Well" "Dry well")
-                    :sawbench "Sawbench")]
+                    :sawbench "Sawbench"
+                    :kiln "Kiln"
+                    :clay-deposit "Clay")]
         (.setFont g (Font. Font/SERIF Font/ITALIC 16))
         (.setColor g ink)
         (.drawString

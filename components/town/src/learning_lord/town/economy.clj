@@ -99,24 +99,37 @@
                                                                :potatoes)))))
                                           time)]}))))
 
+(defn- batch-fits?
+  [citizen good]
+  (let [{:keys [inputs quantity]} (production/recipes good)]
+    (or (seq inputs)
+        (<= quantity (goods/pack-space citizen (production/output good))))))
+
 (defn craft-location
   [town citizen good]
-  (if (:workstation (production/recipes good))
-    (workstation-job town
-                     citizen
-                     good
-                     (if (= good :cloth) :weaving-cloth :crafting))
-    (let [home (:citizen/home citizen)
-          place (get (:citizen/discovered-places citizen) home)
-          room (household/room-geometry town home)]
-      (when-let [position (household/workshop-position room place)]
-        (when (navigation/route (household/room-geometry town)
-                                (:citizen/position citizen)
-                                position)
-          {:kind :craft,
-           :activity :crafting,
-           :good good,
-           :position position})))))
+  (when (batch-fits? citizen good)
+    (if (:workstation (production/recipes good))
+      (workstation-job town
+                       citizen
+                       good
+                       (case good
+                         :cloth :weaving-cloth
+                         :clay :digging-clay
+                         :bowl :making-bowls
+                         :water-jug :making-water-jugs
+                         :gather-firewood :gathering-firewood
+                         :crafting))
+      (let [home (:citizen/home citizen)
+            place (get (:citizen/discovered-places citizen) home)
+            room (household/room-geometry town home)]
+        (when-let [position (household/workshop-position room place)]
+          (when (navigation/route (household/room-geometry town)
+                                  (:citizen/position citizen)
+                                  position)
+            {:kind :craft,
+             :activity :crafting,
+             :good good,
+             :position position}))))))
 
 (defn- start-craft
   [town citizen good]
@@ -141,6 +154,12 @@
                         :make (start-craft town citizen good)
                         nil)]
       (assoc choice :domestic target))))
+
+(defn- fuel-action
+  [town citizen time plan]
+  (when-let [action (domestic-action town citizen time :firewood 1)]
+    (cond-> (dissoc action :domestic)
+      (= :trade (:kind action)) (assoc :plan plan))))
 
 (defn- craft-or-shop
   [town citizen time]
@@ -192,16 +211,18 @@
                                    target
                                    (tax/forecast-output town citizen))
                             quantities (apply merge-with + (map :missing plan))]
-                        (some (fn [material]
-                                (when-let [action (purchase town
-                                                            citizen
-                                                            time
-                                                            material
-                                                            (get quantities
-                                                                 material
-                                                                 0))]
-                                  (assoc action :plan plan)))
-                              (sort (keys missing))))
+                        (or (when (:firewood missing)
+                              (fuel-action town citizen time plan))
+                            (some (fn [material]
+                                    (when-let [action (purchase town
+                                                                citizen
+                                                                time
+                                                                material
+                                                                (get quantities
+                                                                     material
+                                                                     0))]
+                                      (assoc action :plan plan)))
+                                  (sort (keys missing)))))
                       (start-craft town citizen good))))
                 routes)
         confirmed? (fn [{:keys [kind seller workshop]}]
@@ -235,7 +256,7 @@
           (and (not= other-id (:db/id citizen))
                (= workstation (:workstation action))
                (:complete-ms action)
-               (#{:loom :sawbench}
+               (#{:loom :sawbench :kiln}
                 (:workstation (production/recipes (:good action))))))
         (d/datoms town :aevt :citizen/action)))
 
@@ -358,6 +379,33 @@
             (:workstation (production/recipes good))))
         (station-demand town citizen)))
 
+(defn- ware-action
+  [town citizen time]
+  (when (household/managed? town citizen)
+    (let [members (household/members town (:citizen/household citizen))
+          pending
+            (into #{} (keep #(get-in % [:citizen/action :domestic])) members)
+          potter? (delay (some #(= :potter (:profession %))
+                               (vals (:citizen/discovered-places citizen))))]
+      (some (fn [good]
+              (or (when (pos? (get (:citizen/inventory citizen) good 0))
+                    (when-let [point (household/home-point town citizen)]
+                      {:kind :install-ware,
+                       :activity :stocking-home,
+                       :position point,
+                       :good good,
+                       :domestic good}))
+                  (when-let [action (household/fetch town citizen good 1)]
+                    (assoc action :domestic good))
+                  (when (or (knowledge/known? citizen good)
+                            @potter?
+                            (some #(or (= :potter (:profession %))
+                                       (contains? (:goods %) good))
+                                  (vals (:people (:citizen/trade-memory
+                                                   citizen)))))
+                    (domestic-action town citizen time good 1))))
+            (remove pending (household/ware-needs town citizen))))))
+
 (defn decision
   [town citizen time provision?]
   (let [inventory (:citizen/inventory citizen {})
@@ -371,6 +419,7 @@
               {:kind :dress, :activity :dressing}
               (or (household/fetch town citizen :garment 1)
                   (domestic-action town citizen time :garment 1))))
+          (ware-action town citizen time)
           (let [commission (when (knowledge/known? citizen :carpentry)
                              (construction/plank-purchase town
                                                           citizen
@@ -446,7 +495,7 @@
                ;; Later citizens can still be at the beginning of this
                ;; slice.
                (and workstation
-                    (#{:loom :sawbench}
+                    (#{:loom :sawbench :kiln}
                      (:workstation (production/recipes good)))
                     (d/entity town [:place/id workstation]))
                  (d/db-with [[:db/add [:place/id workstation] :place/released-ms
@@ -454,7 +503,8 @@
                                    (:place/released-ms
                                      (d/entity town [:place/id workstation])
                                      0))]])) complete-ms]))
-      (not (knowledge/known? citizen good))
+      (or (not (knowledge/known? citizen good))
+          (not (batch-fits? citizen good)))
         [(d/db-with town [[:db/retract (:db/id citizen) :citizen/action]]) time]
       (not= position (:citizen/position citizen))
         (let [[moved next-time] (move-towards town citizen position time end)]
@@ -507,24 +557,49 @@
     :collect (trade/collect town citizen action time end move-towards)
     :trade (if (= :buying-planks activity)
              (construction/step-purchase town citizen action time end)
-             (trade/step town
-                         citizen
-                         action
-                         time
-                         end
-                         (fn [quantity]
-                           (if plan
-                             (pricing/bid-limit good
-                                                quantity
-                                                plan
-                                                (prices citizen :buy)
-                                                (proceeds town citizen)
-                                                (balance town citizen))
-                             (min (balance town citizen)
-                                  (* quantity
-                                     (or (when (:domestic action)
-                                           (:quote action))
-                                         (personal-limit citizen good))))))))
+             (trade/step
+               town
+               citizen
+               action
+               time
+               end
+               (fn [quantity]
+                 (if plan
+                   (pricing/bid-limit good
+                                      quantity
+                                      plan
+                                      (prices citizen :buy)
+                                      (proceeds town citizen)
+                                      (balance town citizen))
+                   (min (balance town citizen)
+                        (if (:domestic action)
+                          (domestic/purchase-cost citizen action good quantity)
+                          (* quantity (personal-limit citizen good))))))))
+    :install-ware
+      (let [point (household/home-point town citizen)
+            inventory (:citizen/inventory citizen)
+            clear #(d/db-with town
+                              [[:db/retract (:db/id citizen) :citizen/action]])]
+        (cond (or (nil? point)
+                  (not (some #{good} (household/ware-needs town citizen)))
+                  (zero? (get inventory good 0)))
+                [(clear) time]
+              (not= point (:citizen/position citizen))
+                (move-towards town citizen point time end)
+              :else (let [[stock costs] (goods/remove-stock
+                                          inventory
+                                          (:citizen/costs citizen {})
+                                          good
+                                          1)
+                          purse (household/purse town citizen)]
+                      [(d/db-with (finish-action town citizen stock costs {})
+                                  [(if (= good :bowl)
+                                     {:db/id (:db/id purse),
+                                      :household/bowls
+                                        (inc (:household/bowls purse 0))}
+                                     {:db/id (:db/id purse),
+                                      :household/jug? true,
+                                      :household/water-ml 0})]) time])))
     :craft (craft-step town citizen action time end move-towards)
     :dress (let [[stock basis] (goods/remove-stock (:citizen/inventory citizen)
                                                    (:citizen/costs citizen {})

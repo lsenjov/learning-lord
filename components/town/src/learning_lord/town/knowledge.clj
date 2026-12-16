@@ -7,6 +7,9 @@
    :potatoes ["Growing potatoes" 24],
    :onions ["Growing onions" 24],
    :flax ["Growing flax" 24],
+   :clay ["Digging clay" 8],
+   :bowl ["Making bowls" 80],
+   :water-jug ["Making water jugs" 80],
    :thread ["Spinning thread" 16],
    :cloth ["Weaving cloth" 40],
    :clothing-block ["Cutting clothing blocks" 16],
@@ -19,6 +22,7 @@
 
 (def ^:private backgrounds
   {:farmer [:potatoes :onions :flax],
+   :potter [:clay :bowl :water-jug],
    :weaver [:thread :cloth],
    :tailor [:clothing-block :garment],
    :woodcutter [:logs :planks :firewood],

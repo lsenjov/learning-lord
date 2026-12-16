@@ -4,6 +4,7 @@
 
 (def ^:private professions
   {:farmer [:cultivation :harvesting :irrigation],
+   :potter [:clay-digging :pottery],
    :weaver [:spinning :weaving],
    :tailor [:cutting :sewing],
    :domestic [:gathering],
@@ -51,7 +52,10 @@
     1))
 
 (def ^:private recipes
-  {:thread :spinning,
+  {:clay :clay-digging,
+   :bowl :pottery,
+   :water-jug :pottery,
+   :thread :spinning,
    :cloth :weaving,
    :clothing-block :cutting,
    :garment :sewing,
@@ -263,6 +267,9 @@
    :harvest "Harvesting",
    :fill "Collecting irrigation water",
    :water "Watering crops",
+   :clay "Digging clay",
+   :bowl "Making bowls",
+   :water-jug "Making water jugs",
    :thread "Spinning thread",
    :cloth "Weaving cloth",
    :clothing-block "Cutting clothing blocks",

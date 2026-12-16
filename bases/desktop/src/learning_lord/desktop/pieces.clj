@@ -82,6 +82,7 @@
                 (.drawLine g -2 2 5 -7)
                 (.drawLine g 2 2 -5 -7))
     :carpenter (do (.drawRect g -7 -6 14 5) (.drawLine g 0 -1 0 7))
+    :potter (do (.drawArc g -5 -6 10 12 0 360) (.drawLine g -4 -2 4 -2))
     :woodcutter (do (.drawLine g -6 6 6 -6)
                     (doseq [d [-3 0 3]]
                       (.drawLine g d (- (- d) 1) (+ d 3) (+ (- d) 2))))

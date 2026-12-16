@@ -77,12 +77,12 @@
    ["Production materials" :materials :coins]
    ["Net production income" :production-income :coins] ["Food" :food :coins]
    ["Clothing" :clothing :coins] ["Tuition" :tuition :coins]
-   ["Construction" :construction :coins] ["Wealth tax" :wealth-tax :coins]
-   ["Net cash flow" :cash-flow :coins] ["Hours"] ["Production" :production]
-   ["Travel and shopping" :travel] ["Blocked" :blocked] ["Idle" :idle]
-   ["Available" :available] ["Utilisation" :utilisation :percent]
-   ["Hourly return (coins)"] ["Productive" :productive-rate]
-   ["Effective" :effective-rate]])
+   ["Housewares" :housewares :coins] ["Construction" :construction :coins]
+   ["Wealth tax" :wealth-tax :coins] ["Net cash flow" :cash-flow :coins]
+   ["Hours"] ["Production" :production] ["Travel and shopping" :travel]
+   ["Blocked" :blocked] ["Idle" :idle] ["Available" :available]
+   ["Utilisation" :utilisation :percent] ["Hourly return (coins)"]
+   ["Productive" :productive-rate] ["Effective" :effective-rate]])
 
 (defn- economy-value
   [value kind]
@@ -135,8 +135,8 @@
 
 (defn- shared-view
   [house home]
-  (let [{:keys [coins inventory needs needs-bed? bed-site order bed-order
-                economy]}
+  (let [{:keys [coins inventory bowls water-ml needs needs-bed? bed-site order
+                bed-order economy]}
           house]
     (stack
       (line (str coins " shared coins"))
@@ -146,6 +146,8 @@
       (lines (map #(str "Needs a " (name %)) (remove #{:bed} needs)))
       (lines (map order-text (distinct (keep identity [order bed-order]))))
       (heading "Shared stock")
+      (when water-ml (line (str "Water jug: " water-ml " ml")))
+      (when bowls (line (str "Bowls: " bowls)))
       (lines (inventory-lines inventory))
       (when home
         (stack

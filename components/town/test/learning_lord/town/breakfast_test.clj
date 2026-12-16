@@ -224,3 +224,10 @@
       (= 90 (count (:turns history)) (count (get-in history [:learned :hugh]))))
     (is (= finish (:end-ms history) (:time-ms (peek (:turns history)))))
     (is (= "Breakfast ended." (:end-reason history)))))
+
+(deftest a-bowl-for-each-diner-shortens-shared-breakfast
+  (doseq [[n minutes] [[1 15] [2 12]]]
+    (let [db (d/db-with (ready {:roots 600} {:roots 600} {})
+                        [{:household/id :alice, :household/bowls n}])
+          meal (first (field (town/advance db 1) :citizen/action))]
+      (is (= (* minutes minute-ms) (- (:complete-ms meal) (:serve-ms meal)))))))

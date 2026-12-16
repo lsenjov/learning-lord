@@ -52,11 +52,17 @@
                 (assoc-in [:stock (production/output good)] (- output amount))
                 (update :step #(or % {:kind :make, :good good})))))))))
 
+(defn purchase-cost
+  [citizen action good n]
+  ;; A scarce seller rounds up to whole coins. Budget the same amount.
+  (long (Math/ceil (double (* n
+                              (or (:quote action)
+                                  (trade/expected-price citizen :buy good)))))))
+
 (defn- buy
   [{:keys [offer citizen coins]} state good n]
   (when-let [action (when (< (:cash state) coins) (offer good n))]
-    (let [price (or (:quote action) (trade/expected-price citizen :buy good))
-          bill (* price n)]
+    (let [bill (purchase-cost citizen action good n)]
       (when (<= (+ (:cash state) bill) coins)
         (-> state
             (update :cash + bill)
