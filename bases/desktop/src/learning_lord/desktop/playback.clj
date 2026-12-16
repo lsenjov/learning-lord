@@ -60,11 +60,15 @@
                       (dissoc :snapshot))
                   (tick before (System/nanoTime))) nil]
                (catch clojure.lang.ExceptionInfo error
-                 (when-not (:learning-failure (ex-data error)) (throw error))
-                 [(-> before
-                      (assoc :rate :pause
-                             :failure {:message (.getMessage error)})
-                      (dissoc :snapshot)) error]))]
+                 (let [{:keys [learning-failure citizen-loop]} (ex-data error)
+                       title (cond citizen-loop "Citizen stuck"
+                                   learning-failure "Learning failed"
+                                   :else (throw error))]
+                   [(-> before
+                        (assoc :rate :pause
+                               :failure {:title title,
+                                         :message (.getMessage error)})
+                        (dissoc :snapshot)) error])))]
     ;; An edit, pause or snapshot request invalidates both results and
     ;; failures.
     (when (and (locking state (compare-and-set! state before after)) snapshot)

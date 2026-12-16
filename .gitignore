@@ -3,3 +3,4 @@
 **/.lsp/.cache/
 /town-dump.edn
 /logs/learning-errors.log
+/logs/simulation-errors.log

@@ -30,6 +30,8 @@ Open **Market** to compare goods over 7, 30 or 90 completed days plus today. Sel
 
 Use **Pause**, **1×**, **5×** or **10×** above the map to control playback. FF advances a second at a time. FFF batches one-second steps for about 10 milliseconds. Both run on a separate simulation thread.
 
+If a citizen goes through 100 consecutive iterations without simulation time advancing, playback pauses at the last committed town state. The simulation records the citizen, time and recent actions in `logs/simulation-errors.log`.
+
 ## Run the desktop app
 
 Use the Clojure CLI with JDK 17 or newer and a graphical desktop.

@@ -92,7 +92,7 @@
                (when-let [button @pause-button] (.setSelected button true)))
              (JOptionPane/showMessageDialog frame
                                             (:message failure)
-                                            "Learning failed"
+                                            (:title failure)
                                             JOptionPane/ERROR_MESSAGE))
            (when-not (identical? db @current)
              (vreset! current db)

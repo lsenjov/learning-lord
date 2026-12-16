@@ -1,5 +1,6 @@
 (ns learning-lord.town.simulation
-  (:require [learning-lord.town.calendar :as calendar]
+  (:require [clojure.java.io :as io]
+            [learning-lord.town.calendar :as calendar]
             [learning-lord.town.tax :as tax]
             [learning-lord.town.growth :as growth]
             [datascript.core :as d]
@@ -17,7 +18,8 @@
             [learning-lord.town.questions :as questions]
             [learning-lord.town.workload :as workload]
             [learning-lord.town.report :as report]
-            [learning-lord.town.world :as world]))
+            [learning-lord.town.world :as world]
+            [learning-lord.town.files :as files]))
 
 (defn dimensions [town] (:town/dimensions (d/entity town [:town/id :town])))
 
@@ -899,22 +901,64 @@
 
 (defn- forage-batch [started time] (inc (quot (- time started) food/batch-ms)))
 
+(def ^:private same-time-iteration-limit 100)
+
+(defn- recent-action
+  [action]
+  (if (map? action)
+    (select-keys action [:kind :activity :good :fetch :store :chest :quantity])
+    action))
+
+(defn- citizen-loop-failure
+  [citizen time actions]
+  (let [file (.toFile (files/workspace-path "logs/simulation-errors.log"))
+        seconds (quot (civil-time-ms time) 1000)
+        id (:citizen/id citizen)
+        details {:citizen-loop true,
+                 :citizen id,
+                 :time-ms time,
+                 :iterations (count actions),
+                 :recent-actions (mapv recent-action (take-last 10 actions)),
+                 :day (calendar-day time),
+                 :clock (format "%02d:%02d:%02d"
+                                (mod (quot seconds 3600) 24)
+                                (mod (quot seconds 60) 60)
+                                (mod seconds 60))}
+        message (str (name id)
+                     " completed "
+                     (count actions)
+                     " iterations without advancing simulation time.")]
+    (try (io/make-parents file)
+         (spit file (str (pr-str details) "\n") :append true)
+         (ex-info (str message " See " file) details)
+         (catch Exception log-error
+           (binding [*out* *err*] (prn details))
+           (ex-info
+             (str message " Could not write " file ". " (.getMessage log-error))
+             details
+             log-error)))))
+
 (defn- advance-citizen
   [town entity-id start end]
   (loop [town town
-         time start]
+         time start
+         instant-actions []]
     (let [{:citizen/keys [position wake-ms foraging action idle-until-ms],
            :as citizen}
             (d/entity town entity-id)]
+      (when (= (count instant-actions) same-time-iteration-limit)
+        (throw (citizen-loop-failure citizen time instant-actions)))
       (cond
         (and wake-ms (< time wake-ms))
           (let [town (track-time town citizen time (min end wake-ms) :sleeping)]
-            (if (<= wake-ms end) (recur town wake-ms) town))
+            (if (<= wake-ms end) (recur town wake-ms []) town))
         wake-ms (let [learned (learning/finish town (:citizen/id citizen))
                       awake (d/db-with learned
                                        [[:db/retract entity-id
                                          :citizen/wake-ms]])]
-                  (recur (trade/wake awake (d/entity awake entity-id)) time))
+                  (recur (trade/wake awake (d/entity awake entity-id))
+                         time
+                         (conj instant-actions :wake)))
         (and (:citizen/stopped-to-talk? citizen)
              (not (urgent? town citizen time)))
           (track-time town citizen time end :talking)
@@ -967,7 +1011,8 @@
                                        (= :trade (:kind action)) (:activity
                                                                    action)
                                        :else (:kind action)))
-                     next-time)))
+                     next-time
+                     (if (= time next-time) (conj instant-actions action) []))))
         foraging
           (let [[forest-id started] foraging
                 batch (forage-batch started time)
@@ -985,7 +1030,8 @@
                                 next-time
                                 (= batch 1)
                                 (= next-time (+ started food/block-ms))))
-                     next-time)
+                     next-time
+                     [])
               town))
         (and idle-until-ms (< time idle-until-ms))
           (let [town (if (zero? (mod (civil-time-ms time) day-ms))
@@ -993,7 +1039,7 @@
                        ;; intervals.
                        (track-time town citizen time idle-until-ms :idle)
                        town)]
-            (if (<= idle-until-ms end) (recur town idle-until-ms) town))
+            (if (<= idle-until-ms end) (recur town idle-until-ms []) town))
         ;; Publish every carpenter's rate together before any midnight
         ;; quotes.
         (and (= time end)
@@ -1044,7 +1090,11 @@
                                                {:citizen/activity :idle,
                                                 :citizen/idle-since-ms time,
                                                 :citizen/idle-until-ms until}))]
-                  (if (<= until end) (recur town until) town))
+                  (if (<= until end)
+                    (recur town
+                           until
+                           (if (= time until) (conj instant-actions :idle) []))
+                    town))
               (#{:farm :trade :dress :craft :household-stock :build-bed
                  :build-object}
                (:kind target))
@@ -1053,26 +1103,32 @@
                                        {:citizen/action (assoc target
                                                           :started-ms time),
                                         :citizen/activity activity})
-                       time)
+                       time
+                       (conj instant-actions :decide))
               (and destination (= position destination))
                 (if (:outcome target)
                   (update-citizen town citizen {:citizen/sleep-arrival-ms time})
-                  (recur (arrive town citizen target time) time))
+                  (recur (arrive town citizen target time)
+                         time
+                         (conj instant-actions activity)))
               (and destination (< time deadline))
                 (let [town (update-citizen town
                                            citizen
                                            {:citizen/activity activity})
                       [next-town next-time]
                         (move-towards town citizen destination time deadline)]
-                  (recur (track-time next-town
-                                     citizen
-                                     time
-                                     next-time
-                                     (or (:purpose target) activity))
-                         next-time))
+                  (recur
+                    (track-time next-town
+                                citizen
+                                time
+                                next-time
+                                (or (:purpose target) activity))
+                    next-time
+                    (if (= time next-time) (conj instant-actions activity) [])))
               (< time deadline)
                 (recur (track-time town citizen time deadline activity)
-                       deadline)
+                       deadline
+                       [])
               :else
                 (update-citizen town citizen {:citizen/activity activity})))))))
 

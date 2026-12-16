@@ -46,6 +46,16 @@
              (is (= :initial (:db @state)))
              (finally (deliver finish true) (stop)))))))
 
+(deftest citizen-loop-pauses-at-the-last-committed-town
+  (let [state (atom {:db :initial, :rate :fff})
+        failure (ex-info "Edith is stuck" {:citizen-loop true})]
+    (with-redefs [town/advance (fn [_ _] (throw failure))]
+      (#'playback/step! state)
+      (is (= :pause (:rate @state)))
+      (is (= :initial (:db @state)))
+      (is (= {:title "Citizen stuck", :message "Edith is stuck"}
+             (:failure @state))))))
+
 (deftest snapshot-finishes-learning-while-paused
   (let [finished (promise)
         initial {:initial true}]
