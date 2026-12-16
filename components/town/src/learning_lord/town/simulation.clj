@@ -1270,9 +1270,24 @@
                        :as citizen}
                         (d/entity town entity-id)]
                 :when (or (some? thirsty?)
-                          (and profession (or (nil? skills) (nil? knowledge))))
+                          (and profession
+                               (or (nil? skills)
+                                   (nil? knowledge)
+                                   (and (:forage knowledge)
+                                        (not (:gather-firewood knowledge))))))
                 :let [original-home (homes id)]]
             (cond-> []
+              (and profession
+                   (:forage knowledge)
+                   (not (:gather-firewood knowledge)))
+                (conj [:db/add entity-id :citizen/knowledge
+                       (merge (select-keys (knowledge/initial profession)
+                                           [:gather-firewood :firewood])
+                              knowledge)]
+                      [:db/add entity-id :citizen/skills
+                       (merge (select-keys (skills/initial profession)
+                                           [:splitting])
+                              skills)])
               (and profession (nil? knowledge))
                 (conj [:db/add entity-id :citizen/knowledge
                        (knowledge/initial profession)])

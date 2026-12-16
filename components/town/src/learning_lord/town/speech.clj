@@ -116,6 +116,7 @@
   (case good
     :garment (if (= 1 quantity) "garment" "garments")
     :clothing-block (if (= 1 quantity) "clothing block" "clothing blocks")
+    :firewood (if (= 1 quantity) "bundle of firewood" "bundles of firewood")
     :logs (if (= 1 quantity) "log" "logs")
     :planks (if (= 1 quantity) "plank" "planks")
     (name good)))

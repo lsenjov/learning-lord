@@ -270,27 +270,55 @@
         :workstation id,
         :position position}))))
 
-(defn- needs-planks?
-  [town citizen inventory]
-  (let [{:keys [inputs quantity hours]} (production/recipes :planks)
-        batch-hours (+ hours (production/stock-hours :logs (:logs inputs)))
-        stock-hours (* batch-hours (/ (get inventory :planks 0) quantity))]
-    (and (< stock-hours production/stock-target-hours)
-         (pos? (tax/revenue-share town citizen))
-         (pos? (tax/output-share (tax/effective town citizen :socage)
-                                 :planks)))))
+(defn- fuel-storage?
+  [town citizen]
+  ;; Keep space for a batch of planks so unsold fuel cannot strand a
+  ;; woodcutter with a pack too full to carry a log.
+  (let [stores (filter #(household/workstation-position town citizen %)
+                 (household/stores town citizen))
+        batch (:quantity (production/recipes :firewood))
+        reserve (* (:quantity (production/recipes :planks))
+                   (goods/grams :planks))]
+    (some #(>= (household/storage-space % :firewood)
+               (+ batch (/ reserve (goods/grams :firewood))))
+          stores)))
+
+(defn- timber-score
+  [town citizen inventory good]
+  (let [{:keys [quantity]} (production/recipes good)
+        standard (+ (production/stock-hours good quantity)
+                    (production/stock-hours :logs 1))
+        stock (* standard (/ (get inventory good 0) quantity))
+        share (tax/output-share (tax/effective town citizen :socage) :logs)
+        log-hours (when (pos? share)
+                    (/ (production/good-hours citizen :logs) share))
+        hours (+ (production/good-hours citizen good) (or log-hours 0))
+        revenue (* quantity (get (proceeds town citizen [good]) good))]
+    (when (and (knowledge/known? citizen good)
+               (< stock production/stock-target-hours)
+               (or (not= good :firewood) (fuel-storage? town citizen))
+               (or (pos? (get inventory :logs 0)) log-hours)
+               (>= revenue (* hours production/minimum-hourly-return)))
+      [(/ stock (/ revenue hours)) (- (/ revenue hours))])))
 
 (defn- woodcutter-job
   [town citizen]
-  (let [inventory (household/stock town citizen)]
-    (when (needs-planks? town citizen inventory)
+  (let [inventory (household/stock town citizen)
+        options (for [good [:planks :firewood]
+                      :let [score (timber-score town citizen inventory good)]
+                      :when score]
+                  [score good])]
+    (when (seq options)
       (cond (pos? (:logs (:citizen/inventory citizen) 0))
-              (workstation-job town citizen :planks :sawing-planks)
+              (some (fn [[_ good]]
+                      (if (= good :planks)
+                        (workstation-job town citizen good :sawing-planks)
+                        (when-let [action (craft-location town citizen good)]
+                          (assoc action :activity :splitting-firewood))))
+                    (sort-by first options))
             (pos? (:logs inventory 0)) (household/fetch town citizen :logs 1)
             (and (knowledge/known? citizen :logs)
-                 (pos? (goods/pack-space citizen :logs))
-                 (pos? (tax/output-share (tax/effective town citizen :socage)
-                                         :logs)))
+                 (pos? (goods/pack-space citizen :logs)))
               (or (workstation-job town citizen :logs :cutting-logs)
                   {:activity :explore-forest})))))
 
@@ -301,7 +329,7 @@
           :when (and (knowledge/known? citizen good)
                      (empty? (production/missing-inputs good inventory))
                      (if (= good :planks)
-                       (needs-planks? town citizen inventory)
+                       (timber-score town citizen inventory :planks)
                        (some #{good}
                              (production/ranked-jobs
                                citizen
@@ -356,7 +384,8 @@
                            (craft-or-shop town citizen time))
                 job (or commission
                         (when (:kind workshop) workshop)
-                        (when (knowledge/known? citizen :planks)
+                        (when (or (knowledge/known? citizen :planks)
+                                  (knowledge/known? citizen :firewood))
                           (woodcutter-job town citizen))
                         workshop
                         (when clothes-due? {:activity :explore-commerce}))]
@@ -388,7 +417,7 @@
           (let [[town retained] (tax/collect-output
                                   town
                                   citizen
-                                  good
+                                  (production/output good)
                                   (:quantity (production/recipes good)))
                 [stock basis] (if (pos? retained)
                                 (production/complete-job
@@ -411,7 +440,8 @@
                                              (not= good :logs)
                                              (not (:domestic action))
                                              (household/managed? town citizen))
-                                      {:citizen/deposit good}
+                                      {:citizen/deposit (production/output
+                                                          good)}
                                       {}))
                ;; Later citizens can still be at the beginning of this
                ;; slice.

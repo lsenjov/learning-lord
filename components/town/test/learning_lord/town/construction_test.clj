@@ -217,7 +217,9 @@
     (is (not-any? #(= :planks (:good %)) (town/ledger later)))))
 
 (deftest cancelling-a-commission-preserves-the-interrupted-inquiry
-  (let [talking (town/advance (ready-market) 156000)
+  (let [talking (first
+                  (filter #(seq (:turns (:citizen/action (citizen % :thomas))))
+                    (take 61 (iterate #(town/advance % 5000) (ready-market)))))
         action (:citizen/action (citizen talking :thomas))
         later (-> talking
                   (town/add-bed :alice :gift [227.0 100.0])

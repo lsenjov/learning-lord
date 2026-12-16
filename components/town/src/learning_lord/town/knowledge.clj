@@ -11,6 +11,8 @@
    :cloth ["Weaving cloth" 40],
    :clothing-block ["Cutting clothing blocks" 16],
    :garment ["Sewing garments" 32],
+   :gather-firewood ["Gathering firewood" 2],
+   :firewood ["Splitting firewood" 8],
    :logs ["Felling trees" 16],
    :planks ["Sawing planks" 16],
    :carpentry ["Carpentry and construction" 120]})
@@ -19,12 +21,12 @@
   {:farmer [:potatoes :onions :flax],
    :weaver [:thread :cloth],
    :tailor [:clothing-block :garment],
-   :woodcutter [:logs :planks],
+   :woodcutter [:logs :planks :firewood],
    :carpenter [:carpentry]})
 
 (defn initial
   [profession]
-  (zipmap (concat [:forage :water] (backgrounds profession))
+  (zipmap (concat [:forage :water :gather-firewood] (backgrounds profession))
           (repeat {:state :known, :source :background})))
 
 (defn records

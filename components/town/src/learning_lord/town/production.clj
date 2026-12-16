@@ -8,6 +8,15 @@
    :onions {:inputs {}, :quantity 6000, :hours 7/2, :profession :farmer},
    :flax {:inputs {}, :quantity 1000, :hours 7/2, :profession :farmer},
    :thread {:inputs {:flax 200}, :quantity 5, :hours 1, :profession :weaver},
+   :gather-firewood {:inputs {},
+                     :output :firewood,
+                     :quantity 1,
+                     :hours 1/3,
+                     :profession :domestic,
+                     :workstation :forest,
+                     :tradable? false},
+   :firewood
+     {:inputs {:logs 1}, :quantity 10, :hours 1, :profession :woodcutter},
    :logs {:inputs {},
           :quantity 1,
           :hours 1/4,
@@ -33,6 +42,8 @@
              :hours 1,
              :profession :tailor}})
 
+(defn output [recipe] (:output (recipes recipe) recipe))
+
 (def minimum-hourly-return 20)
 (def stock-target-hours 8)
 
@@ -49,7 +60,7 @@
 
 (defn workshop-good?
   [good]
-  (not (#{:farmer :woodcutter} (:profession (recipes good)))))
+  (not (#{:farmer :woodcutter :domestic} (:profession (recipes good)))))
 
 (defn- owned-cost
   [inventory costs buy-prices good quantity]
@@ -164,6 +175,7 @@
                  minimum-hourly-return))
   ([inventory costs buy-prices good input-cost quantity citizen hourly-rate]
    (let [hours (good-hours citizen good)
+         good (output good)
          costs (if (and (not (contains? costs good))
                         (pos? (get inventory good 0)))
                  (assoc costs

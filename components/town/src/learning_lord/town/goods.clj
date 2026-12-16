@@ -36,6 +36,7 @@
    :cloth 120,
    :clothing-block 160,
    :garment 1000,
+   :firewood 2000,
    :logs 20000,
    :planks 9000})
 

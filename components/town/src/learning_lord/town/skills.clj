@@ -6,7 +6,8 @@
   {:farmer [:cultivation :harvesting :irrigation],
    :weaver [:spinning :weaving],
    :tailor [:cutting :sewing],
-   :woodcutter [:felling :sawing],
+   :domestic [:gathering],
+   :woodcutter [:felling :sawing :splitting],
    :carpenter [:woodworking :construction]})
 
 (def ^:private hour-ms 3600000)
@@ -54,6 +55,8 @@
    :cloth :weaving,
    :clothing-block :cutting,
    :garment :sewing,
+   :gather-firewood :gathering,
+   :firewood :splitting,
    :logs :felling,
    :planks :sawing})
 
@@ -264,6 +267,8 @@
    :cloth "Weaving cloth",
    :clothing-block "Cutting clothing blocks",
    :garment "Sewing garments",
+   :gather-firewood "Gathering firewood",
+   :firewood "Splitting firewood",
    :logs "Felling trees",
    :planks "Sawing planks",
    :bed "Making a bed",

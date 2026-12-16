@@ -1,5 +1,7 @@
 (ns learning-lord.town.woodcutting-test
-  (:require [clojure.test :refer [deftest is]]
+  (:require [learning-lord.town.knowledge :as knowledge]
+            [learning-lord.town.domestic :as domestic]
+            [clojure.test :refer [deftest is]]
             [datascript.core :as d]
             [learning-lord.town.economy :as economy]
             [learning-lord.town.household :as household]
@@ -12,6 +14,8 @@
   []
   (d/db-with (town/initial-town)
              (cons {:citizen/id :agnes,
+                    :citizen/knowledge (dissoc (knowledge/initial :woodcutter)
+                                         :firewood),
                     :citizen/hydration [900 0],
                     :citizen/inventory {:roots 4800},
                     :citizen/costs {:roots 320}}
@@ -126,3 +130,57 @@
           full (with-planks no-access 32)]
       (is (= :sawbench (economy/missing-workstation short (agnes short))))
       (is (nil? (economy/missing-workstation full (agnes full)))))))
+
+(deftest firewood-and-planks-compete-for-the-same-logs
+  (let [db (d/db-with (stocked)
+                      [{:citizen/id :agnes,
+                        :citizen/knowledge (knowledge/initial :woodcutter)}])
+        planks (economy/decision db (agnes db) 0 false)
+        stocked (with-planks db 12)
+        splitting (town/advance stocked 30000)
+        finish (:complete-ms (:citizen/action (agnes splitting)))
+        done (town/advance splitting (- finish 30000))]
+    (is (= :planks (:good planks)))
+    (is (= :firewood (:good (:citizen/action (agnes splitting)))))
+    (is (zero? (inventory splitting :logs)))
+    (is (= 12 (inventory done :planks)))
+    (is (= 10 (inventory done :firewood)))
+    (is (= 25 (get (household/stock-costs done (agnes done)) :firewood)))))
+
+(deftest gathering-competes-with-purchasing-and-produces-usable-fuel
+  (let [db (ready)
+        forest {:id :forest, :kind :forest, :position [275.0 246.0]}
+        db (d/db-with db
+                      [{:citizen/id :agnes,
+                        :citizen/position (:position forest),
+                        :citizen/knowledge (knowledge/initial :tailor),
+                        :citizen/discovered-places
+                          (assoc (:citizen/discovered-places (agnes db))
+                            :forest forest)}
+                       {:household/id :agnes, :household/coins 100}])
+        plan (fn [db]
+               (domestic/plan db
+                              (agnes db)
+                              :firewood
+                              1
+                              (constantly true)
+                              (constantly {:quote 5})))
+        rich (d/db-with db
+                        [{:household/id :agnes,
+                          :household/economy {:rolling {:effective-rate 20}}}])
+        gather (economy/domestic-action db (agnes db) 0 :firewood 1)
+        done (town/advance
+               (d/db-with db [{:citizen/id :agnes, :citizen/action gather}])
+               3600000)]
+    (is (= :gather-firewood (get-in (plan db) [:step :good])))
+    (is (= :buy (get-in (plan rich) [:step :kind])))
+    (is (= :gather-firewood (:good gather)))
+    (is (= 1 (inventory done :firewood)))
+    (is (zero? (inventory done :gather-firewood)))))
+
+(deftest unsold-firewood-leaves-space-for-planks
+  (let [db (d/db-with (stocked)
+                      [{:citizen/id :agnes,
+                        :citizen/knowledge (knowledge/initial :woodcutter)}
+                       {:place/id :agnes-chest, :chest/inventory {:planks 8}}])]
+    (is (= :planks (:good (economy/decision db (agnes db) 0 false))))))

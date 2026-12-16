@@ -15,7 +15,8 @@
                   :clothing-block {:state :learning, :source :observation})
         db (d/db-with db [{:citizen/id :alice, :citizen/knowledge records}])
         worker (citizen db :alice)]
-    (is (= #{:water :forage :thread :cloth :garment} (knowledge/known worker)))
+    (is (= #{:water :forage :gather-firewood :thread :cloth :garment}
+           (knowledge/known worker)))
     (is (not (knowledge/known? (citizen db :hugh) :garment)))
     (is (some #(= :learning (:state %)) (town/knowledge db :alice)))
     (is (= :garment (:good (production/next-job worker :garment {:thread 1}))))
