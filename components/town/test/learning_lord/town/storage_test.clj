@@ -9,6 +9,25 @@
 
 (defn- person [db id] (d/entity db [:citizen/id id]))
 
+(defn- edith-storage-db
+  []
+  (d/db-with (town/initial-town)
+             [{:citizen/id :edith,
+               :citizen/hydration [900 0],
+               :citizen/inventory {:onions 2998,
+                                   :potatoes 1,
+                                   :berries 19872,
+                                   :thread 8,
+                                   :clothing-block 4,
+                                   :cloth 8},
+               :citizen/deposit :clothing-block}
+              {:place/id :edith-chest,
+               :chest/inventory {:garment 4,
+                                 :clothing-block 4,
+                                 :roots 77830,
+                                 :berries 17529,
+                                 :onions 1}}]))
+
 (deftest paid-stock-is-reserved-until-physical-collection
   (let [db (d/db-with (town/initial-town)
                       [{:citizen/id :joan,
@@ -96,3 +115,43 @@
     (is (= 800 (:flax (household/stock result joan))))
     (is (= 80 (:flax (household/stock-costs result joan))))
     (is (household/missing-storage? result joan))))
+
+(deftest fetching-the-deposited-good-clears-the-deposit
+  (let [db (edith-storage-db)
+        edith (person db :edith)
+        action (household/fetch db edith :clothing-block 2)
+        ready (d/db-with db
+                         [{:citizen/id :edith,
+                           :citizen/position (:position action)}])
+        result (household/transfer ready (person ready :edith) action)
+        after (person result :edith)]
+    (is (= 5 (:clothing-block (:citizen/inventory after))))
+    ;; A stale deposit would send the simulation straight back into the
+    ;; loop.
+    (when (is (nil? (:citizen/deposit after)))
+      (let [advanced (town/advance result 20000)
+            tailor (person advanced :edith)
+            action (:citizen/action tailor)]
+        (is (< (:berries (:citizen/inventory tailor)) 19872))
+        (is (= :garment (:good action)))
+        (is (:complete-ms action))))))
+
+(deftest other-and-failed-fetches-preserve-the-deposit
+  (let [db (edith-storage-db)
+        edith (person db :edith)
+        other (household/fetch db edith :onions 1)
+        blocks (household/fetch db edith :clothing-block 1)
+        ready (d/db-with db
+                         [{:citizen/id :edith,
+                           :citizen/position (:position other)}])
+        empty-chest (d/db-with ready
+                               [{:place/id :edith-chest, :chest/inventory {}}])
+        fetch (fn [town action]
+                (person (household/transfer town (person town :edith) action)
+                        :edith))
+        success (fetch ready other)
+        failed (fetch empty-chest blocks)]
+    (is (= 2999 (:onions (:citizen/inventory success))))
+    (is (= :clothing-block (:citizen/deposit success)))
+    (is (= 4 (:clothing-block (:citizen/inventory failed))))
+    (is (= :clothing-block (:citizen/deposit failed)))))

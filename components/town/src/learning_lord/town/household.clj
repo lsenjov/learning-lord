@@ -778,7 +778,14 @@
                                      (goods/weight (food-load citizen))))
                              (storage-space fixture :roots))))
             [[pack pack-costs] [store store-costs]]
-              (if take? [target source] [source target])]
+              (if take? [target source] [source target])
+            clear-deposit?
+              (case direction
+                :store (zero? (get pack amount 0))
+                :fetch (and (= fetch (:citizen/deposit citizen))
+                            (> (get pack fetch 0)
+                               (get (:citizen/inventory citizen) fetch 0)))
+                false)]
         (d/db-with town
                    (cond-> [clear
                             {:db/id (:db/id citizen),
@@ -787,8 +794,8 @@
                             {:db/id (:db/id fixture),
                              :chest/inventory store,
                              :chest/costs store-costs}]
-                     (and (= direction :store) (zero? (get pack amount 0)))
-                       (conj [:db/retract (:db/id citizen) :citizen/deposit]))))
+                     clear-deposit? (conj [:db/retract (:db/id citizen)
+                                           :citizen/deposit]))))
       (d/db-with town [clear]))))
 
 (defn food-needed
