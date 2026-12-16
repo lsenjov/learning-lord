@@ -9,6 +9,7 @@
             [learning-lord.town.pricing :as pricing]
             [learning-lord.town.production :as production]
             [learning-lord.town.speech :as speech]
+            [learning-lord.town.skills :as skills]
             [learning-lord.town.trade :as trade]))
 
 (defn- prices
@@ -40,7 +41,7 @@
 
 (defn crop-order
   [town citizen inventory extra-hours]
-  (production/ranked-jobs :farmer
+  (production/ranked-jobs citizen
                           inventory
                           (proceeds town citizen crops)
                           extra-hours))
@@ -98,12 +99,11 @@
 
 (defn- craft-or-shop
   [town citizen time]
-  (let [profession (:citizen/profession citizen)
-        inventory (household/stock town citizen)
+  (let [inventory (household/stock town citizen)
         costs (household/stock-costs town citizen)
         buy-prices (prices citizen :buy)
         sell-prices (proceeds town citizen)
-        ranked (production/ranked-jobs profession
+        ranked (production/ranked-jobs citizen
                                        inventory
                                        costs
                                        buy-prices
@@ -121,7 +121,7 @@
                 (when (pos? (get sell-prices good 0))
                   (if (seq missing)
                     (let [plan (production/material-plan
-                                 profession
+                                 citizen
                                  inventory
                                  costs
                                  buy-prices
@@ -254,7 +254,7 @@
                                        [:cloth :inputs :thread]))
                            (some #{:cloth}
                                  (production/ranked-jobs
-                                   :weaver
+                                   citizen
                                    inventory
                                    (household/stock-costs town citizen)
                                    (prices citizen :buy)
@@ -339,7 +339,8 @@
                                                          (prices citizen :buy)
                                                          good
                                                          input-cost
-                                                         retained)
+                                                         retained
+                                                         citizen)
                                 [inventory costs])]
             [(cond-> (finish-action town
                                     citizen
@@ -394,7 +395,9 @@
                                        costs
                                        (prices citizen :buy (keys inputs))
                                        good)
-                  finish (+ time (long (* hours 3600000)))]
+                  finish (+ time
+                            (skills/hours-ms
+                              (skills/good-hours citizen good hours)))]
               [(d/db-with town
                           [{:db/id (:db/id citizen),
                             :citizen/inventory stock,

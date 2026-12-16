@@ -151,6 +151,33 @@
            (f (.toFile dump) (.toFile log)))
          (finally (Files/deleteIfExists dump) (Files/deleteIfExists log)))))
 
+(deftest dump-credits-practice-once-before-wake
+  (with-temp-paths
+    (fn [file _]
+      (let [before (d/db-with (evening)
+                              [{:memory/citizen [:citizen/id :joan],
+                                :memory/type :practice,
+                                :practice/detail-for [:citizen/id :joan],
+                                :practice/pending? true,
+                                :practice/data {:day 1,
+                                                :skill :spinning,
+                                                :mode :independent,
+                                                :activity :thread,
+                                                :duration-ms hour,
+                                                :experience-ms hour,
+                                                :start-ms (- bedtime hour),
+                                                :end-ms bedtime}}])
+            asleep (town/advance before 1)]
+        (town/dump-town! asleep)
+        (let [{:keys [schema datoms]} (edn/read-string (slurp file))
+              restored (d/init-db (map #(apply d/datom %) datoms) schema)
+              joan (resident restored :joan)]
+          (is (= morning (:citizen/wake-ms joan)))
+          (is (= hour (get-in joan [:citizen/skills :spinning :acquired-ms])))
+          (is (empty? (d/datoms restored :aevt :practice/pending?)))
+          (is (= (town/skills restored :joan)
+                 (town/skills (town/finish-learning asleep) :joan))))))))
+
 (deftest dump-contains-learned-prices-before-wake
   (with-temp-paths (fn [file _]
                      (let [db (town/advance (evening) 1)]

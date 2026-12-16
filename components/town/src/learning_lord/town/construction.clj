@@ -1,5 +1,6 @@
 (ns learning-lord.town.construction
-  (:require [learning-lord.town.tax :as tax]
+  (:require [learning-lord.town.skills :as skills]
+            [learning-lord.town.tax :as tax]
             [datascript.core :as d]
             [learning-lord.town.buildings :as buildings]
             [learning-lord.town.goods :as goods]
@@ -43,12 +44,19 @@
       (+ owned (* missing (expected-plank-price carpenter)))
       owned)))
 
+(defn- project-ms
+  [carpenter kind]
+  (skills/hours-ms
+    (skills/project-hours carpenter kind (:hours (projects kind)))))
+
 (defn- quotation
   [carpenter kind]
   (let [{:keys [planks hours]} (projects kind)
         materials (long (Math/ceil (double (material-cost carpenter planks))))]
     {:asking (+ materials (* hours (workload/hourly-rate carpenter))),
-     :minimum (+ materials (* hours production/minimum-hourly-return))}))
+     :minimum (+ materials
+                 (* (/ (project-ms carpenter kind) 3600000)
+                    production/minimum-hourly-return))}))
 
 (defn quote-project [carpenter kind] (:asking (quotation carpenter kind)))
 
@@ -402,12 +410,11 @@
         [(d/db-with town [(clear-action carpenter)]) time]
       (< time ordered-ms) [town (min ordered-ms end)]
       (or (not (needed? purse order))
-          (and (not delivering?) (pos? (missing-planks town carpenter order)))
-          (and complete-ms
-               (<= complete-ms end)
-               (not (valid-site? town purse order))))
+          (and (not delivering?) (pos? (missing-planks town carpenter order))))
         (cancel town carpenter purse kind order time)
       (and complete-ms (> complete-ms end)) [town end]
+      (and complete-ms (not (valid-site? town purse order)))
+        (cancel town carpenter purse kind order (max time complete-ms))
       complete-ms
         (let [furnished (when-not (or shell (:outdoor? (projects kind)))
                           (room/with-object (household/room-at town position)
@@ -470,8 +477,8 @@
         [(update-action town
                         carpenter
                         (assoc action
-                          :complete-ms
-                            (+ time (* (:hours (projects kind)) 3600000))))
+                          :project kind
+                          :complete-ms (+ time (project-ms carpenter kind))))
          time]
       :else (let [[moved next-time]
                     (move-towards town carpenter work-target time end)]

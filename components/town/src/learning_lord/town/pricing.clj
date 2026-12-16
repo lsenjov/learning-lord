@@ -39,7 +39,7 @@
           jobs plan
           maximum 0]
      (if (and (pos? remaining) (seq jobs))
-       (let [{:keys [good missing owned-costs]} (first jobs)
+       (let [{:keys [good missing owned-costs labour-hours]} (first jobs)
              {:keys [inputs hours], output-quantity :quantity}
                (production/recipes good)
              shortfall (get missing material 0)
@@ -65,7 +65,7 @@
                            margin (- (* output-quantity
                                         (get sell-prices good (baseline good)))
                                      other-cost
-                                     (* hours
+                                     (* (or labour-hours hours)
                                         production/minimum-hourly-return))]
                        (* allocated (/ (max 0 margin) shortfall)))
                      0)]

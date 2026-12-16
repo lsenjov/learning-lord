@@ -5,6 +5,7 @@
             [learning-lord.desktop.heraldry :as heraldry]
             [learning-lord.desktop.inspection :as inspection]
             [learning-lord.desktop.questions :as questions]
+            [learning-lord.desktop.skills :as skills]
             [learning-lord.desktop.theme :as theme]
             [learning-lord.town.interface :as town])
   (:import
@@ -246,11 +247,13 @@
                                           (fn [id]
                                             (.setSelectedIndex tabs 1)
                                             ((:select! conversations-view)
-                                              id))))]
+                                              id))))
+        skills-view (when person (skills/panel current-town (:name person)))]
     (when tabs
       (.addTab tabs "Information" body)
       (.addTab tabs "Conversations" (:panel conversations-view))
-      (.addTab tabs "Questions" (:panel questions-view)))
+      (.addTab tabs "Questions" (:panel questions-view))
+      (.addTab tabs "Skills" (:panel skills-view)))
     {:panel (stack (if person
                      (theme/button "Household" #(navigate! {:household id}))
                      (theme/button "Household register" #(navigate! {})))
@@ -277,6 +280,7 @@
                  #(case (.getSelectedIndex tabs)
                     1 ((:refresh conversations-view))
                     2 ((:refresh questions-view))
+                    3 ((:refresh skills-view))
                     nil))}))
 
 (defn- display

@@ -1,5 +1,6 @@
 (ns learning-lord.town.world
-  (:require [datascript.core :as d]
+  (:require [learning-lord.town.skills :as skills]
+            [datascript.core :as d]
             [learning-lord.town.farming :as farming]
             [learning-lord.town.household :as household]
             [learning-lord.town.memory :as memory]
@@ -142,6 +143,7 @@
                          :citizen/position position
                          :citizen/home home
                          :citizen/household name
+                         :citizen/skills (skills/initial profession)
                          :citizen/profession profession
                          :citizen/fields
                            (into {}

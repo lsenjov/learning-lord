@@ -54,6 +54,27 @@
                      [:household :bed-order])))
       (is (identical? ordered (commission ordered :alice))))))
 
+(deftest invalid-site-at-completion-preserves-the-final-work-interval
+  (let [ready (stocked-carpenter (needs-bed))
+        ordered (construction/commission ready (citizen ready :alice) 0)
+        invalid (d/db-with ordered
+                           [{:household/id :alice,
+                             :household/bed-order (assoc (order ordered)
+                                                    :position [0.0 0.0])}
+                            {:citizen/id :thomas,
+                             :citizen/action {:kind :build-bed,
+                                              :customer :alice,
+                                              :complete-ms 900}}])
+        whole (town/advance invalid 900)
+        split (-> invalid
+                  (town/advance 899)
+                  (town/advance 1))
+        work (fn [db]
+               (some #(when (= :woodworking (:skill %)) (:pending-ms %))
+                     (town/skills db :thomas)))]
+    (is (= 900 (work whole) (work split)))
+    (is (nil? (d/entity whole [:place/id (:bed (order invalid))])))))
+
 (deftest a-bed-commission-installs-and-settles-once
   (let [ready (d/db-with
                 (tax/set-policy (stocked-carpenter (needs-bed))
@@ -77,7 +98,13 @@
         completed (town/advance cleared 60000)
         later (town/advance completed 60000)
         other-bed (town/add-bed working :alice :gift [227.0 100.0])
-        cancelled (town/advance other-bed 1000)]
+        cancelled (town/advance other-bed 1000)
+        woodworking (fn [db]
+                      (some #(when (= :woodworking (:skill %)) (:pending-ms %))
+                            (town/skills db :thomas)))]
+    (is (= 7200000 (woodworking waiting) (woodworking later)))
+    (is (< 0 (woodworking working) 120000))
+    (is (= (woodworking working) (woodworking cancelled)))
     (is (= :build-bed (:kind (:citizen/action (citizen working :thomas)))))
     (is (= 19900 (:household/coins (purse working :alice))))
     (is (= -100
@@ -231,7 +258,11 @@
   (let [ready (d/db-with (stocked-for (town/initial-town) 8)
                          [{:household/id :alice, :household/needs #{:well}}])
         ordered (construction/commission ready (citizen ready :alice) 9)
-        order (:household/order (purse ordered :alice))]
+        order (:household/order (purse ordered :alice))
+        working (town/advance ordered 600000)
+        practice (:citizen/practice (citizen working :thomas))]
+    (is (= :construction (:skill practice)))
+    (is (= (* 8 3600000) (- (:complete-ms practice) (:start-ms practice))))
     (is (= :well (:kind order)))
     (is (= 400 (:coins order)))
     (is (= :build-object

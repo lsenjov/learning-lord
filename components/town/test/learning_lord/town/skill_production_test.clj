@@ -1,0 +1,48 @@
+(ns learning-lord.town.skill-production-test
+  (:require [clojure.test :refer [deftest is]]
+            [learning-lord.town.construction :as construction]
+            [learning-lord.town.pricing :as pricing]
+            [learning-lord.town.production :as production]
+            [learning-lord.town.skills :as skills]))
+
+(deftest individual-profitability-and-standard-stock-targets
+  (let [worker {:citizen/profession :weaver,
+                :citizen/skills {:spinning {:multiplier 7/10}}}
+        novice (assoc worker :citizen/skills {})
+        prices {:flax 1/2, :thread 23}]
+    (is (= 7/10 (production/good-hours worker :thread)))
+    (is (= 3 (production/good-hours novice :thread)))
+    (is (= [:thread] (production/ranked-jobs worker {} prices)))
+    (is (empty? (production/ranked-jobs novice {} prices)))
+    (is (empty? (production/ranked-jobs worker {:thread 40} prices)))
+    (is (= [{:thread 5} {:thread 114}]
+           (production/complete-job {} {} prices :thread 100 5 worker)))
+    (let [plan (production/material-plan worker {} prices :thread)]
+      (is (= 8 (count plan)))
+      (is (= 101 (pricing/bid-limit :flax 200 plan prices 1000))))))
+
+(deftest personal-labour-limits-the-planning-horizon
+  (let [prices {:flax 1/2, :thread 40}
+        novice {:citizen/profession :weaver, :citizen/skills {}}]
+    (is (= 4 (count (production/material-plan novice {} prices))))))
+
+(deftest crop-hours-include-six-handling-stages
+  (let [farmer {:citizen/profession :farmer,
+                :citizen/skills {:cultivation {:multiplier 1},
+                                 :harvesting {:multiplier 7/10},
+                                 :irrigation {:multiplier 2}}}]
+    (is (= 37/10 (production/good-hours farmer :potatoes)))
+    (is (= 600000 (skills/farm-ms farmer :water)))
+    (is (= 2520000 (skills/farm-ms farmer :harvest)))
+    (is (empty? (production/ranked-jobs farmer {} {:potatoes 72/3000})))
+    (is (= [:potatoes]
+           (production/ranked-jobs :farmer {} {:potatoes 72/3000})))))
+
+(deftest commissions-preserve-the-opening-ask
+  (let [worker {:citizen/skills {:woodworking {:multiplier 7/10}}}
+        novice {:citizen/skills {}}
+        quotation (fn [citizen] (#'construction/quotation citizen :bed))]
+    (is (= (:asking (quotation worker)) (:asking (quotation novice))))
+    (is (= 92 (- (:minimum (quotation novice)) (:minimum (quotation worker)))))
+    (is (= 7/5 (skills/project-hours worker :bed 2)))
+    (is (= 24 (skills/project-hours worker :well 8)))))

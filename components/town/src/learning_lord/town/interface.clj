@@ -1,5 +1,6 @@
 (ns learning-lord.town.interface
-  (:require [learning-lord.town.tax :as tax]
+  (:require [learning-lord.town.skills :as skills]
+            [learning-lord.town.tax :as tax]
             [learning-lord.town.conversation :as conversation]
             [learning-lord.town.land :as land]
             [learning-lord.town.treasury :as treasury]
@@ -13,6 +14,7 @@
             [learning-lord.town.simulation :as simulation]
             [learning-lord.town.trade :as trade]))
 
+(def skills skills/inspect)
 (def dimensions simulation/dimensions)
 (def places simulation/places)
 (def room-layout household/room-layout)

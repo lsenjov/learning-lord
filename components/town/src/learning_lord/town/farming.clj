@@ -1,12 +1,13 @@
 (ns learning-lord.town.farming
-  (:require [learning-lord.town.tax :as tax]
+  (:require [learning-lord.town.skills :as skills]
+            [learning-lord.town.tax :as tax]
             [datascript.core :as d]
             [learning-lord.town.goods :as goods]))
 
 (def hour-ms 3600000)
 (def load-ms (* 24 hour-ms))
 (def maturity-ms (* 72 hour-ms))
-(def handling-ms 300000)
+
 (def yields {:potatoes 3000, :onions 6000, :flax 1000})
 
 (defn sections
@@ -48,12 +49,12 @@
                  (vals fields))))
 
 (defn- maintenance-ms
-  [{:keys [job position well]} from travel-ms]
+  [citizen {:keys [job position well]} from travel-ms]
   (if (= job :water)
-    (+ (* 2 handling-ms)
+    (+ (* 2 (skills/farm-ms citizen job))
        (travel-ms from (:position well))
        (travel-ms (:position well) position))
-    (+ hour-ms (travel-ms from position))))
+    (+ (skills/farm-ms citizen job) (travel-ms from position))))
 
 (defn choose
   [citizen time well travel-ms provision? crop-to-sow]
@@ -84,21 +85,25 @@
         ordinary (first (filter #(<= 2 (first (:priority %)) 3) ranked))
         ordinary-ms (when ordinary
                       (+ (travel-ms here (:position ordinary))
-                         (if (= :inspect (:job ordinary)) 0 hour-ms)))
+                         (if (= :inspect (:job ordinary))
+                           0
+                           (skills/farm-ms citizen (:job ordinary)))))
         urgent (when ordinary
                  (for [job ranked
                        :when (and (= 4 (first (:priority job)))
                                   (<= (:remaining job)
                                       (+ ordinary-ms
-                                         (maintenance-ms job
+                                         (maintenance-ms citizen
+                                                         job
                                                          (:position ordinary)
                                                          travel-ms))))]
-                   (update job
-                           :priority
-                           #(assoc %
-                              0 1
-                              2 (- (:remaining job)
-                                   (maintenance-ms job here travel-ms))))))]
+                   (update
+                     job
+                     :priority
+                     #(assoc %
+                        0 1
+                        2 (- (:remaining job)
+                             (maintenance-ms citizen job here travel-ms))))))]
     (first (sort-by :priority (concat urgent ranked)))))
 
 (defn expected-inventory

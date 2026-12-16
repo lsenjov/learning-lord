@@ -4,6 +4,7 @@
             [learning-lord.town.pricing :as pricing]
             [learning-lord.town.interface :as town]
             [learning-lord.town.construction :as construction]
+            [learning-lord.town.skills :as skills]
             [learning-lord.town.workload :as workload]))
 
 (def ^:private hour-ms 3600000)
@@ -135,11 +136,13 @@
                 {:citizen/id buyer,
                  :citizen/household :alice,
                  :citizen/profession :weaver,
+                 :citizen/skills (skills/initial :weaver),
                  :citizen/wake-ms midnight-ms,
                  :citizen/hydration [900 start]}
                 {:citizen/id carpenter,
                  :citizen/household :thomas,
                  :citizen/profession :carpenter,
+                 :citizen/skills (skills/initial :carpenter),
                  :citizen/inventory {:planks 2, :roots 4800},
                  :citizen/costs {:planks 20},
                  :citizen/workload {:since (- start hour-ms), :activity :idle}}

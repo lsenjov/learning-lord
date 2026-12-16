@@ -2,7 +2,9 @@
   (:require [datascript.core :as d]))
 
 (def schema
-  {:memory/citizen {:db/valueType :db.type/ref},
+  {:practice/detail-for {:db/valueType :db.type/ref},
+   :practice/due {:db/index true},
+   :memory/citizen {:db/valueType :db.type/ref},
    :question/citizen {:db/valueType :db.type/ref},
    :question/active-for {:db/valueType :db.type/ref},
    :memory/interaction {:db/valueType :db.type/ref},
@@ -21,7 +23,10 @@
   ;; Live development towns can predate these attributes. Their first
   ;; transaction needs the reference types before resolving temporary IDs.
   (let [existing (d/schema town)]
-    (cond (and (:memory/trade-at existing) (:question/active-for existing)) town
+    (cond (and (:memory/trade-at existing)
+               (:question/active-for existing)
+               (:practice/due existing))
+            town
           (:memory/trade-at existing) (d/with-schema town
                                                      (merge existing schema))
           :else (let [db (d/with-schema town (merge existing schema))]

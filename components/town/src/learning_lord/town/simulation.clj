@@ -1,5 +1,6 @@
 (ns learning-lord.town.simulation
-  (:require [clojure.java.io :as io]
+  (:require [learning-lord.town.skills :as skills]
+            [clojure.java.io :as io]
             [learning-lord.town.calendar :as calendar]
             [learning-lord.town.tax :as tax]
             [learning-lord.town.growth :as growth]
@@ -645,7 +646,8 @@
                (change-action town
                               (assoc action
                                 :stage :fill
-                                :complete-ms (+ time farming/handling-ms)))
+                                :complete-ms (+ time
+                                                (skills/farm-ms citizen job))))
                (clear-action town)) time])
           (if (< time end)
             (move-towards town citizen (:position well) time end)
@@ -658,9 +660,7 @@
               [(if (and (not= job :inspect) (farming/possible? state job))
                  (let [action (assoc action
                                 :complete-ms (+ time
-                                                (if (= job :water)
-                                                  farming/handling-ms
-                                                  hour-ms)))]
+                                                (skills/farm-ms citizen job)))]
                    (if (= :sow job)
                      (update-citizen town
                                      citizen
@@ -945,10 +945,12 @@
          instant-actions []]
     (let [{:citizen/keys [position wake-ms foraging action idle-until-ms],
            :as citizen}
-            (d/entity town entity-id)]
+            (d/entity town entity-id)
+          practice-change (skills/sync-practice town citizen time)]
       (when (= (count instant-actions) same-time-iteration-limit)
         (throw (citizen-loop-failure citizen time instant-actions)))
       (cond
+        practice-change (recur practice-change time instant-actions)
         (and wake-ms (< time wake-ms))
           (let [town (track-time town citizen time (min end wake-ms) :sleeping)]
             (if (<= wake-ms end) (recur town wake-ms []) town))
@@ -1228,20 +1230,26 @@
 (defn- migrate-citizens
   [town citizens start]
   (let [homes (into {} world/initial-homes)
-        changes (for [entity-id citizens
-                      :let [{:citizen/keys [id home thirsty?], :as citizen}
-                              (d/entity town entity-id)]
-                      :when (some? thirsty?)
-                      :let [original-home (homes id)]]
-                  (cond-> [[:db/retract entity-id :citizen/thirsty?]
-                           [:db/add entity-id :citizen/hydration
-                            (hydration citizen start)]]
-                    (and (nil? home)
-                         original-home
-                         (= :home
-                            (:place/kind (d/entity town
-                                                   [:place/id original-home]))))
-                      (conj [:db/add entity-id :citizen/home original-home])))]
+        changes
+          (for [entity-id citizens
+                :let [{:citizen/keys [id home thirsty? profession skills],
+                       :as citizen}
+                        (d/entity town entity-id)]
+                :when (or (some? thirsty?) (and profession (nil? skills)))
+                :let [original-home (homes id)]]
+            (cond-> []
+              (and profession (nil? skills))
+                (conj [:db/add entity-id :citizen/skills
+                       (skills/initial profession)])
+              (some? thirsty?) (conj [:db/retract entity-id :citizen/thirsty?]
+                                     [:db/add entity-id :citizen/hydration
+                                      (hydration citizen start)])
+              (and (some? thirsty?)
+                   (nil? home)
+                   original-home
+                   (= :home
+                      (:place/kind (d/entity town [:place/id original-home]))))
+                (conj [:db/add entity-id :citizen/home original-home])))]
     (if (seq changes) (d/db-with town (into [] cat changes)) town)))
 
 (defn make-thirsty
