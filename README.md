@@ -56,6 +56,16 @@ Inspect the initial town from either REPL.
 (town/initial-town)
 ```
 
+After editing code, run `(clj-reload.core/reload)` in either REPL or use this command from the repository root.
+
+```sh
+bin/repl '(clj-reload.core/reload)'
+```
+
+The command checks `components/town/src`, `bases/desktop/src` and `development/src`. It reloads changed namespaces already in use and their dependents in dependency order.
+
+Reloading in place preserves the Vars used by the running simulation. This applies to namespaces present on disk at startup. Restart the development session after adding a namespace to give it the same protection. Deleted definitions can linger, and existing Swing callbacks can retain old functions.
+
 Run the Polylith workspace check from the repository root with `clojure -M:poly check`.
 
 ## Formatting
