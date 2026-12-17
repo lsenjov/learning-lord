@@ -2,6 +2,7 @@
   (:require [learning-lord.town.farming :as farming]
             [learning-lord.town.workload :as workload]
             [learning-lord.town.domestic :as domestic]
+            [learning-lord.town.commitments :as plans]
             [learning-lord.town.knowledge :as knowledge]
             [learning-lord.town.tax :as tax]
             [datascript.core :as d]
@@ -59,7 +60,7 @@
 
 (defn- purchase
   [town citizen time good quantity]
-  (when (pos? (balance town citizen))
+  (when (and (plans/available? citizen good time) (pos? (balance town citizen)))
     (trade/decision town citizen time good quantity)))
 
 (defn- supplier-question
@@ -158,21 +159,27 @@
     (some (fn [[input n]] (fetch town citizen input n)) needed)
     (craft-action town citizen good)))
 
-(defn domestic-action
+(defn domestic-choice
   [town citizen time target quantity]
   (let [offer #(purchase town citizen time %1 %2)
-        {:keys [step]} (domestic/plan town
-                                      citizen
-                                      target
-                                      quantity
-                                      #(craft-action town citizen %)
-                                      offer)
+        {:keys [step cost hours]} (domestic/plan town
+                                                 citizen
+                                                 target
+                                                 quantity
+                                                 #(craft-action town citizen %)
+                                                 offer)
         {:keys [kind action good]} step]
     (when-let [choice (case kind
                         :buy action
                         :make (start-craft town citizen good)
                         nil)]
-      (assoc choice :domestic target))))
+      {:action (assoc choice :domestic target),
+       :hours hours,
+       :expenses (- cost (* hours (domestic/hourly-value town citizen)))})))
+
+(defn domestic-action
+  [town citizen time target quantity]
+  (:action (domestic-choice town citizen time target quantity)))
 
 (defn- fuel-action
   [town citizen time plan]
@@ -431,31 +438,35 @@
             (:workstation (production/recipes good))))
         (station-demand town citizen)))
 
+(defn ware-choice
+  [town citizen time good quantity]
+  (if (>= (get (household/stock town citizen) good 0) quantity)
+    (or (when (pos? (get (:citizen/inventory citizen) good 0))
+          (when-let [point (household/home-point town citizen)]
+            {:action {:kind :install-ware,
+                      :activity :stocking-home,
+                      :position point,
+                      :good good,
+                      :domestic good}}))
+        (when-let [action (fetch town citizen good 1)]
+          {:action (assoc action :domestic good)}))
+    (when (or (knowledge/known? citizen good)
+              (some #(= :potter (:profession %))
+                    (vals (:citizen/discovered-places citizen)))
+              (some #(or (= :potter (:profession %))
+                         (contains? (:goods %) good))
+                    (vals (:people (:citizen/trade-memory citizen)))))
+      (domestic-choice town citizen time good quantity))))
+
 (defn- ware-action
   [town citizen time]
   (when (household/managed? town citizen)
     (let [members (household/members town (:citizen/household citizen))
           pending
-            (into #{} (keep #(get-in % [:citizen/action :domestic])) members)
-          potter? (delay (some #(= :potter (:profession %))
-                               (vals (:citizen/discovered-places citizen))))]
+            (into #{} (keep #(get-in % [:citizen/action :domestic])) members)]
       (some (fn [good]
-              (or (when (pos? (get (:citizen/inventory citizen) good 0))
-                    (when-let [point (household/home-point town citizen)]
-                      {:kind :install-ware,
-                       :activity :stocking-home,
-                       :position point,
-                       :good good,
-                       :domestic good}))
-                  (when-let [action (fetch town citizen good 1)]
-                    (assoc action :domestic good))
-                  (when (or (knowledge/known? citizen good)
-                            @potter?
-                            (some #(or (= :potter (:profession %))
-                                       (contains? (:goods %) good))
-                                  (vals (:people (:citizen/trade-memory
-                                                   citizen)))))
-                    (domestic-action town citizen time good 1))))
+              (when (plans/available? citizen good time)
+                (:action (ware-choice town citizen time good 1))))
             (remove pending (household/ware-needs town citizen))))))
 
 (defn decision
@@ -470,7 +481,8 @@
             (if (pos? (get inventory :garment 0))
               {:kind :dress, :activity :dressing}
               (or (fetch town citizen :garment 1)
-                  (domestic-action town citizen time :garment 1))))
+                  (when (plans/available? citizen :garment time)
+                    (domestic-action town citizen time :garment 1)))))
           (ware-action town citizen time)
           (let [commission (when (knowledge/known? citizen :carpentry)
                              (construction/plank-purchase town
@@ -624,7 +636,7 @@
                                       (proceeds town citizen)
                                       (balance town citizen))
                    (min (balance town citizen)
-                        (if (:domestic action)
+                        (if (or (:domestic action) (:responsibility action))
                           (domestic/purchase-cost citizen action good quantity)
                           (* quantity (personal-limit citizen good))))))))
     :install-ware

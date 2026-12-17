@@ -28,6 +28,12 @@
               plan)))
         (:memory/_expecting citizen)))
 
+(defn available?
+  [citizen goal time]
+  (if-let [plan (expecting citizen goal time)]
+    (mine? citizen plan)
+    true))
+
 (defn- remember
   [citizen plan conversation event time text]
   {:memory/citizen (:db/id citizen),

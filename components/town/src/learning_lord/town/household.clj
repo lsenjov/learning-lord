@@ -637,6 +637,17 @@
                   :quantity quantity))))
           (stores town citizen))))
 
+(defn delivery
+  [town citizen good quantity]
+  (some (fn [store]
+          (when (and (= (:citizen/home citizen) (:fixture/home store))
+                     (pos? (storage-space store good)))
+            (when-let [action (stock-action town citizen store)]
+              (assoc action
+                :deliver good
+                :quantity quantity))))
+        (stores town citizen)))
+
 (defn- pending-good
   [citizen]
   (let [good (:citizen/deposit citizen)]
@@ -778,7 +789,7 @@
             :citizen/costs costs}])))))
 
 (defn transfer
-  [town citizen {:keys [chest position fetch quantity]}]
+  [town citizen {:keys [chest position fetch deliver quantity]}]
   (let [fixture (d/entity town [:place/id chest])
         clear [:db/retract (:db/id citizen) :citizen/action]
         [direction amount]
@@ -787,7 +798,11 @@
                      (some #{position}
                            (access-points (room-geometry town) fixture))
                      (usable? citizen {:owner (:place/owner fixture)}))
-            (if fetch [:fetch fetch] (transfer-plan citizen fixture)))]
+            (cond fetch [:fetch fetch]
+                  deliver (when (= (:fixture/home fixture)
+                                   (:citizen/home citizen))
+                            [:store deliver])
+                  :else (transfer-plan citizen fixture)))]
     (if direction
       (let [pack [(:citizen/inventory citizen {}) (:citizen/costs citizen {})]
             store [(:chest/inventory fixture {}) (:chest/costs fixture {})]
@@ -798,7 +813,8 @@
                 (let [n (min (get (first source) amount 0)
                              (if take?
                                (min quantity (goods/pack-space citizen amount))
-                               (storage-space fixture amount)))]
+                               (cond-> (storage-space fixture amount)
+                                 deliver (min quantity))))]
                   (if (pos? n)
                     (goods/move source target amount n)
                     [source target]))
@@ -813,7 +829,8 @@
               (if take? [target source] [source target])
             clear-deposit?
               (case direction
-                :store (zero? (get pack amount 0))
+                :store (and (= amount (:citizen/deposit citizen))
+                            (zero? (get pack amount 0)))
                 :fetch (and (= fetch (:citizen/deposit citizen))
                             (> (get pack fetch 0)
                                (get (:citizen/inventory citizen) fetch 0)))

@@ -48,9 +48,9 @@
              (filter #(= good (:memory/good %)) (recent citizen time)))))
 
 (defn- purpose
-  [{:keys [good plan commission domestic]}]
+  [{:keys [good plan commission domestic responsibility]}]
   (cond commission :commission
-        plan :production
+        (or plan (and responsibility (not domestic))) :production
         (= (or domestic good) :garment) :clothing
         (pos? (food/kcal-per-unit good)) :food
         :else :purchase))

@@ -249,7 +249,7 @@
   [town citizen time]
   (let [purse (household/purse town citizen)]
     (when (and (:household/jug? purse)
-               (planning/available? citizen :water time)
+               (commitments/available? citizen :water time)
                (or (< (:household/water-ml purse 0) drink-ml)
                    (and (< (:household/water-ml purse 0) water/capacity)
                         (planning/own citizen :water time)))
@@ -453,7 +453,7 @@
         provision? (if managed?
                      (and (household/provisioner? town citizen)
                           (or (>= time (energy-deadline town citizen))
-                              (planning/available? citizen :food time)))
+                              (commitments/available? citizen :food time)))
                      (:citizen/restocking? citizen))
         fallback (fn []
                    (or (when-let [job (and (:citizen/household citizen)
@@ -490,7 +490,8 @@
                 (when (farming-only? town)
                   (forage-decision town citizen position))))
             (when-let [job (when-not provision?
-                             (construction/decision town citizen))]
+                             (or (planning/work town citizen time)
+                                 (construction/decision town citizen)))]
               [(:activity job) job])
             (when-let [{:keys [activity questions], :as choice}
                          (when-not (farming-only? town)
@@ -938,7 +939,8 @@
 
 (defn- report-category
   [citizen activity blocked-reason]
-  (let [{:keys [complete-ms good fetch store position waiting-for-site?]}
+  (let [{:keys [complete-ms good fetch store deliver position
+                waiting-for-site?]}
           (:citizen/action citizen)]
     (case activity
       :study (if (and (= :teaching (:citizen/activity citizen))
@@ -955,7 +957,9 @@
       (:shopping :collect)
         (if (= :materials (report/purchase-kind good)) :travel :personal)
       :household-stock
-        (if (or store (and fetch (= :materials (report/purchase-kind fetch))))
+        (if (or store
+                deliver
+                (and fetch (= :materials (report/purchase-kind fetch))))
           :travel
           :personal)
       (:buying-planks :work-travel) :travel
