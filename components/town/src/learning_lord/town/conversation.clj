@@ -40,7 +40,9 @@
               :breakfast "Breakfast"
               :instruction (str (first (knowledge/catalogue (:good subject)))
                                 " lesson")
-              (speech/subject subject)),
+              (if (#{:request :outcome} (:kind subject))
+                "Household plans"
+                (speech/subject subject))),
    :end-reason (case end-reason
                  :left "They moved out of earshot."
                  :urgent "Someone had a more pressing need."
@@ -71,15 +73,17 @@
                              (reduce #(update %1
                                               %2
                                               conj
-                                              (if (= :promise (:kind turn))
-                                                (str (if (= %2 (:speaker turn))
-                                                       "I"
-                                                       (str/capitalize
-                                                         (name (:speaker
-                                                                 turn))))
-                                                     " promised to "
-                                                     (:intent (:spec turn))
-                                                     ".")
+                                              (case (:kind turn)
+                                                :outcome (:report turn)
+                                                :promise
+                                                  (str
+                                                    (if (= %2 (:speaker turn))
+                                                      "I"
+                                                      (str/capitalize
+                                                        (name (:speaker turn))))
+                                                    " promised to "
+                                                    (:intent (:spec turn))
+                                                    ".")
                                                 (speech/learned turn)))
                                by-person
                                (:learners turn)))
@@ -237,7 +241,8 @@
                                             @room
                                             (:citizen/position a)
                                             (:citizen/position b)))
-                                 (questions/topic citizens time))]
+                                 (or (planning/encounter town citizens time)
+                                     (questions/topic citizens time)))]
                   (let [fresh? (< (- time (:occurred-ms topic)) calendar/day-ms)
                         interesting? (:relevant? topic)
                         stop? (and (or interesting? fresh?)
@@ -283,24 +288,30 @@
         names (into {} (map (juxt :db/id :citizen/id)) citizens)
         turn (assoc utterance
                :time-ms time
-               :learners (if (= :promise (:kind utterance))
-                           (:conversation/participants record)
+               :learners (case (:kind utterance)
+                           :outcome [(:listener utterance)]
+                           :promise (:conversation/participants record)
                            (mapv #(names (:memory/citizen %)) reports)))
         turns (conj (:conversation/turns record) turn)
         town (d/db-with town
                         (conj reports [:db/add id :conversation/turns turns]))
-        town (if (= :promise (:kind turn))
-               (plans/accept town citizens (:speaker turn) (:spec turn) id time)
-               town)
+        town
+          (case (:kind turn)
+            :outcome (planning/hear town turn id time)
+            :promise
+              (plans/accept town citizens (:speaker turn) (:spec turn) id time)
+            town)
         updates (questions/record-turn town turn id (dec (count turns)))
         town (if (seq updates) (d/db-with town updates) town)
         people (mapv #(d/entity town (:db/id %)) citizens)
         reply
           (when-not ending
             (cond (= :request (:kind turn)) (planning/promise-turn turn)
-                  (= :promise (:kind turn)) (or
-                                              (planning/topic town people time)
-                                              (questions/topic people time))
+                  (#{:promise :outcome} (:kind turn))
+                    (or (if (= :breakfast (:conversation/kind record))
+                          (planning/topic town people time)
+                          (planning/encounter town people time))
+                        (questions/topic people time))
                   (or (:question-id turn) (:answer-to turn))
                     (questions/reply town turn time)
                   (:interaction turn)
@@ -382,6 +393,7 @@
   (let [town (progress-active town active time urgent?)]
     (if (and (zero? (mod time opportunity-ms))
              (or (seq (d/datoms town :aevt :memory/interaction))
-                 (seq (d/datoms town :aevt :question/active-for))))
+                 (seq (d/datoms town :aevt :question/active-for))
+                 (seq (d/datoms town :aevt :household/home))))
       (opportunities town time urgent?)
       town)))

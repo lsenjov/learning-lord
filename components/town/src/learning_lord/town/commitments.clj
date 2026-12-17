@@ -99,16 +99,24 @@
       town)))
 
 (defn notify-participant
-  [town memory time event text]
-  (let [plan (:memory/commitment memory)]
-    (d/db-with town
-               [[:db/retract (:db/id memory) :memory/expecting]
-                (remember (:memory/citizen memory)
-                          (:db/id plan)
-                          (:db/id (:commitment/conversation plan))
-                          event
-                          time
-                          text)])))
+  ([town memory time event text]
+   (notify-participant town
+                       memory
+                       time
+                       event
+                       text
+                       (:db/id (:commitment/conversation (:memory/commitment
+                                                           memory)))))
+  ([town memory time event text conversation]
+   (let [plan (:memory/commitment memory)]
+     (d/db-with town
+                [[:db/retract (:db/id memory) :memory/expecting]
+                 (remember (:memory/citizen memory)
+                           (:db/id plan)
+                           conversation
+                           event
+                           time
+                           text)]))))
 
 (defn close
   [town plan status time text]
@@ -125,7 +133,13 @@
             owner (:commitment/citizen current)
             memory (some #(when (= id (:db/id (:memory/commitment %))) %)
                          (:memory/_expecting owner))]
-        (if memory (notify-participant town memory time status text) town))
+        (cond-> town
+          memory (notify-participant memory time status text)
+          (= :failed status) (d/db-with
+                               [[:db/add (:db/id owner) :citizen/retry-after
+                                 (assoc (:citizen/retry-after owner {})
+                                   (:goal (:commitment/spec current))
+                                     (:commitment/deadline-ms current))]])))
       town)))
 
 (defn expire

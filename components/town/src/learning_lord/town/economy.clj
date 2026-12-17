@@ -317,6 +317,24 @@
         :workstation id,
         :position position}))))
 
+(defn waiting-for-station?
+  [town citizen time good quantity]
+  (let [occupied?
+          (fn [recipe]
+            (when (:workstation (production/recipes recipe))
+              (and (batch-fits? citizen recipe)
+                   (workstation-job town citizen recipe :crafting false)
+                   (not (workstation-job town citizen recipe :crafting)))))]
+    (when (some #(and (knowledge/known? citizen %) (occupied? %))
+                (keys production/recipes))
+      (some? (:step (domestic/plan town
+                                   citizen
+                                   good
+                                   quantity
+                                   #(or (craft-action town citizen %)
+                                        (occupied? %))
+                                   #(purchase town citizen time %1 %2)))))))
+
 (defn- fuel-storage?
   [town citizen]
   ;; Keep space for a batch of planks so unsold fuel cannot strand a

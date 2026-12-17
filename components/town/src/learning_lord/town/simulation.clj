@@ -1,5 +1,6 @@
 (ns learning-lord.town.simulation
-  (:require [learning-lord.town.planning :as planning]
+  (:require [learning-lord.town.exploration :as exploration]
+            [learning-lord.town.planning :as planning]
             [learning-lord.town.water :as water]
             [learning-lord.town.commitments :as commitments]
             [learning-lord.town.instruction :as instruction]
@@ -43,20 +44,6 @@
 (def ^:private ms-per-ml (/ hour-ms 100))
 (def ^:private sleep-ms (* 8 hour-ms))
 (def ^:private breakfast-ms (* 15 60 1000))
-;; The half-diagonal must fit within sight so every center can certify its
-;; region.
-(def ^:private region-size 96.0)
-
-(defn- regions
-  [town]
-  (let [[width height] (dimensions town)]
-    (for [left (range 0.0 width region-size)
-          top (range 0.0 height region-size)
-          :let [right (min width (+ left region-size))
-                bottom (min height (+ top region-size))]]
-      {:center [(/ (+ left right) 2.0) (/ (+ top bottom) 2.0)],
-       :corners [[left top] [left bottom] [right top] [right bottom]]})))
-
 (defn- visible?
   [position point]
   (<= (navigation/distance position point) sight-radius))
@@ -100,7 +87,7 @@
                          (remove (fn [[_ place]]
                                    (in-view? (:position place) (:home place))))
                          (:citizen/discovered-places citizen))
-        explored (for [{:keys [center corners]} (regions town)
+        explored (for [{:keys [center corners]} (exploration/regions town)
                        :when (every? #(visible? position %) corners)]
                    center)]
     {:citizen/explored-regions
@@ -317,31 +304,14 @@
         (:citizen/sleep-outcome citizen) (assoc :sleep-outcome
                                            (:citizen/sleep-outcome citizen))))))
 
-(defn- explore-target
-  [town citizen position]
-  (let [unexplored (remove (:citizen/explored-regions citizen #{})
-                     (map :center (regions town)))
-        room (household/room-geometry town)
-        distance-to (partial navigation/path-distance room position)]
-    (when-let [center (first (sort-by (juxt distance-to identity) unexplored))]
-      {:position center})))
-
 (defn- forage-decision
   [town citizen position]
   (when (knowledge/known? citizen :forage)
     (if (< (goods/pack-space citizen :roots) (goods/weight food/harvest))
       (when-let [target (household/unload-food town citizen)]
         [(:activity target) target])
-      (let [room (household/room-geometry town)
-            forest (first (sort-by
-                            (juxt #(navigation/path-distance room
-                                                             position
-                                                             (:position %))
-                                  :id)
-                            (filter #(= :forest (:kind %))
-                              (vals (:citizen/discovered-places citizen)))))]
-        (when-let [target (or forest (explore-target town citizen position))]
-          [:seeking-food target])))))
+      (when-let [target (exploration/forage-target town citizen position)]
+        [:seeking-food target]))))
 
 (defn- walking-ms
   [distance]
@@ -415,7 +385,7 @@
                                         crop))]
         (or (when (and (= :water (:job dry-field))
                        (= 0 (first (:priority dry-field))))
-              (when-let [target (explore-target town citizen position)]
+              (when-let [target (exploration/target town citizen position)]
                 (assoc target
                   :activity :seeking-water
                   :purpose :work-travel)))
@@ -475,11 +445,11 @@
                           (>= time (energy-deadline town citizen)))]
         [(:activity target) target])
       (when thirsty?
-        (when-let [target (explore-target town citizen position)]
+        (when-let [target (exploration/target town citizen position)]
           [:seeking-water target]))
       (when-let [target (when-not thirsty? (water-run town citizen time))]
         [:fetching-water target])
-      (when (and (planning/own citizen :food time)
+      (when (and (commitments/expecting citizen :food time)
                  (not (:household/restocking? (household/purse town citizen))))
         (when-let [delivery (household/unload-food town citizen)]
           [(:activity delivery) delivery]))
@@ -498,27 +468,29 @@
                            (economy/decision town citizen time provision?))]
               (let [action (dissoc choice :questions)]
                 (conj
-                  (or
-                    (when (and (not provision?)
-                               (#{:explore-forest :explore-commerce} activity))
-                      (when-let [job (farm-job town citizen time false)]
-                        [(:activity job) job]))
-                    (case activity
-                      :explore-forest
-                        (if-let [target (explore-target town citizen position)]
-                          [:exploring (assoc target :purpose :work-travel)]
-                          (fallback))
-                      :explore-commerce
-                        (or (when-let [target
-                                         (explore-target town citizen position)]
-                              [:exploring
-                               (assoc target :purpose (:purpose action))])
-                            (when (= :forage (:fallback action))
-                              (forage-decision town citizen position))
+                  (or (when (and (not provision?)
+                                 (#{:explore-forest :explore-commerce}
+                                  activity))
+                        (when-let [job (farm-job town citizen time false)]
+                          [(:activity job) job]))
+                      (case activity
+                        :explore-forest
+                          (if-let [target
+                                     (exploration/target town citizen position)]
+                            [:exploring (assoc target :purpose :work-travel)]
                             (fallback))
-                      (if (and managed? provision? (= :trade (:kind action)))
-                        [:shopping-for-home action]
-                        [activity action])))
+                        :explore-commerce
+                          (or (when-let [target (exploration/target town
+                                                                    citizen
+                                                                    position)]
+                                [:exploring
+                                 (assoc target :purpose (:purpose action))])
+                              (when (= :forage (:fallback action))
+                                (forage-decision town citizen position))
+                              (fallback))
+                        (if (and managed? provision? (= :trade (:kind action)))
+                          [:shopping-for-home action]
+                          [activity action])))
                   questions))))
         (when (< (food/carried-kcal (:citizen/inventory citizen {}))
                  food/provision-kcal)
@@ -635,6 +607,7 @@
                   outcome (:outcome target)
                   floor? (= :floor (:surface outcome))]
               (cond-> (-> town
+                          (planning/bedtime citizen time)
                           (update-citizen
                             citizen
                             (cond-> {:citizen/activity :sleeping,
@@ -1351,7 +1324,8 @@
                           [{:town/id :town, :town/food-start-ms start}
                            world/forest])
           forest-position (:place/position world/forest)
-          region (nearest forest-position (map :center (regions town)))]
+          region (nearest forest-position
+                          (map :center (exploration/regions town)))]
       (reduce (fn [town id]
                 (let [{:citizen/keys [position explored-regions], :as citizen}
                         (d/entity town id)]

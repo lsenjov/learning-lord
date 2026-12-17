@@ -2,6 +2,7 @@
   (:require [clojure.test :refer [deftest is]]
             [datascript.core :as d]
             [learning-lord.town.commitments :as plans]
+            [learning-lord.town.conversation :as chat]
             [learning-lord.town.economy :as economy]
             [learning-lord.town.interface :as town]
             [learning-lord.town.household :as household]
@@ -129,9 +130,11 @@
      {:household/id :alice, :household/water-ml 3000, :household/bowls 2}
      {:citizen/id :alice,
       :citizen/hydration [900 0],
+      :citizen/activity :idle,
       :citizen/clothing-until-ms 99999999}
      {:citizen/id :hugh,
       :citizen/hydration [900 0],
+      :citizen/activity :idle,
       :citizen/clothing-until-ms 99999999}]))
 
 (defn- agree
@@ -255,3 +258,158 @@
                                            (person moved :alice)
                                            :chest/inventory))))
     (is (nil? (:logs (:citizen/inventory (person moved :hugh)))))))
+
+(defn- encounter
+  [db]
+  (some (fn [t]
+          (let [next-db (chat/advance db [] t (constantly false))]
+            (when (:citizen/conversation (person next-db :alice)) [next-db t])))
+        (range 60000 3600000 60000)))
+
+(defn- turn
+  [db time]
+  (chat/progress-active db (chat/active db) time (constantly false)))
+
+(deftest plan-at-home-without-breakfast-or-prior-trades
+  (let [db (d/db-with (supplied-home)
+                      [{:household/id :alice, :household/water-ml 0}])
+        [db t] (encounter db)
+        asked (turn db (+ t 10000))
+        agreed (turn asked (+ t 20000))
+        talk (first (town/conversations agreed :alice))]
+    (is (= "Household plans" (:subject talk)))
+    (is (empty? (town/plans asked :alice)))
+    (is (= :accepted (:status (first (town/plans agreed :alice)))))
+    (is (= 2 (count (:turns (town/conversation agreed (:id talk))))))))
+
+(deftest a-failed-water-run-can-be-reassigned-after-a-timed-report
+  (let [db (agree (d/db-with (supplied-home)
+                             [{:household/id :alice, :household/water-ml 0}])
+                  :hugh
+                  :water)
+        db (d/db-with db [{:citizen/id :hugh, :citizen/discovered-places {}}])
+        failed (planning/reconcile db (person db :hugh) 100)
+        [db t] (encounter failed)
+        before (turn db (+ t 9999))
+        heard (turn before (+ t 10000))
+        asked (turn heard (+ t 20000))
+        agreed (turn asked (+ t 30000))
+        talk (first (town/conversations heard :alice))
+        details (town/conversation heard (:id talk))]
+    (is (= :failed (:status (first (town/plans failed :alice)))))
+    (is (plans/expecting (person before :alice) :water t))
+    (is (nil? (plans/expecting (person heard :alice) :water (+ t 10000))))
+    (is (re-find #"Hugh told me" (first (get-in details [:learned :alice]))))
+    (is (= :alice (:citizen (first (town/plans agreed :alice)))))
+    (is (= 2 (count (town/plans agreed :alice))))))
+
+(deftest members-can-see-a-full-jug-when-they-get-home
+  (let [db (agree (d/db-with (supplied-home)
+                             [{:household/id :alice, :household/water-ml 0}])
+                  :hugh
+                  :water)
+        db (d/db-with db
+                      [{:household/id :alice, :household/water-ml 3000}
+                       {:citizen/id :alice, :citizen/position [100.0 144.0]}])
+        db (planning/reconcile db (person db :hugh) 100)
+        away (planning/reconcile db (person db :alice) 101)
+        home (d/db-with away
+                        [{:citizen/id :alice, :citizen/position [228.0 102.0]}])
+        seen (planning/reconcile home (person home :alice) 102)]
+    (is (= :superseded (:status (first (town/plans away :alice)))))
+    (is (plans/expecting (person away :alice) :water 101))
+    (is (nil? (plans/expecting (person seen :alice) :water 102)))
+    (is (some #(= :observed (:memory/event %))
+              (:memory/_citizen (person seen :alice))))))
+
+(deftest wait-for-a-busy-loom
+  (let [db (supplied-home)
+        loom (d/entity db [:place/id :alice-loom])
+        db (d/db-with db
+                      [{:citizen/id :alice,
+                        :citizen/inventory {:roots 600, :thread 6},
+                        :citizen/discovered-places
+                          {:alice-loom {:id :alice-loom,
+                                        :kind :loom,
+                                        :position (:place/position loom)}}}
+                       {:citizen/id :hugh,
+                        :citizen/action {:kind :craft,
+                                         :workstation :alice-loom,
+                                         :good :cloth,
+                                         :complete-ms 5000}}])
+        db (plans/accept db
+                         (pair db)
+                         :alice
+                         {:goal :cloth,
+                          :task :material,
+                          :requester :hugh,
+                          :target 1,
+                          :intent "get cloth"}
+                         (:e (first (d/datoms db :aevt :conversation/start-ms)))
+                         0)
+        waiting (planning/reconcile db (person db :alice) 1)
+        ready (d/db-with waiting
+                         [[:db/retract [:citizen/id :hugh] :citizen/action]])]
+    (let [missing-thread (d/db-with db
+                                    [{:household/id :alice, :household/coins 0}
+                                     {:citizen/id :alice,
+                                      :citizen/inventory {:cloth 1},
+                                      :citizen/knowledge
+                                        {:cloth {:state :known},
+                                         :clothing-block {:state :known}}}])]
+      (is (not (economy/waiting-for-station? missing-thread
+                                             (person missing-thread :alice)
+                                             1
+                                             :clothing-block
+                                             1))))
+    (is (nil? (planning/work db (person db :alice) 1)))
+    (is (= :accepted (:status (first (town/plans waiting :alice)))))
+    (is (= :craft (:kind (planning/work ready (person ready :alice) 5000))))))
+
+(deftest distinguish-lost-food-sources-from-food-already-on-the-way
+  (let [db (d/db-with (dry-home)
+                      [{:conversation/start-ms 0}
+                       {:household/id :alice, :household/coins 0}
+                       {:citizen/id :hugh, :citizen/knowledge {}}])
+        db (plans/accept db
+                         (pair db)
+                         :hugh
+                         {:goal :food, :target 9600, :intent "get food"}
+                         (:e (first (d/datoms db :aevt :conversation/start-ms)))
+                         0)
+        carried (d/db-with db
+                           [{:citizen/id :alice,
+                             :citizen/inventory {:roots 9000}}])
+        result (fn [db]
+                 (:status (first (town/plans
+                                   (planning/reconcile db (person db :hugh) 100)
+                                   :alice))))]
+    (is (= :failed (result db)))
+    (is (= :superseded (result carried)))))
+
+(deftest a-known-but-unreachable-forest-is-not-a-fallback
+  (let [db (d/db-with (dry-home)
+                      [{:conversation/start-ms 0}
+                       {:household/id :alice, :household/coins 0}
+                       {:citizen/id :hugh,
+                        :citizen/knowledge {:forage {:state :known}},
+                        :citizen/discovered-places
+                          {:trees {:kind :forest, :position [0.0 0.0]}},
+                        :citizen/explored-regions
+                          (set (map :center
+                                 (learning-lord.town.exploration/regions
+                                   (dry-home))))}])
+        db (plans/accept db
+                         (pair db)
+                         :hugh
+                         {:goal :food, :target 9600, :intent "get food"}
+                         (:e (first (d/datoms db :aevt :conversation/start-ms)))
+                         0)
+        route learning-lord.town.navigation/route]
+    (with-redefs [learning-lord.town.navigation/route
+                    (fn [room start end]
+                      (when-not (= end [0.0 0.0]) (route room start end)))]
+      (is (= :failed
+             (:status (first (town/plans
+                               (planning/reconcile db (person db :hugh) 1)
+                               :alice))))))))
