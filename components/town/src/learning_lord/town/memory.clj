@@ -2,7 +2,13 @@
   (:require [datascript.core :as d]))
 
 (def schema
-  {:study/pending-for {:db/valueType :db.type/ref},
+  {:commitment/household {:db/valueType :db.type/ref},
+   :commitment/active-for {:db/valueType :db.type/ref},
+   :commitment/citizen {:db/valueType :db.type/ref},
+   :commitment/conversation {:db/valueType :db.type/ref},
+   :memory/commitment {:db/valueType :db.type/ref},
+   :memory/expecting {:db/valueType :db.type/ref},
+   :study/pending-for {:db/valueType :db.type/ref},
    :practice/detail-for {:db/valueType :db.type/ref},
    :practice/due {:db/index true},
    :memory/citizen {:db/valueType :db.type/ref},
@@ -27,7 +33,8 @@
     (cond (and (:memory/trade-at existing)
                (:question/active-for existing)
                (:practice/due existing)
-               (:study/pending-for existing))
+               (:study/pending-for existing)
+               (:memory/expecting existing))
             town
           (:memory/trade-at existing) (d/with-schema town
                                                      (merge existing schema))

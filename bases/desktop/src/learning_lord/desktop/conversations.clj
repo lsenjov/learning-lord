@@ -41,7 +41,7 @@
         "</html>") (with-text citizen (:participants conversation))
    (:subject conversation) (duration-text conversation now)])
 
-(defn- detail-content
+(defn detail-content
   [{:keys [start-ms end-ms participants location subject status end-reason turns
            learned]}]
   (let [heading (str (inspection/clock-text start-ms)

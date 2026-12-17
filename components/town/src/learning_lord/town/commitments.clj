@@ -1,0 +1,171 @@
+(ns learning-lord.town.commitments
+  "The household record tracks actual outcomes. Participants act on what
+  they heard until they learn the outcome or the promise expires."
+  (:require [clojure.string :as str]
+            [datascript.core :as d]
+            [learning-lord.town.calendar :as calendar]
+            [learning-lord.town.household :as household]))
+
+(defn active
+  [town citizen]
+  (:commitment/_active-for (household/purse town citizen)))
+
+(defn mine?
+  [citizen plan]
+  (= (:db/id citizen) (:db/id (:commitment/citizen plan))))
+
+(defn assigned
+  [town citizen]
+  (sort-by (juxt :commitment/created-ms :db/id)
+           (filter #(mine? citizen %) (active town citizen))))
+
+(defn expecting
+  [citizen goal time]
+  (some (fn [memory]
+          (let [plan (:memory/commitment memory)]
+            (when (and (= goal (get-in plan [:commitment/spec :goal]))
+                       (< time (:commitment/deadline-ms plan)))
+              plan)))
+        (:memory/_expecting citizen)))
+
+(defn- remember
+  [citizen plan conversation event time text]
+  {:memory/citizen (:db/id citizen),
+   :memory/type :commitment,
+   :memory/commitment plan,
+   :memory/conversation conversation,
+   :memory/occurred-ms time,
+   :memory/event event,
+   :memory/description text})
+
+(defn accept
+  [town people owner spec conversation time]
+  (let [person (some #(when (= owner (:citizen/id %)) %) people)
+        purse (household/purse town person)
+        home (:db/id purse)
+        deadline (+ time
+                    (- calendar/day-ms
+                       (mod (calendar/civil-time-ms time) calendar/day-ms)))]
+    (if (and home
+             (every? #(= (:citizen/household person) (:citizen/household %))
+                     people)
+             (not-any? #(= (:goal spec) (get-in % [:commitment/spec :goal]))
+                       (active town person)))
+      (d/db-with
+        town
+        (into [{:db/id "promise",
+                :commitment/household home,
+                :commitment/active-for home,
+                :commitment/citizen (:db/id person),
+                :commitment/spec spec,
+                :commitment/conversation conversation,
+                :commitment/created-ms time,
+                :commitment/deadline-ms deadline,
+                :commitment/status :accepted}]
+              (for [listener people
+                    :let [self? (= owner (:citizen/id listener))
+                          subject (if self? "I" (str/capitalize (name owner)))]]
+                (assoc (remember
+                         listener
+                         "promise"
+                         conversation
+                         (if self? :promised :heard)
+                         time
+                         (str subject " promised to " (:intent spec) "."))
+                  :memory/expecting (:db/id listener)))))
+      town)))
+
+(defn begin
+  [town plan time]
+  (if (= :accepted (:commitment/status (d/entity town (:db/id plan))))
+    (d/db-with town
+               [{:db/id (:db/id plan),
+                 :commitment/status :in-progress,
+                 :commitment/started-ms time}])
+    town))
+
+(defn note
+  [town plan text]
+  (let [current (d/entity town (:db/id plan))]
+    (if (and (:commitment/active-for current)
+             (not= text (:commitment/progress current)))
+      (d/db-with town [[:db/add (:db/id plan) :commitment/progress text]])
+      town)))
+
+(defn notify-participant
+  [town memory time event text]
+  (let [plan (:memory/commitment memory)]
+    (d/db-with town
+               [[:db/retract (:db/id memory) :memory/expecting]
+                (remember (:memory/citizen memory)
+                          (:db/id plan)
+                          (:db/id (:commitment/conversation plan))
+                          event
+                          time
+                          text)])))
+
+(defn close
+  [town plan status time text]
+  {:pre [(#{:fulfilled :failed :superseded :expired} status)]}
+  (let [current (d/entity town (:db/id plan))
+        id (:db/id plan)]
+    (if (:commitment/active-for current)
+      (let [town (d/db-with town
+                            [[:db/retract id :commitment/active-for]
+                             {:db/id id,
+                              :commitment/status status,
+                              :commitment/ended-ms time,
+                              :commitment/outcome text}])
+            owner (:commitment/citizen current)
+            memory (some #(when (= id (:db/id (:memory/commitment %))) %)
+                         (:memory/_expecting owner))]
+        (if memory (notify-participant town memory time status text) town))
+      town)))
+
+(defn expire
+  [town time]
+  (let [town (reduce (fn [db {:keys [e]}]
+                       (let [plan (d/entity db e)]
+                         (if (<= (:commitment/deadline-ms plan) time)
+                           (close db
+                                  plan
+                                  :expired
+                                  time
+                                  "The day ended before the task was finished.")
+                           db)))
+               town
+               (d/datoms town :aevt :commitment/active-for))
+        expired (for [{:keys [e]} (d/datoms town :aevt :memory/expecting)
+                      :when (<= (get-in (d/entity town e)
+                                        [:memory/commitment
+                                         :commitment/deadline-ms])
+                                time)]
+                  [:db/retract e :memory/expecting])]
+    (if (seq expired) (d/db-with town expired) town)))
+
+(defn- rows
+  [plans]
+  (->> plans
+       (sort-by (juxt :commitment/created-ms :db/id) #(compare %2 %1))
+       (mapv (fn [{:commitment/keys [spec citizen status created-ms deadline-ms
+                                     progress outcome conversation lesson],
+                   :as plan}]
+               {:id (:db/id plan),
+                :title (:title spec),
+                :reason (:reason spec),
+                :citizen (:citizen/id citizen),
+                :status status,
+                :created-ms created-ms,
+                :deadline-ms deadline-ms,
+                :progress (or progress (:progress spec)),
+                :outcome outcome,
+                :lesson lesson,
+                :conversation (:db/id conversation)}))))
+
+(defn plans
+  [town id]
+  (rows (:commitment/_household (d/entity town [:household/id id]))))
+
+(defn citizen-plans
+  [town id]
+  (rows (:commitment/_citizen (d/entity town [:citizen/id id]))))

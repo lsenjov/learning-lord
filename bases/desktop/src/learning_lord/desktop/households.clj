@@ -5,6 +5,7 @@
             [learning-lord.desktop.heraldry :as heraldry]
             [learning-lord.desktop.inspection :as inspection]
             [learning-lord.desktop.knowledge :as knowledge]
+            [learning-lord.desktop.plans :as plans]
             [learning-lord.desktop.questions :as questions]
             [learning-lord.desktop.skills :as skills]
             [learning-lord.desktop.theme :as theme]
@@ -242,7 +243,7 @@
                                                    :name (:name resident)})))
                   members)
         body (doto (JPanel. (BorderLayout.)) (.setOpaque false))
-        tabs (when person (JTabbedPane.))
+        tabs (JTabbedPane.)
         conversations-view (when person
                              (conversations/panel current-town (:name person)))
         questions-view (when person
@@ -254,13 +255,15 @@
                                               id))))
         skills-view (when person (skills/panel current-town (:name person)))
         knowledge-view (when person
-                         (knowledge/panel current-town (:name person)))]
-    (when tabs
-      (.addTab tabs "Information" body)
+                         (knowledge/panel current-town (:name person)))
+        plans-view (plans/panel current-town id (:name person))]
+    (.addTab tabs "Information" body)
+    (when person
       (.addTab tabs "Conversations" (:panel conversations-view))
       (.addTab tabs "Questions" (:panel questions-view))
       (.addTab tabs "Skills" (:panel skills-view))
       (.addTab tabs "Knowledge" (:panel knowledge-view)))
+    (.addTab tabs "Plans" (:panel plans-view))
     {:panel (stack (if person
                      (theme/button "Household" #(navigate! {:household id}))
                      (theme/button "Household register" #(navigate! {})))
@@ -273,7 +276,7 @@
                                       (str (title id) " household")))
                            BorderLayout/CENTER))
                    (apply stack buttons)
-                   (or tabs body)),
+                   tabs),
      :update! (fn [{:keys [house home members details]}]
                 (doseq [[button resident] (map vector buttons members)]
                   (.setText button (member resident)))
@@ -283,8 +286,9 @@
                       BorderLayout/CENTER)
                 (.revalidate body)
                 (.repaint body)),
-     :refresh! (when conversations-view
-                 #(case (.getSelectedIndex tabs)
+     :refresh! #(if (= (.getSelectedComponent tabs) (:panel plans-view))
+                  ((:refresh plans-view))
+                  (case (.getSelectedIndex tabs)
                     1 ((:refresh conversations-view))
                     2 ((:refresh questions-view))
                     3 ((:refresh skills-view))

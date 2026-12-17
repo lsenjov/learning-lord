@@ -1,5 +1,6 @@
 (ns learning-lord.town.simulation
-  (:require [learning-lord.town.instruction :as instruction]
+  (:require [learning-lord.town.commitments :as commitments]
+            [learning-lord.town.instruction :as instruction]
             [learning-lord.town.knowledge :as knowledge]
             [learning-lord.town.skills :as skills]
             [clojure.java.io :as io]
@@ -1345,7 +1346,8 @@
                (conversation/advance served active stop urgent?)
                (conversation/progress-active served active stop urgent?))
        (and (> stop start) (zero? (mod (civil-time-ms stop) day-ms)))
-         (-> (workload/finish-day stop)
+         (-> (commitments/expire stop)
+             (workload/finish-day stop)
              (growth/finish-day stop)
              (tax/finish-day (dec (calendar-day stop)))
              (report/finish-day stop))) stop]))

@@ -1,5 +1,6 @@
 (ns learning-lord.town.interface
-  (:require [learning-lord.town.knowledge :as knowledge]
+  (:require [learning-lord.town.commitments :as commitments]
+            [learning-lord.town.knowledge :as knowledge]
             [learning-lord.town.skills :as skills]
             [learning-lord.town.tax :as tax]
             [learning-lord.town.conversation :as conversation]
@@ -15,6 +16,8 @@
             [learning-lord.town.simulation :as simulation]
             [learning-lord.town.trade :as trade]))
 
+(def plans commitments/plans)
+(def citizen-plans commitments/citizen-plans)
 (def knowledge knowledge/inspect)
 (def skills skills/inspect)
 (def dimensions simulation/dimensions)
