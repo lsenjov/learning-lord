@@ -60,6 +60,9 @@
                             [{:citizen/id :hugh,
                               :citizen/position (:position action)}])
         delivered (household/transfer at-chest (person at-chest :hugh) action)
-        done (planning/reconcile delivered (person delivered :hugh) 50000)]
+        done (planning/complete-action at-chest
+                                       delivered
+                                       (person at-chest :hugh)
+                                       50000)]
     (is (= :in-progress (:status (first (town/plans waiting :alice)))))
     (is (= :fulfilled (:status (first (town/plans done :alice)))))))

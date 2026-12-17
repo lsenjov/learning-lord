@@ -1091,7 +1091,9 @@
                                   next-town
                                   moved
                                   (sight next-town next-position moved))))
-                            next-town)]
+                            next-town)
+                next-town
+                  (planning/complete-action town next-town citizen next-time)]
             (if (and (= time end) (identical? next-town town))
               town
               (recur (track-time next-town

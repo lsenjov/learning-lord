@@ -6,7 +6,7 @@
             [learning-lord.town.interface :as town]
             [learning-lord.town.navigation :as navigation]
             [learning-lord.town.room :as room]
-            [learning-lord.town.simulation :as simulation]))
+            [learning-lord.town.exploration :as exploration]))
 
 (defn- citizen [db id] (d/entity db [:citizen/id id]))
 (defn- chest [db] (d/entity db [:place/id :alice-chest]))
@@ -467,8 +467,8 @@
                :citizen/hydration [900 0],
                :citizen/energy-deadline-ms (* 10 hour-ms),
                :citizen/foraging [:forest 0],
-               :citizen/explored-regions
-                 (set (map :center (#'simulation/regions initial))),
+               :citizen/explored-regions (set (map :center
+                                                (exploration/regions initial))),
                :citizen/inventory {:roots 600},
                :citizen/costs {},
                :citizen/discovered-places {:forest {:id :forest,

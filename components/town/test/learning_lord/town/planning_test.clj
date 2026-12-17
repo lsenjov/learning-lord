@@ -7,6 +7,7 @@
             [learning-lord.town.interface :as town]
             [learning-lord.town.household :as household]
             [learning-lord.town.questions :as questions]
+            [learning-lord.town.learning :as learning]
             [learning-lord.town.planning :as planning]))
 
 (defn person [db id] (d/entity db [:citizen/id id]))
@@ -192,7 +193,7 @@
                           :citizen/position (:position job)}])
         started (planning/start here (person here :hugh) (:activity job) job 1)
         moved (household/transfer started (person started :hugh) job)
-        end (planning/reconcile moved (person moved :hugh) 2)]
+        end (planning/complete-action started moved (person started :hugh) 2)]
     (is (= 240
            (get-in (first (plans/assigned db (person db :hugh)))
                    [:commitment/spec :target])))
@@ -413,3 +414,65 @@
              (:status (first (town/plans
                                (planning/reconcile db (person db :hugh) 1)
                                :alice))))))))
+
+(deftest sleep-adjusts-only-the-volunteers-future-bids
+  (let [db (d/db-with (supplied-home)
+                      [{:household/id :alice, :household/water-ml 0}
+                       {:citizen/id :alice, :citizen/inventory {:roots 600}}
+                       {:citizen/id :hugh, :citizen/inventory {:roots 600}}])
+        {:keys [owner spec]} (planning/topic db (pair db) 0)
+        other (if (= owner :alice) :hugh :alice)
+        db (agree db owner :water)
+        plan (first (plans/assigned db (person db owner)))
+        db (plans/begin db plan 1000)
+        ended (+ 1000 (* 3 (:baseline-ms spec)))
+        done (plans/close db plan :fulfilled ended "The jug is full.")
+        informed (planning/hear done
+                                (planning/encounter done (pair done) ended)
+                                (:db/id (:commitment/conversation plan))
+                                ended)
+        asleep
+          (learning/start informed (person informed owner) 57600000 79200000)
+        learned (learning/finish-all asleep)
+        next-day 86400000]
+    (is (= 1 (plans/time-factor (person asleep owner) :water)))
+    (is (nil? (:lesson (first (town/plans asleep :alice)))))
+    (is (= 5/4 (plans/time-factor (person learned owner) :water)))
+    (is (= 1 (plans/time-factor (person learned owner) :food)))
+    (is (= 1 (plans/time-factor (person learned other) :water)))
+    (is (empty? (plans/learn learned owner)))
+    (is (empty? (plans/learn learned other)))
+    (is (re-find #"25% more" (:lesson (first (town/plans learned :alice)))))
+    (is (= owner (:owner (planning/topic informed (pair informed) next-day))))
+    (is (= other (:owner (planning/topic learned (pair learned) next-day))))))
+
+(deftest
+  failed-promises-are-reviewed-before-waking-but-superseded-plans-are-skipped
+  (let [db (agree (d/db-with (supplied-home)
+                             [{:household/id :alice, :household/water-ml 0}])
+                  :hugh
+                  :water)
+        plan (first (plans/assigned db (person db :hugh)))
+        unnecessary (plans/close db plan :superseded 10 "No longer needed.")
+        failed (planning/bedtime db (person db :hugh) 57600000)
+        learned (-> failed
+                    (learning/start (person failed :hugh) 57600000 79200000)
+                    learning/finish-all)]
+    (is (empty? (plans/learn unnecessary :hugh)))
+    (is (= :failed (:status (first (town/plans learned :alice)))))
+    (is (> (plans/time-factor (person learned :hugh) :water) 1))
+    (is (empty? (plans/learn learned :hugh)))
+    (is (some #(= :failed (:memory/event %))
+              (:memory/_citizen (person learned :hugh))))))
+
+(deftest a-volunteer-cannot-learn-from-someone-elses-delivery
+  (let [db (agree (d/db-with (supplied-home)
+                             [{:household/id :alice, :household/water-ml 0}])
+                  :hugh
+                  :water)
+        db (plans/begin db (first (plans/assigned db (person db :hugh))) 10000)
+        filled (d/db-with db [{:household/id :alice, :household/water-ml 3000}])
+        filled (planning/complete-action db filled (person db :alice) 30000)
+        home (planning/reconcile filled (person filled :hugh) 40000)]
+    (is (= :superseded (:status (first (town/plans home :alice)))))
+    (is (empty? (plans/learn home :hugh)))))

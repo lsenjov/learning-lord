@@ -8,6 +8,7 @@
    :commitment/conversation {:db/valueType :db.type/ref},
    :memory/commitment {:db/valueType :db.type/ref},
    :memory/expecting {:db/valueType :db.type/ref},
+   :memory/review-for {:db/valueType :db.type/ref},
    :study/pending-for {:db/valueType :db.type/ref},
    :practice/detail-for {:db/valueType :db.type/ref},
    :practice/due {:db/index true},
@@ -34,7 +35,7 @@
                (:question/active-for existing)
                (:practice/due existing)
                (:study/pending-for existing)
-               (:memory/expecting existing))
+               (:memory/review-for existing))
             town
           (:memory/trade-at existing) (d/with-schema town
                                                      (merge existing schema))

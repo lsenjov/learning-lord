@@ -111,12 +111,16 @@
    (let [plan (:memory/commitment memory)]
      (d/db-with town
                 [[:db/retract (:db/id memory) :memory/expecting]
-                 (remember (:memory/citizen memory)
-                           (:db/id plan)
-                           conversation
-                           event
-                           time
-                           text)]))))
+                 (cond-> (remember (:memory/citizen memory)
+                                   (:db/id plan)
+                                   conversation
+                                   event
+                                   time
+                                   text)
+                   (and (mine? (:memory/citizen memory) plan)
+                        (#{:fulfilled :failed} event))
+                     (assoc :memory/review-for
+                       (:db/id (:memory/citizen memory))))]))))
 
 (defn close
   [town plan status time text]
@@ -162,6 +166,57 @@
                                 time)]
                   [:db/retract e :memory/expecting])]
     (if (seq expired) (d/db-with town expired) town)))
+
+(defn time-factor
+  [citizen goal]
+  (/ (get (:citizen/plan-estimates citizen) goal 100) 100))
+
+(defn- review
+  [[estimates tx] memory]
+  (let [{:commitment/keys [spec started-ms ended-ms], :as plan}
+          (:memory/commitment memory)
+        {:keys [goal baseline-ms]} spec
+        prior (get estimates goal 100)
+        elapsed (when started-ms (- ended-ms started-ms))
+        failed? (= :failed (:memory/event memory))
+        ;; Elapsed time can include breaks or a detour. Limit the weight of
+        ;; any one errand, especially a failure caused by a town-wide
+        ;; shortage.
+        sample (cond failed? (min 200 (+ prior 50))
+                     (and baseline-ms elapsed (pos? elapsed))
+                       (max 50 (min 200 (/ (* 100 elapsed) baseline-ms)))
+                     :else prior)
+        estimate (Math/round (double (/ (+ (* 3 prior) sample) 4)))
+        lesson (str (cond failed? "I couldn't finish this errand."
+                          (not (and elapsed baseline-ms))
+                            "I finished this errand."
+                          (and elapsed baseline-ms (> elapsed baseline-ms))
+                            "This took longer than the usual estimate."
+                          (and elapsed baseline-ms (< elapsed baseline-ms))
+                            "I finished faster than the usual estimate."
+                          :else "I finished as expected.")
+                    (if (= estimate 100)
+                      " I'll use the usual time estimate next time."
+                      (str " I'll allow "
+                           (abs (- estimate 100))
+                           "% "
+                           (if (> estimate 100) "more" "less")
+                           " time than usual next time.")))]
+    [(assoc estimates goal estimate)
+     (conj tx
+           [:db/retract (:db/id memory) :memory/review-for]
+           [:db/add (:db/id plan) :commitment/lesson lesson])]))
+
+(defn learn
+  [town id]
+  (let [person (d/entity town [:citizen/id id])]
+    (when-let [pending (seq (:memory/_review-for person))]
+      (let [[estimates tx] (reduce review
+                             [(:citizen/plan-estimates person {}) []]
+                             (sort-by (juxt :memory/occurred-ms :db/id)
+                                      pending))]
+        (conj tx
+              [:db/add (:db/id person) :citizen/plan-estimates estimates])))))
 
 (defn- rows
   [plans]

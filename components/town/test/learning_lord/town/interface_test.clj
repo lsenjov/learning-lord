@@ -2,6 +2,7 @@
   (:require [clojure.test :refer [deftest is testing]]
             [datascript.core :as d]
             [learning-lord.town.interface :as town]
+            [learning-lord.town.exploration :as exploration]
             [learning-lord.town.simulation :as simulation]))
 
 (defn- remembered-water
@@ -246,7 +247,7 @@
 
 (deftest exploration-exhausted
   (let [initial (town/set-well-water (town/initial-town :exploration) false)
-        regions (set (map :center (#'simulation/regions initial)))
+        regions (set (map :center (exploration/regions initial)))
         exploring (town/advance initial 30000)
         explored (town/advance exploring 1170000)
         later (town/advance explored 100)]
@@ -320,8 +321,8 @@
     (testing
       "Each center certifies its region, including the partial regions on the boundary"
       (is (= #{[48.0 48.0] [48.0 102.0] [108.0 48.0] [108.0 102.0]}
-             (set (map :center (#'simulation/regions db)))))
-      (doseq [{:keys [center]} (#'simulation/regions db)]
+             (set (map :center (exploration/regions db)))))
+      (doseq [{:keys [center]} (exploration/regions db)]
         (is (contains? (town/explored-regions (look-from db :joan center) :joan)
                        center))))))
 

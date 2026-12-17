@@ -2,7 +2,7 @@
   (:require [clojure.test :refer [deftest is]]
             [datascript.core :as d]
             [learning-lord.town.interface :as town]
-            [learning-lord.town.simulation :as simulation]))
+            [learning-lord.town.exploration :as exploration]))
 
 (def ^:private minute-ms 60000)
 (def ^:private hour-ms (* 60 minute-ms))
@@ -156,7 +156,7 @@
   (let [start hour-ms
         initial (town/initial-town :exploration)
         forest (place initial :forest)
-        regions (into #{} (map :center) (#'simulation/regions initial))
+        regions (into #{} (map :center) (exploration/regions initial))
         legacy (d/db-with initial
                           [[:db/retract [:town/id :town] :town/food-start-ms]
                            [:db/retractEntity [:place/id :forest]]

@@ -239,11 +239,13 @@
                    :let [{:keys [hours uncertain? expenses]}
                            (estimate town person spec time)]
                    :when hours
-                   :let [rate (economy/opportunity-rate town person time)
+                   :let [baseline (max 1 (skills/hours-ms hours))
+                         hours (* hours (plans/time-factor person (:goal spec)))
+                         rate (economy/opportunity-rate town person time)
                          load (count (plans/assigned town person))]]
                [[(boolean uncertain?) load (+ (or expenses 0) (* hours rate))
-                 hours (:citizen/id person)] person])]
-    (second (first (sort-by first bids)))))
+                 hours (:citizen/id person)] person baseline])]
+    (first (sort-by first bids))))
 
 (defn topic
   [town people time]
@@ -255,14 +257,15 @@
               (when-not (or (some #(plans/expecting % goal time) people)
                             (some #(= goal (:goal (:commitment/spec %)))
                                   (plans/active town person)))
-                (when-let [helper (volunteer town people spec time)]
+                (when-let [[_ helper baseline]
+                             (volunteer town people spec time)]
                   (let [other (first (remove #{helper} people))]
                     {:kind :request,
                      :speaker (if (= (:requester spec) (:citizen/id helper))
                                 (:citizen/id other)
                                 (or (:requester spec) (:citizen/id other))),
                      :owner (:citizen/id helper),
-                     :spec spec,
+                     :spec (assoc spec :baseline-ms baseline),
                      :text (str reason " Could you " intent " today?"),
                      :occurred-ms time,
                      :relevant? true}))))
@@ -394,6 +397,36 @@
                (:intent spec)
                ". I ran out of ways to get what we need.")))
 
+(defn- progress-text
+  [goal current target]
+  (str current
+       " of "
+       target
+       (case goal
+         :food " kcal"
+         :water " ml"
+         "")))
+
+(defn complete-action
+  "Credit the assignee only when their own action met the target."
+  [before after citizen time]
+  (if (and (not (identical? before after))
+           (seq (:memory/_expecting citizen))
+           (nil? (:citizen/action (d/entity after (:db/id citizen)))))
+    (reduce (fn [db plan]
+              (let [{:keys [goal target], :as spec} (:commitment/spec plan)
+                    current (progress db citizen spec time)]
+                (if (and (= :in-progress (:commitment/status plan))
+                         (>= current target)
+                         (< (progress before citizen spec time) target))
+                  (-> db
+                      (plans/note plan (progress-text goal current target))
+                      (plans/close plan :fulfilled time (enough goal)))
+                  db)))
+      after
+      (plans/assigned before citizen))
+    after))
+
 (defn- check-promise
   [db citizen memory time]
   (let [plan (:memory/commitment memory)
@@ -401,19 +434,13 @@
         current (progress db citizen spec time)
         done? (>= current target)]
     (if (plans/mine? citizen plan)
-      (let [unit (case goal
-                   :food " kcal"
-                   :water " ml"
-                   "")
-            db (plans/note db plan (str current " of " target unit))]
+      (let [db (plans/note db plan (progress-text goal current target))]
         (cond
-          done? (if (= :in-progress (:commitment/status plan))
-                  (plans/close db plan :fulfilled time (enough goal))
-                  (plans/close db
-                               plan
-                               :superseded
-                               time
-                               "The household already has enough."))
+          done? (plans/close db
+                             plan
+                             :superseded
+                             time
+                             "The household already has enough.")
           (and (= goal :food)
                (zero? (household/food-needed db citizen))
                (<= (food/carried-kcal (:citizen/inventory citizen))
