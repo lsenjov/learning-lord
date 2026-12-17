@@ -257,14 +257,15 @@
                              (not (contains? (or blocked #{}) [id good]))
                              (not (contains? (or missed #{}) [id good])))]
               {:seller id, :position point})
-          target (first (sort-by
-                          (juxt #(supplier-rank reports (:seller %) (:quote %))
-                                #(or (:quote %) ##Inf)
-                                #(navigation/path-distance room
-                                                           position
-                                                           (:position %))
-                                #(str (or (:seller %) (:workshop %))))
-                          (concat contacts locations strangers)))]
+          target (first
+                   (filter #(navigation/route room position (:position %))
+                     (sort-by
+                       (juxt
+                         #(supplier-rank reports (:seller %) (:quote %))
+                         #(or (:quote %) ##Inf)
+                         #(navigation/path-distance room position (:position %))
+                         #(str (or (:seller %) (:workshop %))))
+                       (concat contacts locations strangers))))]
       (when target
         (if (zero? (goods/pack-space citizen good))
           (homes/unload-food town citizen)

@@ -1,5 +1,7 @@
 (ns learning-lord.town.economy
-  (:require [learning-lord.town.domestic :as domestic]
+  (:require [learning-lord.town.farming :as farming]
+            [learning-lord.town.workload :as workload]
+            [learning-lord.town.domestic :as domestic]
             [learning-lord.town.knowledge :as knowledge]
             [learning-lord.town.tax :as tax]
             [datascript.core :as d]
@@ -74,7 +76,7 @@
 
 (declare workstation-job blocked-station)
 
-(defn- food-purchase
+(defn food-purchase
   [town citizen time]
   (let [needed (household/food-needed town citizen)
         position (:citizen/position citizen)
@@ -360,6 +362,38 @@
                 (or (workstation-job town citizen :logs :cutting-logs)
                     {:activity :explore-forest})
                 (household/unload-food town citizen))))))
+
+(defn opportunity-rate
+  "Expected return from the next productive alternative with inputs on hand."
+  [town citizen time]
+  (let [stock (household/stock town citizen)
+        costs (household/stock-costs town citizen)
+        buy (prices citizen :buy)
+        sell (proceeds town citizen)
+        ranked (production/ranked-jobs citizen stock costs buy sell 0)
+        ready? (fn [good]
+                 (and (empty? (production/missing-inputs good stock))
+                      (case (:profession (production/recipes good))
+                        :farmer (farming/could-produce-job? (:citizen/fields
+                                                              citizen)
+                                                            time)
+                        :woodcutter false
+                        (craft-location town citizen good))))]
+    (or (when (construction/ready? town citizen time)
+          (workload/hourly-rate citizen))
+        (when-let [good (first (filter ready? ranked))]
+          (production/hourly-return citizen good stock costs buy sell 0))
+        (when-let [action (and (some #(knowledge/known? citizen %)
+                                     [:planks :firewood])
+                               (woodcutter-job town citizen))]
+          (when (:kind action)
+            (some->> [:planks :firewood]
+                     (keep #(timber-score town citizen stock %))
+                     sort
+                     first
+                     second
+                     -)))
+        0)))
 
 (defn- station-demand
   [town citizen]

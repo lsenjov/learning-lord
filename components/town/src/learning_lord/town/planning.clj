@@ -1,7 +1,13 @@
 (ns learning-lord.town.planning
-  (:require [datascript.core :as d]
+  (:require [learning-lord.town.economy :as economy]
+            [learning-lord.town.farming :as farming]
+            [learning-lord.town.navigation :as navigation]
+            [learning-lord.town.skills :as skills]
+            [learning-lord.town.trade :as trade]
+            [datascript.core :as d]
             [learning-lord.town.commitments :as plans]
             [learning-lord.town.food :as food]
+            [learning-lord.town.goods :as goods]
             [learning-lord.town.household :as household]
             [learning-lord.town.knowledge :as knowledge]
             [learning-lord.town.water :as water]))
@@ -30,17 +36,78 @@
                :progress (str (- target missing) " of " target " kcal"),
                :target target}))))
 
+(defn- journey
+  [town person position]
+  (let [room (household/room-geometry town)
+        home (household/home-point town person)]
+    (when (and home position)
+      (let [distance (+ (navigation/path-distance room
+                                                  (:citizen/position person)
+                                                  position)
+                        (navigation/path-distance room position home))]
+        (when (< distance ##Inf) (/ distance (* 1.4 3600)))))))
+
+(defn- shopping
+  [town person action]
+  (when (= :trade (:kind action))
+    (when-let [hours (journey town person (:position action))]
+      {:hours (+ hours (/ (* 6 trade/turn-ms) 3600000)),
+       :uncertain? (not (or (:workshop action)
+                            (get-in person
+                                    [:citizen/trade-memory :people
+                                     (:seller action)])))})))
+
+(defn- food-route
+  [town person time]
+  (let [space (delay (household/food-space-after-unloading town person))]
+    (or (some (fn [[_ {:keys [state position]}]]
+                (when (and (#{:potatoes :onions} (:crop state))
+                           (knowledge/known? person (:crop state))
+                           (<= (farming/yields (:crop state)) @space)
+                           (= farming/maturity-ms
+                              (:growth (farming/project state time))))
+                  (when-let [hours (journey town person position)]
+                    {:hours (+ hours
+                               (/ (skills/farm-ms person :harvest) 3600000))})))
+              (:citizen/fields person))
+        (shopping town person (economy/food-purchase town person time))
+        (when (and (knowledge/known? person :forage)
+                   (>= @space (goods/weight food/harvest)))
+          (let [walks (keep #(when (= :forest (:kind %))
+                               (journey town person (:position %)))
+                            (vals (:citizen/discovered-places person)))]
+            {:hours (+ 1 (or (first (sort walks)) 0)),
+             :uncertain? (empty? walks)})))))
+
+(defn- estimate
+  [town person {:keys [goal]} time]
+  (case goal
+    :water (when (knowledge/known? person :water)
+             (when-let [home (household/home-point town person)]
+               (when-let [well (water/target town person home)]
+                 (let [room (household/room-geometry town)]
+                   {:hours
+                      (/ (+ (navigation/path-distance room
+                                                      (:citizen/position person)
+                                                      home)
+                            (* 2
+                               (navigation/path-distance room
+                                                         home
+                                                         (:position well))))
+                         (* 1.4 3600))}))))
+    :food (food-route town person time)))
+
 (defn- volunteer
-  [town people {:keys [goal]}]
-  (->> people
-       (filter #(case goal
-                  :water (and (knowledge/known? % :water)
-                              (water/target town % (:citizen/position %)))
-                  :food (or (knowledge/known? % :forage)
-                            (pos? (:household/coins (household/purse town %)
-                                                    0)))))
-       (sort-by (juxt #(count (plans/assigned town %)) :citizen/id))
-       first))
+  [town people spec time]
+  (let [bids (for [person people
+                   :let [{:keys [hours uncertain?]}
+                           (estimate town person spec time)]
+                   :when hours
+                   :let [rate (economy/opportunity-rate town person time)
+                         load (count (plans/assigned town person))]]
+               [[(boolean uncertain?) load (* hours rate) hours
+                 (:citizen/id person)] person])]
+    (second (first (sort-by first bids)))))
 
 (defn topic
   [town people time]
@@ -51,7 +118,7 @@
       (some (fn [{:keys [goal intent reason], :as spec}]
               (when-not (some #(= goal (:goal (:commitment/spec %)))
                               (plans/active town person))
-                (when-let [helper (volunteer town people spec)]
+                (when-let [helper (volunteer town people spec time)]
                   (let [other (first (remove #{helper} people))]
                     {:kind :request,
                      :speaker (:citizen/id other),

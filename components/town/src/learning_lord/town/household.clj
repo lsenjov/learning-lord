@@ -741,6 +741,18 @@
     [source target kcal-needed space]
     [:roots :berries :potatoes :onions]))
 
+(defn food-space-after-unloading
+  [town citizen]
+  (if-let [action (unload-food town citizen)]
+    (let [store (d/entity town [:place/id (:chest action)])
+          [[pack]] (move-food [(:citizen/inventory citizen) {}]
+                              [{} {}]
+                              :deposit
+                              (- (pack-kcal citizen) food/meal-kcal)
+                              (storage-space store :roots))]
+      (goods/fits pack :pack :roots))
+    (goods/pack-space citizen :roots)))
+
 (defn collect-breakfast
   [town citizen {:keys [chest withdraw]}]
   (let [fixture (d/entity town [:place/id chest])

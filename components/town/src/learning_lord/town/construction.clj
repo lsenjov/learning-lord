@@ -9,6 +9,7 @@
             [learning-lord.town.pricing :as pricing]
             [learning-lord.town.production :as production]
             [learning-lord.town.room :as room]
+            [learning-lord.town.navigation :as navigation]
             [learning-lord.town.questions :as questions]
             [learning-lord.town.report :as report]
             [learning-lord.town.trade :as trade]
@@ -361,6 +362,21 @@
           entry (room/inner-door furnished)]
       (some #(when (room/route furnished entry %) %)
             (room/access-points furnished fixture)))))
+
+(defn ready?
+  [town carpenter time]
+  (when-let [{:keys [kind position customer ordered-ms], :as order}
+               (and (knowledge/known? carpenter :carpentry)
+                    (assigned-order town carpenter))]
+    (let [purse (d/entity town [:household/id customer])]
+      (and (<= ordered-ms time)
+           (zero? (missing-planks town carpenter order))
+           (needed? purse order)
+           (valid-site? town purse order)
+           (when-let [point (work-position town kind position)]
+             (navigation/route (household/room-geometry town)
+                               (:citizen/position carpenter)
+                               point))))))
 
 (defn- finish
   [town carpenter purse kind {:keys [object position coins shell], :as order}

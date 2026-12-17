@@ -89,7 +89,7 @@
     (+ (owned-cost inventory costs buy-prices good held)
        (* (- quantity held) (get buy-prices good 0)))))
 
-(defn- hourly-return
+(defn hourly-return
   [citizen good inventory costs buy-prices sell-prices extra-hours]
   (let [{:keys [inputs quantity]} (recipes good)
         input-value
