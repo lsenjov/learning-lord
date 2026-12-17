@@ -170,7 +170,7 @@
            (get-in (town/inspect-citizen served :alice) [:household :costs])))))
 
 (deftest breakfast-conversation-starts-at-service-and-costs-no-extra-time
-  (let [base (ready {:roots 1200} {} {})
+  (let [base (ready {:roots 1200} {} {:roots 9600})
         db (d/db-with base
                       [{:db/id "interaction", :trade/entry {:time-ms 1}}
                        {:memory/type :trade,
@@ -197,7 +197,7 @@
     (is (not (breakfast? (town/advance meal (- finish (town/time-ms meal))))))))
 
 (deftest a-turn-finishing-as-breakfast-ends-is-complete
-  (let [base (ready {:roots 1200} {} {})
+  (let [base (ready {:roots 1200} {} {:roots 9600})
         alice (:db/id (first (people base)))
         db (d/db-with base
                       (mapcat (fn [time]
@@ -231,3 +231,47 @@
                         [{:household/id :alice, :household/bowls n}])
           meal (first (field (town/advance db 1) :citizen/action))]
       (is (= (* minutes minute-ms) (- (:complete-ms meal) (:serve-ms meal)))))))
+
+(deftest only-the-completed-promise-creates-a-task
+  (let [base (ready {:roots 1200} {} {})
+        first-step (town/advance base 1)
+        serve (:serve-ms (first (field first-step :citizen/action)))
+        asked (town/advance base (- (+ serve 19999) (town/time-ms base)))
+        interrupted (town/advance (d/db-with asked
+                                             [{:citizen/id :alice,
+                                               :citizen/wake-ms (+ serve
+                                                                   40000)}])
+                                  1)
+        agreed (town/advance asked 1)
+        plan (first (town/plans agreed :alice))
+        transcript (town/conversation agreed (:conversation plan))]
+    (is (empty? (town/plans asked :alice)))
+    (is (empty? (town/plans interrupted :alice)))
+    (is (= :accepted (:status plan)))
+    (is (= "Restock food" (:title plan)))
+    (is (= (+ serve 20000) (:created-ms plan)))
+    (is (= 2 (count (:turns transcript))))
+    (is (= "I'll bring home more food." (:text (last (:turns transcript)))))
+    (is (= [plan] (town/citizen-plans agreed (:citizen plan))))
+    (is (every? seq (vals (:learned transcript))))))
+
+(deftest the-volunteer-actually-refills-the-jug
+  (let [db (d/db-with (ready {:roots 1200} {} {:roots 9600})
+                      [{:household/id :alice,
+                        :household/jug? true,
+                        :household/water-ml 600}])
+        breakfast (town/advance db 60000)
+        plans (town/plans breakfast :alice)
+        finish (:complete-ms (first (field breakfast :citizen/action)))
+        walking (town/advance breakfast
+                              (- (+ finish 10000) (town/time-ms breakfast)))
+        done (town/advance walking 160000)]
+    (is (= ["Fill the jug"] (mapv :title plans)))
+    (is (= :in-progress (:status (first (town/plans walking :alice)))))
+    (is (= [(:citizen (first plans))]
+           (for [p (people walking)
+                 :when (= :water-run (:kind (:citizen/action p)))]
+             (:citizen/id p))))
+    (is (= :fulfilled (:status (first (town/plans done :alice)))))
+    (is (= 3000
+           (get-in (town/inspect-citizen done :hugh) [:household :water-ml])))))

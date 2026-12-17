@@ -1,5 +1,7 @@
 (ns learning-lord.town.commitments-test
-  (:require [clojure.test :refer [deftest is]]
+  (:require [learning-lord.town.planning :as planning]
+            [learning-lord.town.household :as household]
+            [clojure.test :refer [deftest is]]
             [datascript.core :as d]
             [learning-lord.town.commitments :as plans]
             [learning-lord.town.interface :as town]))
@@ -8,6 +10,7 @@
 (defn pair [db] (mapv #(person db %) [:alice :hugh]))
 (def food
   {:goal :food,
+   :target 9600,
    :title "Restock food",
    :intent "bring home food",
    :reason "Food is low.",
@@ -41,3 +44,22 @@
            (:status (first (town/plans (plans/expire working 64800000)
                                        :alice)))))
     (is (= 1 (count (town/plans expired :alice))))))
+
+(deftest carried-surplus-must-be-unloaded-before-the-promise-is-fulfilled
+  (let [db (promise-food
+             (d/db-with (town/initial-town)
+                        [{:conversation/start-ms 0}
+                         {:citizen/id :alice, :citizen/inventory {:roots 600}}
+                         {:citizen/id :hugh, :citizen/inventory {:roots 9000}}
+                         {:place/id :alice-chest, :chest/inventory {}}]))
+        plan (first (plans/assigned db (person db :hugh)))
+        db (plans/begin db plan 30000)
+        waiting (planning/reconcile db (person db :hugh) 40000)
+        action (household/unload-food waiting (person waiting :hugh))
+        at-chest (d/db-with waiting
+                            [{:citizen/id :hugh,
+                              :citizen/position (:position action)}])
+        delivered (household/transfer at-chest (person at-chest :hugh) action)
+        done (planning/reconcile delivered (person delivered :hugh) 50000)]
+    (is (= :in-progress (:status (first (town/plans waiting :alice)))))
+    (is (= :fulfilled (:status (first (town/plans done :alice)))))))

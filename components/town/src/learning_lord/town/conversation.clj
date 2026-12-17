@@ -1,7 +1,9 @@
 (ns learning-lord.town.conversation
   "Only active conversations have state. Completed turns stand alone so
   later changes to personal memories cannot rewrite a conversation."
-  (:require [learning-lord.town.knowledge :as knowledge]
+  (:require [learning-lord.town.planning :as planning]
+            [learning-lord.town.commitments :as plans]
+            [learning-lord.town.knowledge :as knowledge]
             [clojure.string :as str]
             [datascript.core :as d]
             [learning-lord.town.calendar :as calendar]
@@ -66,7 +68,19 @@
                           :text (or (:text turn) (speech/spoken turn time-ms))})
                    turns)
           :learned (reduce (fn [by-person turn]
-                             (reduce #(update %1 %2 conj (speech/learned turn))
+                             (reduce #(update %1
+                                              %2
+                                              conj
+                                              (if (= :promise (:kind turn))
+                                                (str (if (= %2 (:speaker turn))
+                                                       "I"
+                                                       (str/capitalize
+                                                         (name (:speaker
+                                                                 turn))))
+                                                     " promised to "
+                                                     (:intent (:spec turn))
+                                                     ".")
+                                                (speech/learned turn)))
                                by-person
                                (:learners turn)))
                      (zipmap (:conversation/participants record) (repeat []))
@@ -183,7 +197,8 @@
                                           (:citizen/position a)
                                           (:citizen/position b)))
                                       (pairs citizens)))
-                     (questions/topic citizens time))]
+                     (or (planning/topic town citizens time)
+                         (questions/topic citizens time)))]
       (start town citizens time :breakfast topic false)
       town)))
 
@@ -268,16 +283,25 @@
         names (into {} (map (juxt :db/id :citizen/id)) citizens)
         turn (assoc utterance
                :time-ms time
-               :learners (mapv #(names (:memory/citizen %)) reports))
+               :learners (if (= :promise (:kind utterance))
+                           (:conversation/participants record)
+                           (mapv #(names (:memory/citizen %)) reports)))
         turns (conj (:conversation/turns record) turn)
         town (d/db-with town
                         (conj reports [:db/add id :conversation/turns turns]))
+        town (if (= :promise (:kind turn))
+               (plans/accept town citizens (:speaker turn) (:spec turn) id time)
+               town)
         updates (questions/record-turn town turn id (dec (count turns)))
         town (if (seq updates) (d/db-with town updates) town)
         people (mapv #(d/entity town (:db/id %)) citizens)
         reply
           (when-not ending
-            (cond (or (:question-id turn) (:answer-to turn))
+            (cond (= :request (:kind turn)) (planning/promise-turn turn)
+                  (= :promise (:kind turn)) (or
+                                              (planning/topic town people time)
+                                              (questions/topic people time))
+                  (or (:question-id turn) (:answer-to turn))
                     (questions/reply town turn time)
                   (:interaction turn)
                     (let [other (first (remove #{(:speaker turn)}

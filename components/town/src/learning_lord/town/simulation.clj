@@ -1,5 +1,7 @@
 (ns learning-lord.town.simulation
-  (:require [learning-lord.town.commitments :as commitments]
+  (:require [learning-lord.town.planning :as planning]
+            [learning-lord.town.water :as water]
+            [learning-lord.town.commitments :as commitments]
             [learning-lord.town.instruction :as instruction]
             [learning-lord.town.knowledge :as knowledge]
             [learning-lord.town.skills :as skills]
@@ -198,18 +200,11 @@
   (d/db-with town
              [[:db/add [:place/id :chapel-well] :well/has-water? has-water?]]))
 
-(defn- permitted-well?
-  [town citizen well]
-  (let [fixture (d/entity town [:place/id (:id well)])]
-    (and (= :well (:place/kind fixture))
-         (= (:position well) (:place/position fixture))
-         (household/usable? citizen {:owner (:place/owner fixture)}))))
-
 (defn- well-at
   [town citizen]
   (some #(when (and (= :well (:kind %))
                     (= (:citizen/position citizen) (:position %))
-                    (permitted-well? town citizen %))
+                    (water/permitted-well? town citizen %))
            %)
         (places town)))
 
@@ -233,30 +228,12 @@
   [position targets]
   (first (sort-by (juxt #(navigation/distance position %) identity) targets)))
 
-(defn- water-target
-  ([town citizen position]
-   (water-target town citizen position (household/room-geometry town)))
-  ([town citizen position room]
-   (let [name (:citizen/id citizen)
-         inspections (memory/remembered-availability town name :draw :water)
-         wells (filter #(and (= :well (:kind %))
-                             (permitted-well? town citizen %)
-                             (navigation/route room position (:position %)))
-                 (vals (:citizen/discovered-places citizen)))]
-     (first (sort-by (juxt
-                       #(if (true? (inspections (:id %))) 0 1)
-                       #(navigation/path-distance room position (:position %))
-                       :position
-                       :id)
-                     (remove #(false? (inspections (:id %))) wells))))))
-
-(def ^:private jug-capacity-ml 3000)
 (def ^:private drink-ml (- full-water-ml thirsty-water-ml))
 
 (defn- drink-target
   [town citizen position]
   (let [room (household/room-geometry town)
-        well (water-target town citizen position room)
+        well (water/target town citizen position room)
         purse (household/purse town citizen)
         home (when (>= (:household/water-ml purse 0) drink-ml)
                (household/home-point town citizen))]
@@ -269,15 +246,18 @@
       well)))
 
 (defn- water-run
-  [town citizen]
+  [town citizen time]
   (let [purse (household/purse town citizen)]
     (when (and (:household/jug? purse)
-               (< (:household/water-ml purse 0) drink-ml)
+               (planning/available? citizen :water time)
+               (or (< (:household/water-ml purse 0) drink-ml)
+                   (and (< (:household/water-ml purse 0) water/capacity)
+                        (planning/own citizen :water time)))
                (knowledge/known? citizen :water)
                (not-any? #(= :water-run (:kind (:citizen/action %)))
                          (household/members town (:citizen/household citizen))))
       (when-let [home (household/home-point town citizen)]
-        (when-let [well (water-target town citizen home)]
+        (when-let [well (water/target town citizen home)]
           {:kind :water-run,
            :activity :fetching-water,
            :stage :collect,
@@ -391,7 +371,7 @@
              (farming/could-produce-job? (:citizen/fields citizen) time))
     (let [position (:citizen/position citizen)
           room (household/room-geometry town)
-          well (water-target town citizen position room)
+          well (water/target town citizen position room)
           travel-ms (partial travel-ms room)
           crop (when-not provision?
                  (if (farming-only? town)
@@ -471,7 +451,9 @@
         home-memory (get discovered-places home)
         managed? (household/managed? town citizen)
         provision? (if managed?
-                     (household/provisioner? town citizen)
+                     (and (household/provisioner? town citizen)
+                          (or (>= time (energy-deadline town citizen))
+                              (planning/available? citizen :food time)))
                      (:citizen/restocking? citizen))
         fallback (fn []
                    (or (when-let [job (and (:citizen/household citizen)
@@ -479,26 +461,30 @@
                          [(:activity job) job])
                        (return-home town citizen home-memory time)
                        [:idle nil]))]
-    (or (when sleep-due?
-          (if (= :home (:kind home-memory))
-            (if-let [target (household/unload-food town citizen)]
-              [(:activity target) target]
-              [:going-home
-               (household/sleep-target town citizen time home-memory)])
-            [:idle nil]))
-        (when-let [target (household/stock-target
-                            town
-                            citizen
-                            (>= time (energy-deadline town citizen)))]
-          [(:activity target) target])
-        (when thirsty?
-          (when-let [target (explore-target town citizen position)]
-            [:seeking-water target]))
-        (when-let [target (when-not thirsty? (water-run town citizen))]
-          [:fetching-water target])
-        (if (:citizen/household citizen)
-          (or
-            (when provision?
+    (or
+      (when sleep-due?
+        (if (= :home (:kind home-memory))
+          (if-let [target (household/unload-food town citizen)]
+            [(:activity target) target]
+            [:going-home
+             (household/sleep-target town citizen time home-memory)])
+          [:idle nil]))
+      (when-let [target (household/stock-target
+                          town
+                          citizen
+                          (>= time (energy-deadline town citizen)))]
+        [(:activity target) target])
+      (when thirsty?
+        (when-let [target (explore-target town citizen position)]
+          [:seeking-water target]))
+      (when-let [target (when-not thirsty? (water-run town citizen time))]
+        [:fetching-water target])
+      (when (and (planning/own citizen :food time)
+                 (not (:household/restocking? (household/purse town citizen))))
+        (when-let [delivery (household/unload-food town citizen)]
+          [(:activity delivery) delivery]))
+      (if (:citizen/household citizen)
+        (or (when provision?
               (if-let [job (farm-job town citizen time true)]
                 [(:activity job) job]
                 (when (farming-only? town)
@@ -533,10 +519,10 @@
                         [:shopping-for-home action]
                         [activity action])))
                   questions))))
-          (when (< (food/carried-kcal (:citizen/inventory citizen {}))
-                   food/provision-kcal)
-            (forage-decision town citizen position)))
-        (fallback))))
+        (when (< (food/carried-kcal (:citizen/inventory citizen {}))
+                 food/provision-kcal)
+          (forage-decision town citizen position)))
+      (fallback))))
 
 (defn- update-citizen
   [town citizen attributes]
@@ -710,7 +696,7 @@
           (= stage :collect)
             [(d/db-with town [(next-leg :fill (:position well))]) time]
           (= stage :fill)
-            (let [permitted? (permitted-well? town citizen well)
+            (let [permitted? (water/permitted-well? town citizen well)
                   wet? (and permitted?
                             (true? (:well/has-water? (place-at town well))))]
               [(d/db-with town
@@ -726,8 +712,7 @@
                             (cond-> [clear]
                               (= stage :full) (conj [:db/add (:db/id purse)
                                                      :household/water-ml
-                                                     jug-capacity-ml])))
-                 time])))
+                                                     water/capacity]))) time])))
 
 (defn- farm-step
   [town citizen
@@ -940,7 +925,7 @@
     (and (every? #(get-in % [:state :crop]) (vals fields))
          (let [room (household/room-geometry town)
                well
-                 (water-target town citizen (:citizen/position citizen) room)]
+                 (water/target town citizen (:citizen/position citizen) room)]
            (and well
                 ;; Crops have no inputs, so inventory only affects ranking.
                 (seq (economy/crop-order town
@@ -1189,6 +1174,7 @@
                        town
                        (eat town citizen time))
                 town (update-restocking town (d/entity town entity-id))
+                town (planning/reconcile town (d/entity town entity-id) time)
                 town (if well
                        town
                        (record-object-shortage town
@@ -1207,6 +1193,7 @@
                       [(:activity target) target]
                       [:seeking-water well])
                     (decision town citizen time))
+                town (planning/start town citizen activity target time)
                 tx (when (seq problems)
                      (mapcat
                        (fn [{:keys [type good cause]}]
