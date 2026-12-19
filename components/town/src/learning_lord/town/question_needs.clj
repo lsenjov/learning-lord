@@ -3,18 +3,11 @@
             [datascript.core :as d]
             [learning-lord.town.calendar :as calendar]
             [learning-lord.town.construction :as construction]
+            [learning-lord.town.economy :as economy]
             [learning-lord.town.goods :as goods]
             [learning-lord.town.household :as household]
-            [learning-lord.town.knowledge :as knowledge]
-            [learning-lord.town.production :as production]
             [learning-lord.town.questions :as questions]
             [learning-lord.town.trade-experience :as experience]))
-
-(defn- still-producing?
-  [citizen good]
-  (some (fn [[product {:keys [inputs]}]]
-          (and (knowledge/known? citizen product) (contains? inputs good)))
-        production/recipes))
 
 (defn- repeated-failure
   [purchases q]
@@ -48,42 +41,73 @@
                    (count attempts)
                    " times this week without success.")))))
 
+(defn- evidence
+  [citizen time purchases q]
+  (let [good (:question/good q)]
+    (cond (and (= :answered (:question/status q))
+               (#{:supplier :availability} (:question/type q))
+               (not-any?
+                 (if (= :supplier (:question/type q)) #{:deal :quote} #{:deal})
+                 (vals (experience/supplier-reports citizen time good))))
+            [[:db/add (:db/id q) :question/status :open]]
+          (= :supplier (:question/type q))
+            (when-let [cause (repeated-failure (get purchases good) q)]
+              (questions/raise citizen :supplier good time cause)))))
+
+(defn- attempted-purchase
+  [q]
+  (when (and (= :production (:purpose (peek (:question/causes q))))
+             (some #(and (= :production (:purpose %))
+                         (:interaction %)
+                         (#{:shortage :failed-purchase :price-gap} (:kind %)))
+                   (:question/causes q)))
+    (:question/good q)))
+
+(defn- production-target
+  [{:keys [stock inputs missing fallback]} q]
+  (let [good (:question/good q)
+        held (get stock good 0)
+        shortage (or (get missing good) (get fallback good))
+        required (get inputs good)]
+    (cond shortage (+ held shortage)
+          (and required (>= held required)) required)))
+
 (defn- reassess
-  [town citizen time stock purchases q]
+  [town citizen time stock forecast purchases q]
   (let [good (:question/good q)
         {:keys [purpose commission]} (peek (:question/causes q))
-        project (when commission (construction/assigned-order town citizen))]
+        project (when commission (construction/assigned-order town citizen))
+        production? (and (= :production purpose)
+                         (#{:supplier :availability :price} (:question/type q)))
+        target (if production?
+                 (production-target @forecast q)
+                 (:question/target-stock q))
+        held (get (if production? (:stock @forecast) stock) good 0)]
     (cond
       (and commission (not= commission (:object project)))
         (questions/close q
                          :obsolete
                          time
                          "I'm no longer working on this commission.")
+      (and production? (nil? target))
+        (questions/close q
+                         :obsolete
+                         time
+                         "My current work no longer needs this purchase.")
       (or (if commission
             (<= (construction/missing-planks town citizen project)
                 (get (household/storage-total town citizen :chest/inventory)
                      :planks
                      0))
-            (>= (get stock good 0) (:question/target-stock q)))
+            (>= held target))
           (and (= :food purpose) (zero? (household/food-needed town citizen)))
           (and (= :clothing purpose)
                (not (goods/clothing-due? (:citizen/clothing-until-ms citizen)
                                          time))))
         (questions/close q :resolved time "The household has met this need.")
-      (and (= :production purpose) (not (still-producing? citizen good)))
-        (questions/close q
-                         :obsolete
-                         time
-                         "I no longer use this material in my work.")
-      (and (= :answered (:question/status q))
-           (#{:supplier :availability} (:question/type q))
-           (not-any?
-             (if (= :supplier (:question/type q)) #{:deal :quote} #{:deal})
-             (vals (experience/supplier-reports citizen time good))))
-        [[:db/add (:db/id q) :question/status :open]]
-      (= :supplier (:question/type q))
-        (when-let [cause (repeated-failure (get purchases good) q)]
-          (questions/raise citizen :supplier good time cause)))))
+      :else (cond-> (evidence citizen time purchases q)
+              (not= target (:question/target-stock q))
+                (conj [:db/add (:db/id q) :question/target-stock target])))))
 
 (defn transactions
   [town id]
@@ -91,9 +115,13 @@
     (when-let [active (seq (questions/active citizen))]
       (let [time (:town/time-ms (d/entity town [:town/id :town]))
             stock (household/stock town citizen)
+            forecast (delay (update (economy/material-needs town citizen time)
+                                    :fallback
+                                    select-keys
+                                    (keep attempted-purchase active)))
             purchases (group-by :memory/good
                                 (filter #(= :buyer (:memory/role %))
                                   (experience/recent citizen time)))]
         (into []
-              (mapcat #(reassess town citizen time stock purchases %))
+              (mapcat #(reassess town citizen time stock forecast purchases %))
               active)))))

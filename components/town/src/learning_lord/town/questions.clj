@@ -90,13 +90,10 @@
   [{:memory/keys [citizen good occurred-ms outcome commission purchased wanted],
     :as memory}]
   (if (= :accepted outcome)
-    (let [pending (:citizen/action citizen)
-          ;; A paid chest delivery is already owned but not yet in the
-          ;; pack.
-          acquired
-            (delay
-              (+ (get (household/stock (d/entity-db citizen) citizen) good 0)
-                 (if (= :collect (:kind pending)) (:quantity pending) 0)))]
+    (let [acquired (delay (get (household/planning-stock (d/entity-db citizen)
+                                                         citizen)
+                               good
+                               0))]
       (into
         []
         (mapcat

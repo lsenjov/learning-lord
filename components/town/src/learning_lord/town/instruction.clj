@@ -34,11 +34,16 @@
                                             time))
               [:garment])
             (for [q questions
+                  :let [good (:question/good q)
+                        pending (if (= :production
+                                       (:purpose (peek (:question/causes q))))
+                                  (household/pending-collection citizen good)
+                                  0)]
                   :when (and (= :open (:question/status q))
                              (#{:supplier :availability} (:question/type q))
-                             (< (get stock (:question/good q) 0)
+                             (< (+ (get stock good 0) pending)
                                 (:question/target-stock q 1)))]
-              (:question/good q))
+              good)
             (when (seq (household/needs (purse town citizen))) [:carpentry]))]
     (some (fn [recipe]
             (when (and (knowledge/catalogue recipe)

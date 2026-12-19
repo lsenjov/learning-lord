@@ -207,8 +207,8 @@
           (= evidence :quote) 2
           :else 3)))
 
-(defn decision
-  [town citizen time good quantity]
+(defn- shopping-action
+  [town citizen time good quantity explore?]
   (when (and (pos? quantity) (supplier-profession good))
     (let [{:keys [people blocked missed]} (:citizen/trade-memory citizen)
           position (:citizen/position citizen)
@@ -257,6 +257,12 @@
                              (not (contains? (or blocked #{}) [id good]))
                              (not (contains? (or missed #{}) [id good])))]
               {:seller id, :position point})
+          sources (if explore?
+                    (concat contacts locations strangers)
+                    (concat (remove #(= :out-of-stock
+                                        (get @reports (:seller %)))
+                              contacts)
+                            locations))
           target (first
                    (filter #(navigation/route room position (:position %))
                      (sort-by
@@ -265,7 +271,7 @@
                          #(or (:quote %) ##Inf)
                          #(navigation/path-distance room position (:position %))
                          #(str (or (:seller %) (:workshop %))))
-                       (concat contacts locations strangers))))]
+                       sources)))]
       (when target
         (if (zero? (goods/pack-space citizen good))
           (homes/unload-food town citizen)
@@ -275,6 +281,15 @@
                   :good good,
                   :wanted quantity,
                   :started-ms time}))))))
+
+(defn decision
+  [town citizen time good quantity]
+  (shopping-action town citizen time good quantity true))
+
+(defn can-source?
+  [town citizen time good quantity]
+  ;; A known source may require unloading provisions before the trip.
+  (boolean (shopping-action town citizen time good quantity false)))
 
 (defn- remember
   [citizen other]

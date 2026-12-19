@@ -476,3 +476,89 @@
         home (planning/reconcile filled (person filled :hugh) 40000)]
     (is (= :superseded (:status (first (town/plans home :alice)))))
     (is (empty? (plans/learn home :hugh)))))
+
+(deftest material-errands-follow-only-the-original-shortage
+  (let [db (d/db-with (supplied-home)
+                      [{:citizen/id :alice, :citizen/inventory {:roots 600}}])
+        ask (fn [db time type]
+              (d/db-with db
+                         (questions/raise (person db :alice)
+                                          type
+                                          :flax
+                                          time
+                                          {:kind :no-supplier,
+                                           :purpose :production,
+                                           :wanted 120})))
+        db (-> db
+               (ask 0 :supplier)
+               (ask 0 :availability))
+        agreed (agree db :hugh :flax)
+        qs (questions/active (person agreed :alice))
+        less (d/db-with agreed
+                        (for [q qs]
+                          [:db/add (:db/id q) :question/target-stock 80]))
+        paid (d/db-with
+               less
+               [{:citizen/id :alice,
+                 :citizen/action
+                   {:kind :collect, :good :flax, :quantity 30, :coins 3}}])
+        closed (d/db-with less
+                          (mapcat #(questions/close % :obsolete 1 "No work.")
+                            qs))
+        again (ask closed 2 :supplier)]
+    (is (= 1
+           (count (filter #(= :flax (:goal %))
+                    (#'planning/supplies db (pair db) 0)))))
+    (is (= 50 (:quantity (planning/work paid (person paid :hugh) 1))))
+    (is (nil? (planning/work again (person again :hugh) 3)))
+    (is (empty? (plans/assigned
+                  (planning/reconcile again (person again :hugh) 3)
+                  (person again :hugh))))))
+
+(deftest paying-for-ones-own-materials-fulfils-the-errand-once
+  (let [base (supplied-home)
+        order {:kind :trade, :good :flax, :responsibility :flax}
+        db (d/db-with base
+                      (questions/raise (person base :alice)
+                                       :supplier :flax
+                                       0 {:kind :no-supplier,
+                                          :purpose :production,
+                                          :wanted 100}))
+        agreed (plans/accept db
+                             (pair db)
+                             :alice
+                             {:goal :flax,
+                              :task :material,
+                              :requester :alice,
+                              :target 300,
+                              :intent "get flax"}
+                             (:e (first
+                                   (d/datoms db :aevt :conversation/start-ms)))
+                             1)
+        before (-> agreed
+                   (planning/start (person agreed :alice) :shopping order 2)
+                   (d/db-with [{:citizen/id :alice, :citizen/action order}]))
+        pay
+          (fn [n]
+            (let [paid (d/db-with before
+                                  [{:citizen/id :alice,
+                                    :citizen/action {:kind :collect,
+                                                     :good :flax,
+                                                     :quantity n,
+                                                     :coins 10}}])
+                  after (d/db-with paid
+                                   (questions/purchase
+                                     {:memory/citizen (person paid :alice),
+                                      :memory/good :flax,
+                                      :memory/outcome :accepted,
+                                      :memory/occurred-ms 3}))]
+              (planning/complete-action before after (person before :alice) 3)))
+        paid (pay 100)
+        collected (d/db-with paid
+                             [[:db/retract [:citizen/id :alice] :citizen/action]
+                              {:citizen/id :alice,
+                               :citizen/inventory {:flax 300}}])
+        end (planning/complete-action paid collected (person paid :alice) 4)]
+    (is (= :in-progress (:status (first (town/plans (pay 99) :alice)))))
+    (is (= :fulfilled (:status (first (town/plans paid :alice)))))
+    (is (= (town/plans paid :alice) (town/plans end :alice)))))

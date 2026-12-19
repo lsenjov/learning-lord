@@ -58,9 +58,13 @@
 
 (defn- personal-limit [citizen good] (trade/expected-price citizen :buy good))
 
+(defn- can-shop?
+  [town citizen time good]
+  (and (plans/available? citizen good time) (pos? (balance town citizen))))
+
 (defn- purchase
   [town citizen time good quantity]
-  (when (and (plans/available? citizen good time) (pos? (balance town citizen)))
+  (when (can-shop? town citizen time good)
     (trade/decision town citizen time good quantity)))
 
 (defn- supplier-question
@@ -187,11 +191,19 @@
     (cond-> (dissoc action :domestic)
       (= :trade (:kind action)) (assoc :plan plan))))
 
-(defn- craft-or-shop
-  [town citizen time]
-  (let [inventory (household/stock town citizen)
-        costs (household/stock-costs town citizen)
-        buy-prices (prices citizen :buy)
+(defn- workshop-routes
+  [worker inventory target try-buying?]
+  (loop [capable worker
+         routes []]
+    (let [{:keys [good], :as job} (production/next-job capable target inventory)
+          options (conj routes [target capable job])]
+      (if (and (not= good target) (try-buying? job))
+        (recur (update capable :citizen/knowledge dissoc good) options)
+        options))))
+
+(defn- workshop-options
+  [town citizen inventory costs]
+  (let [buy-prices (prices citizen :buy)
         sell-prices (proceeds town citizen)
         worker {:citizen/skills (:citizen/skills citizen),
                 :citizen/knowledge
@@ -212,45 +224,97 @@
                                          buy-prices
                                          sell-prices
                                          0))
-        routes (mapcat
-                 (fn [target]
-                   (loop [capable worker
-                          routes []]
-                     (let [{:keys [good missing], :as job}
-                             (production/next-job capable target inventory)
-                           options (conj routes [target capable job])]
-                       (if (and (not= good target) (seq missing))
-                         (recur (update capable :citizen/knowledge dissoc good)
-                                options)
-                         options))))
+        forecast (fn [worker target]
+                   (production/material-plan worker
+                                             inventory
+                                             costs
+                                             buy-prices
+                                             sell-prices
+                                             target
+                                             (tax/forecast-output town
+                                                                  citizen)))]
+    {:worker worker,
+     :ranked ranked,
+     :forecast forecast,
+     :sell-prices sell-prices}))
+
+(defn- shortages
+  [plan]
+  (reduce (fn [totals step] (merge-with + totals (:missing step))) {} plan))
+
+(defn- fallback-needs
+  [town citizen time inventory worker target]
+  (let [blocked?
+          (fn [{:keys [good missing]}]
+            (or (some (fn [[input n]]
+                        (not (and
+                               (can-shop? town citizen time input)
+                               (trade/can-source? town citizen time input n))))
+                      missing)
+                (and (:workstation (production/recipes good))
+                     (not (workstation-job town citizen good :crafting)))))
+        jobs (map last (workshop-routes worker inventory target blocked?))
+        ;; Each fallback replaces a blocked step. Only its next consumer's
+        ;; shortfall matters, not the entire shift's consumption.
+        needs (map :missing jobs)]
+    (into {}
+          (for [{:keys [good]} (butlast jobs)
+                :let [n (some good needs)]
+                :when n]
+            [good n]))))
+
+(defn material-needs
+  "Forecast preferred work before considering today's available sellers."
+  [town citizen time]
+  (let [inventory (household/planning-stock town citizen)
+        {:keys [kind good coins]} (:citizen/action citizen)
+        costs (cond-> (household/stock-costs town citizen)
+                (and (= :collect kind) coins) (update good (fnil + 0) coins))
+        {:keys [ranked worker forecast]}
+          (workshop-options town citizen inventory costs)
+        target (first ranked)
+        work (when target (forecast worker target))
+        inputs (map #(-> %
+                         :good
+                         production/recipes
+                         :inputs)
+                 work)]
+    {:stock inventory,
+     :inputs (reduce (partial merge-with +) {} inputs),
+     :missing (shortages work),
+     :fallback (when (seq work)
+                 (fallback-needs town citizen time inventory worker target))}))
+
+(defn- craft-or-shop
+  [town citizen time]
+  (let [inventory (household/stock town citizen)
+        {:keys [worker ranked forecast sell-prices]}
+          (workshop-options town
+                            citizen
+                            inventory
+                            (household/stock-costs town citizen))
+        routes (mapcat #(workshop-routes worker inventory % (comp seq :missing))
                  ranked)
-        choices
-          (keep (fn [[target worker {:keys [good missing]}]]
-                  (when (pos? (get sell-prices good 0))
-                    (if (seq missing)
-                      (let [plan (production/material-plan
-                                   worker
-                                   inventory
-                                   costs
-                                   buy-prices
-                                   sell-prices
-                                   target
-                                   (tax/forecast-output town citizen))
-                            quantities (apply merge-with + (map :missing plan))]
-                        (or (when (:firewood missing)
-                              (fuel-action town citizen time plan))
-                            (some (fn [material]
-                                    (when-let [action (purchase town
-                                                                citizen
-                                                                time
-                                                                material
-                                                                (get quantities
-                                                                     material
-                                                                     0))]
-                                      (assoc action :plan plan)))
-                                  (sort (keys missing)))))
-                      (start-craft town citizen good))))
-                routes)
+        choices (keep (fn [[target worker {:keys [good missing]}]]
+                        (when (pos? (get sell-prices good 0))
+                          (if (seq missing)
+                            (let [plan (forecast worker target)
+                                  quantities (shortages plan)]
+                              (or (when (:firewood missing)
+                                    (fuel-action town citizen time plan))
+                                  (some (fn [material]
+                                          (when-let [action (purchase
+                                                              town
+                                                              citizen
+                                                              time
+                                                              material
+                                                              (get quantities
+                                                                   material
+                                                                   0))]
+                                            (assoc action :plan plan)))
+                                        (sort (keys missing)))))
+                            (start-craft town citizen good))))
+                      routes)
         confirmed? (fn [{:keys [kind seller workshop]}]
                      (or (#{:craft :household-stock} kind)
                          workshop

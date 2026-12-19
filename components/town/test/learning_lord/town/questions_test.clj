@@ -280,7 +280,7 @@
                (progress 30100)
                (progress 40100))
         original (detail db :hugh :supplier)]
-    (doseq [[change status] [[{:citizen/inventory {:flax 1000}} :resolved]
+    (doseq [[change status] [[{:citizen/inventory {:flax 1600}} :resolved]
                              [{:citizen/profession :farmer} :obsolete]]]
       (let [closed (-> db
                        (d/db-with [(assoc change :citizen/id :hugh)])

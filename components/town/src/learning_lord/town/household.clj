@@ -610,6 +610,17 @@
               (:citizen/costs citizen {})
               (storage-total town citizen :chest/costs)))
 
+(defn pending-collection
+  [citizen requested-good]
+  (let [{:keys [kind good quantity]} (:citizen/action citizen)]
+    (if (and (= :collect kind) (= requested-good good)) quantity 0)))
+
+(defn planning-stock
+  [town citizen]
+  (let [{:keys [kind good quantity]} (:citizen/action citizen)]
+    (cond-> (stock town citizen)
+      (= :collect kind) (update good (fnil + 0) quantity))))
+
 (defn storage-space
   [store good]
   (max 0
