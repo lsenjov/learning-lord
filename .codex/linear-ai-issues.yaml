@@ -1,0 +1,16 @@
+version: 1
+project:
+  name: "learning-lord"
+  id: "429e071e-543f-4146-b762-7e9cebd622c3"
+  url: "https://linear.app/lsenjov-personal-projects/project/learning-lord-cda51c168662"
+team:
+  name: "Personal Stuff"
+  id: "59f91d4f-0cc0-48b6-98b0-a39f7ffb75b9"
+ai_status:
+  group: "AI Status"
+  answer:
+    source: "AI Await Answer"
+    destination: "AI Answered"
+  implement:
+    source: "AI Await Implement"
+    destination: "AI Implemented"
