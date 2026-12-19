@@ -36,7 +36,15 @@
   ([town citizen goods]
    (let [net (tax/revenue-share town citizen)
          socage (tax/effective town citizen :socage)
-         gross (prices citizen :sell goods)]
+         ;; A change in input prices can raise a remembered asking price.
+         ;; Do not count on earning more than the last clearance sale.
+         sales (get-in citizen [:citizen/trade-memory :prices :sell])
+         gross (reduce-kv (fn [prices good {:keys [clearance? coins quantity]}]
+                            (if (and clearance? (contains? prices good))
+                              (update prices good min (/ coins quantity))
+                              prices))
+                          (prices citizen :sell goods)
+                          sales)]
      (if (and (= 1 net) (zero? (:rate socage)))
        gross
        (into {}

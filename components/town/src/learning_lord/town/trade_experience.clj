@@ -117,11 +117,48 @@
       seller (conj (cond-> (account details seller :seller (:buyer entry))
                      sell-unit (assoc :memory/expected-unit-price sell-unit)
                      minimum (assoc :memory/minimum minimum)
+                     (:clearance? entry) (assoc :memory/clearance? true)
                      ;; The seller cannot see the buyer's purse.
                      (= :unaffordable (:outcome entry)) (assoc :memory/outcome
                                                           :no-deal)))
       (and paid? chest) (conj [:db/add (:db/id buyer) :citizen/collection-memory
                                "purchase"]))))
+
+(defn- refusal-days
+  [[_ days :as history]
+   {:memory/keys [outcome occurred-ms interaction clearance? minimum last-bid]}]
+  ;; Newest first. Without a normal sale, the first refusal dates the
+  ;; surplus.
+  (cond (or (= :out-of-stock outcome)
+            (and (= :accepted outcome) (:sold-out? (:trade/entry interaction))))
+          (reduced history)
+        (and (= :accepted outcome) (not clearance?)) (reduced [occurred-ms
+                                                               days])
+        (and (= :rejected outcome)
+             (:coins last-bid)
+             minimum
+             (< (:coins last-bid) minimum))
+          [occurred-ms (conj days (calendar/calendar-day occurred-ms))]
+        :else history))
+
+(defn clearance-discount
+  "Discount supported by this seller's unsold stock history."
+  [seller good time]
+  (let [db (d/entity-db seller)
+        id (:db/id seller)
+        records (when (:memory/trade-at (d/schema db))
+                  (d/rseek-datoms db :avet :memory/trade-at [id time]))
+        sales (for [{:keys [a v e]} records
+                    :while (and (= a :memory/trade-at) (= id (first v)))
+                    :let [m (d/entity db e)]
+                    :when (and (= :trade (:memory/type m))
+                               (= :seller (:memory/role m))
+                               (= good (:memory/good m)))]
+                m)
+        [since days] (reduce refusal-days [nil #{}] sales)]
+    (if (and since (>= (- time since) week-ms) (>= (count days) 2))
+      (min 1/4 (/ (count days) 10))
+      0)))
 
 (defn collection
   [buyer time]

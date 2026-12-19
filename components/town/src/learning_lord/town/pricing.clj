@@ -24,12 +24,14 @@
                 [:roots :berries])))
 
 (defn seller-floor
-  [inventory costs good quantity]
-  (let [default-unit-cost (/ (baseline good) 2)
-        total (if (contains? costs good)
-                (goods/stock-cost inventory costs good quantity)
-                (* quantity default-unit-cost))]
-    (long (Math/ceil (double total)))))
+  ([inventory costs good quantity]
+   (seller-floor inventory costs good quantity 0))
+  ([inventory costs good quantity discount]
+   (let [default-unit-cost (/ (baseline good) 2)
+         total (if (contains? costs good)
+                 (goods/stock-cost inventory costs good quantity)
+                 (* quantity default-unit-cost))]
+     (long (Math/ceil (double (* total (- 1 discount))))))))
 
 (defn bid-limit
   ([material quantity plan prices coins]

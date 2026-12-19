@@ -2,6 +2,12 @@
   (:require [clojure.test :refer [deftest is]]
             [datascript.core :as d]
             [learning-lord.town.learning :as learning]
+            [learning-lord.town.calendar :as calendar]
+            [learning-lord.town.economy :as economy]
+            [learning-lord.town.interface :as town]
+            [learning-lord.town.production :as production]
+            [learning-lord.town.report :as report]
+            [learning-lord.town.trade-experience :as experience]
             [learning-lord.town.trade :as trade]
             [learning-lord.town.tax :as tax]))
 
@@ -675,3 +681,170 @@
     (is (= {:clothing (- (:coins (first (trade/ledger result))))} receipts))
     (is (= :clothing
            (:memory/purpose (first (trade-memories result :weaver)))))))
+
+(def ^:private market-time (* 12 calendar/day-ms))
+
+(defn- unsold
+  [seller good held cost]
+  (let [db (d/db-with (town/initial-town)
+                      [{:citizen/id :alice,
+                        :citizen/position [200 124],
+                        :citizen/inventory {}}
+                       {:citizen/id seller,
+                        :citizen/position [200 125],
+                        :citizen/clothing-until-ms (* 20 calendar/day-ms),
+                        :citizen/inventory {good held},
+                        :citizen/costs {good cost}}])]
+    (reduce (fn [db day]
+              (let [time (* day calendar/day-ms)]
+                (d/db-with db
+                           (experience/transaction
+                             (citizen db :alice)
+                             (citizen db seller)
+                             {:minimum 33, :good good}
+                             {:buyer :alice,
+                              :seller seller,
+                              :good good,
+                              :quantity 1,
+                              :time-ms time,
+                              :outcome :rejected,
+                              :turns
+                                [{:side :buyer, :coins 30, :time-ms time}]}))))
+      db
+      [1 2 3])))
+
+(defn- open-offer
+  [db seller good n ceiling]
+  (first (trade/step db
+                     (citizen db :alice)
+                     {:kind :trade, :seller seller, :good good, :wanted n}
+                     market-time
+                     (+ market-time 60000)
+                     (constantly ceiling))))
+
+(defn- finish-offer
+  [db]
+  (loop [db db
+         time market-time]
+    (let [buyer (citizen db :alice)
+          action (:citizen/action buyer)]
+      (if (= :trade (:kind action))
+        (let [[after t]
+                (trade/step db buyer action time (+ market-time 60000) nil)]
+          (recur after t))
+        db))))
+
+(deftest liquidation-preserves-costs-and-caps-production-until-a-normal-sale
+  (let [db (unsold :robert :garment 8 3800)
+        buyer (coins db :alice)
+        seller (coins db :robert)
+        offer #(open-offer %1 :robert :garment 1 %2)
+        rejected (finish-offer (offer db 356))
+        poor (d/db-with db [{:household/id :alice, :household/coins 357}])
+        sold (finish-offer (offer poor 357))
+        c (citizen sold :robert)
+        expensive (d/db-with sold
+                             [[:db/add (:db/id c) :citizen/trade-memory
+                               (assoc-in (:citizen/trade-memory c)
+                                 [:expected :buy :thread]
+                                 {:coins 100, :quantity 1})]])
+        worker (citizen expensive :robert)
+        forecast (#'economy/proceeds expensive worker)
+        recovered (-> expensive
+                      (d/db-with [{:household/id :alice, :household/coins buyer}
+                                  {:citizen/id :alice,
+                                   :citizen/trade-memory
+                                     {:expected {:buy {:garment {:coins 1500,
+                                                                 :quantity
+                                                                   1}}}}}])
+                      (offer 2000)
+                      finish-offer)
+        restored (citizen recovered :robert)]
+    (is (= :rejected (:outcome (peek (trade/ledger rejected)))))
+    (is (= 3800 (:garment (:citizen/costs (citizen rejected :robert)))))
+    (is (= 357 (:coins (peek (trade/ledger sold)))))
+    (is (= (trade/expected-price (citizen db :robert) :sell :garment)
+           (trade/expected-price c :sell :garment)))
+    (is (= 357 (trade/expected-price (citizen sold :alice) :buy :garment)))
+    (is (some :memory/clearance? (trade-memories sold :robert)))
+    (is (= 0 (coins sold :alice)))
+    (is (= (+ 357 seller) (coins sold :robert)))
+    (is (= {:garment 7} (:citizen/inventory c)))
+    (is (= {:garment 3325} (:citizen/costs c)))
+    (is (= 357 (:garment (:citizen/costs (citizen sold :alice)))))
+    (is (> (trade/expected-price worker :sell :garment) 357))
+    (is (= 357 (:garment forecast)))
+    (is (not-any? #{:garment}
+                  (production/ranked-jobs worker
+                                          {}
+                                          {}
+                                          {:thread 100, :clothing-block 60}
+                                          forecast
+                                          0)))
+    (is (= :accepted (:outcome (peek (trade/ledger recovered)))))
+    (is (not (:clearance? (peek (trade/ledger recovered)))))
+    (is (> (:garment (#'economy/proceeds recovered restored)) 357))
+    (is (zero? (experience/clearance-discount restored
+                                              :garment
+                                              (+ market-time 60000))))))
+
+(deftest clearance-protects-reserves-at-quotation-and-settlement
+  (let [db (unsold :robert :garment 8 3800)
+        offer-one #(open-offer % :robert :garment 1 357)
+        scarce #(d/db-with %
+                           [{:citizen/id :robert,
+                             :citizen/inventory {:garment 4},
+                             :citizen/costs {:garment 1900}}])
+        committed #(d/db-with %
+                              [{:commitment/active-for [:household/id :robert],
+                                :commitment/spec {:goal :garment}}])]
+    (doseq [change [scarce committed]]
+      (is (= 475
+             (:minimum (:citizen/action (citizen (offer-one (change db))
+                                                 :alice)))))
+      (let [after (finish-offer (change (offer-one db)))]
+        (is (= :unavailable-at-settlement
+               (:outcome (peek (trade/ledger after)))))
+        (is (= (coins db :alice) (coins after :alice)))))))
+
+(deftest gross-clearance-receipts-and-tax-count-once
+  (let [db (-> (unsold :robert :garment 8 3800)
+               (tax/set-policy :domain :revenue {:rate 25}))
+        sale (finish-offer (open-offer db :robert :garment 1 476))
+        end (->
+              sale
+              (report/record-time (citizen sale :robert) 0 3600000 :production)
+              (report/finish-day 3600000))
+        totals (:rolling (report/household-economy end :robert))]
+    (is (= 476 (:sales totals)))
+    (is (= -119 (:revenue-tax totals)))
+    (is (= 357 (:effective-rate totals)))))
+
+(deftest an-onion-seller-can-hold-out-after-a-normal-sale
+  (let [db (unsold :joan :onions 60000 660)
+        held (d/db-with db
+                        (experience/transaction (citizen db :alice)
+                                                (citizen db :joan)
+                                                {:good :onions}
+                                                {:buyer :alice,
+                                                 :seller :joan,
+                                                 :good :onions,
+                                                 :quantity 3000,
+                                                 :time-ms (- market-time
+                                                             calendar/day-ms),
+                                                 :coins 33,
+                                                 :outcome :accepted}))
+        sell #(finish-offer (open-offer % :joan :onions 3000 30))]
+    (is (= :rejected (:outcome (peek (trade/ledger (sell held))))))
+    (is (= :accepted (:outcome (peek (trade/ledger (sell db))))))))
+
+
+(deftest full-buyer-pack-does-not-reset-seller-history
+  (let [db (d/db-with (unsold :robert :garment 8 3800)
+                      [{:citizen/id :alice, :citizen/inventory {:garment 25}}])
+        after (finish-offer (open-offer db :robert :garment 1 357))]
+    (is (= :cancelled (:outcome (peek (trade/ledger after)))))
+    (is (= 1/4
+           (experience/clearance-discount (citizen after :robert)
+                                          :garment
+                                          (+ market-time 60000))))))

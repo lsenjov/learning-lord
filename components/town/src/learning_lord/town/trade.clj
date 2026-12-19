@@ -363,6 +363,48 @@
     (/ quantity (* 4 yield))
     (production/stock-hours good quantity)))
 
+(defn- committed?
+  [town seller good time]
+  (let [purse (household town seller)
+        members (homes/members town (:citizen/household seller))]
+    (or (some (fn [plan]
+                (let [goal (:goal (:commitment/spec plan))]
+                  (or (= goal good)
+                      (and (= goal :food) (pos? (food/kcal-per-unit good))))))
+              (:commitment/_active-for purse))
+        (and (= good :garment)
+             (some #(goods/clothing-due? (:citizen/clothing-until-ms %) time)
+                   members))
+        (and (#{:bowl :water-jug} good)
+             (some #{good} (homes/ware-needs town seller)))
+        (and (= good :planks)
+             (let [workers (set (map :citizen/id members))]
+               (some #(workers (:carpenter (:v %)))
+                     (concat (d/datoms town :aevt :household/order)
+                             (d/datoms town :aevt :household/bed-order))))))))
+
+(defn- discount
+  [town seller source good time]
+  (if (and (contains? (:costs source) good)
+           (> (stock-hours good (:available source)) 4)
+           (not (committed? town seller good time)))
+    (experience/clearance-discount seller good time)
+    0))
+
+(defn- gross-floor
+  [{:keys [stock costs available]} good n share rate]
+  (let [discount (if (>= (stock-hours good (- available n)) 4) rate 0)]
+    (tax/gross-price (pricing/seller-floor stock costs good n discount) share)))
+
+(defn- clearance-valid?
+  [town seller source good quantity amount time]
+  (let [share (tax/revenue-share town seller)
+        rate (discount town (d/entity town (:db/id seller)) source good time)]
+    (and (pos? share)
+         (pos? rate)
+         (>= (stock-hours good (- (:available source) quantity)) 4)
+         (>= amount (gross-floor source good quantity share rate)))))
+
 (defn- ledger-entry
   [buyer seller-id {:keys [good quantity turns]} time outcome]
   {:buyer (:citizen/id buyer),
@@ -398,15 +440,23 @@
         fixture (when chest (d/entity town [:place/id chest]))
         pickup (when (and fixture (= :accepted outcome))
                  (homes/collection-position town buyer fixture))
-        sale? (and (= :accepted outcome)
-                   (= chest (:chest source))
-                   (or (nil? chest) pickup)
-                   (<= quantity (goods/pack-space buyer good))
-                   buyer-purse
-                   seller-purse
-                   (not (same-household? buyer seller))
-                   (<= amount (:household/coins buyer-purse))
-                   (<= quantity (:available source)))
+        clearance? (and (= :accepted outcome)
+                        (:ordinary-minimum action)
+                        (< amount (:ordinary-minimum action)))
+        sale?
+          (and
+            (= :accepted outcome)
+            (= chest (:chest source))
+            (or (nil? chest) pickup)
+            (<= quantity (goods/pack-space buyer good))
+            buyer-purse
+            seller-purse
+            (not (same-household? buyer seller))
+            (<= amount (:household/coins buyer-purse))
+            (<= quantity (:available source))
+            (or
+              (not clearance?)
+              (clearance-valid? town seller source good quantity amount time)))
         final-quote (last (filter #(and (= :seller (:side %)) (:coins %))
                             turns))
         quote (when final-quote (/ (:coins final-quote) quantity))
@@ -446,17 +496,23 @@
                                       turns))]
                   {:price (/ (:coins counter) quantity), :quantity quantity}))
             sale? (assoc-in [:prices :sell good]
-                    (assoc deal :partner (:citizen/id buyer)))
+                    (cond-> (assoc deal :partner (:citizen/id buyer))
+                      clearance? (assoc :clearance? true)))
             sale? (update :pending-buyer-counters dissoc good)
             sale? (assoc-in [:expected :sell good]
-                    (assoc deal :materials (materials seller good))))
+                    (assoc (if clearance?
+                             {:coins (expected-price seller :sell good),
+                              :quantity 1}
+                             deal)
+                      :materials (materials seller good))))
         result (if (and (= :accepted outcome) (not sale?))
                  :unavailable-at-settlement
                  outcome)
         entry (cond-> (ledger-entry buyer seller-id action time result)
                 sale? (assoc :coins
                         amount :sold-out?
-                        sold-out?))
+                        sold-out?)
+                (and sale? clearance?) (assoc :clearance? true))
         transaction (into
                       (cond-> [[:db/retract (:db/id buyer) :citizen/action]
                                {:db/id (:db/id buyer),
@@ -552,10 +608,7 @@
   [town buyer seller action time ceiling-fn]
   (let [action (assoc action :observed-position (:citizen/position seller))
         {:keys [good wanted]} action
-        {stock :available,
-         inventory-for-sale :stock,
-         basis :costs,
-         chest :chest}
+        {stock :available, chest :chest, :as source}
           (sale-stock town seller good :choose)
         offered (min wanted stock (goods/pack-space buyer good))
         sell-unit (expected-price seller :sell good)
@@ -569,16 +622,15 @@
         coins (or (:household/coins (household town buyer)) 0)
         scarce? (< (stock-hours good stock) 4)
         share (tax/revenue-share town seller)
+        rate (if (pos? offered) (discount town seller source good time) 0)
         ;; Remembered prices already include tax. Only costs need grossing
         ;; up.
-        minimum-price
-          (fn [quantity]
-            (max (tax/gross-price
-                   (pricing/seller-floor inventory-for-sale basis good quantity)
-                   share)
-                 (if scarce?
-                   (long (Math/ceil (double (* sell-unit quantity))))
-                   0)))
+        minimum-price (fn [quantity]
+                        (max (gross-floor source good quantity share rate)
+                             (if scarce?
+                               (long (Math/ceil (double (* sell-unit
+                                                           quantity))))
+                               0)))
         quantity
           (if (pos? share) (affordable-quantity minimum-price offered coins) 0)]
     (cond (not (seller-knows-good? seller good))
@@ -596,11 +648,16 @@
                                          :seller (:citizen/id seller)
                                          :quantity 0
                                          :turns []
-                                         :inquiry (if (zero? offered)
-                                                    :out-of-stock
-                                                    :unaffordable)
+                                         :inquiry
+                                           (cond (zero? stock) :out-of-stock
+                                                 (zero? offered) :cancelled
+                                                 :else :unaffordable)
                                          :next-turn (+ time (* 6 turn-ms))))
           :else (let [minimum (minimum-price quantity)
+                      action (cond-> action
+                               (pos? rate)
+                                 (assoc :ordinary-minimum
+                                   (gross-floor source good quantity share 0)))
                       maximum (long (Math/floor (double (min coins
                                                              (or (ceiling-fn
                                                                    quantity)
