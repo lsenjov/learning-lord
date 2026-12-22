@@ -2,6 +2,7 @@
   (:require [learning-lord.town.knowledge :as knowledge]
             [learning-lord.town.skills :as skills]
             [datascript.core :as d]
+            [learning-lord.town.woodland :as woodland]
             [learning-lord.town.farming :as farming]
             [learning-lord.town.household :as household]
             [learning-lord.town.memory :as memory]
@@ -98,7 +99,9 @@
                 {:place/id :east-rock,
                  :place/kind :rock,
                  :place/position [492.0 216.0]}
-                (assoc forest :place/position (:forest layout))])]
+                (cond-> (assoc forest :place/position (:forest layout))
+                  (= expanded-layout layout) (assoc :woodland/bounds
+                                               woodland/bounds))])]
     (d/db-with town
                (for [[citizen home] initial-homes
                      :let [position (:place/position

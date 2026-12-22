@@ -12,6 +12,7 @@
             [learning-lord.town.tax :as tax]
             [learning-lord.town.growth :as growth]
             [datascript.core :as d]
+            [learning-lord.town.woodland :as woodland]
             [learning-lord.town.construction :as construction]
             [learning-lord.town.conversation :as conversation]
             [learning-lord.town.food :as food]
@@ -61,6 +62,7 @@
   (let [{:place/keys [id kind position profession]} place]
     (cond-> {:id id, :kind kind, :position position}
       (:fixture/home place) (assoc :home (:fixture/home place))
+      (:woodland/bounds place) (assoc :bounds (:woodland/bounds place))
       (:market/hours place) (assoc :hours (:market/hours place))
       profession (assoc :profession profession))))
 
@@ -609,8 +611,7 @@
   [town {:keys [id kind position]}]
   (when id
     (let [place (d/entity town [:place/id id])]
-      (when (and (= kind (:place/kind place))
-                 (= position (:place/position place)))
+      (when (and (= kind (:place/kind place)) (woodland/site? place position))
         place))))
 
 (defn- join-well
@@ -720,7 +721,7 @@
                        citizen
                        {:kind :drink, :well target, :started-ms time}
                        time)
-      :forest (update-citizen town
+      :forest (update-citizen (woodland/begin town citizen place)
                               citizen
                               {:citizen/activity :foraging,
                                :citizen/foraging [(:id target) time]})

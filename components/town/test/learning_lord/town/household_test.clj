@@ -6,6 +6,7 @@
             [learning-lord.town.interface :as town]
             [learning-lord.town.navigation :as navigation]
             [learning-lord.town.room :as room]
+            [learning-lord.town.woodland :as woodland]
             [learning-lord.town.exploration :as exploration]))
 
 (defn- citizen [db id] (d/entity db [:citizen/id id]))
@@ -460,6 +461,7 @@
 
 (deftest a-forager-keeps-gathering-when-the-household-has-enough-food
   (let [town (town/initial-town)
+        spot (first woodland/spots)
         ;; A nearby stranger can interrupt foraging with a trade inquiry.
         initial (d/db-with town
                            (for [{:keys [e v]} (d/datoms town :aevt :citizen/id)
@@ -468,7 +470,8 @@
         db (d/db-with
              initial
              [{:citizen/id :alice,
-               :citizen/position [576.0 1005.0],
+               :citizen/position spot,
+               :citizen/woodland {:last-spot spot, :visits 1},
                :citizen/hydration [900 0],
                :citizen/energy-deadline-ms (* 10 hour-ms),
                :citizen/foraging [:forest 0],
@@ -483,7 +486,7 @@
               {:place/id :alice-chest, :chest/inventory {:roots 12000}}])
         result (town/advance db (* 2 hour-ms))
         alice (citizen result :alice)]
-    (is (= [576.0 1005.0] (:citizen/position alice)))
+    (is (= spot (:citizen/position alice)))
     (is (= {:roots 1000, :berries 400} (:citizen/inventory alice)))
     (is (not= :household-stock (:kind (:citizen/action alice))))))
 

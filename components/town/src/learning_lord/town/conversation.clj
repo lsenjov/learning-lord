@@ -6,6 +6,7 @@
             [learning-lord.town.knowledge :as knowledge]
             [clojure.string :as str]
             [datascript.core :as d]
+            [learning-lord.town.woodland :as woodland]
             [learning-lord.town.calendar :as calendar]
             [learning-lord.town.household :as household]
             [learning-lord.town.navigation :as navigation]
@@ -155,9 +156,13 @@
   (let [position (:citizen/position (first citizens))
         home (:home (household/room-at town position))
         landmark (when-not home
-                   (some #(when (= position (:v %))
-                            (:place/id (d/entity town (:e %))))
-                         (d/datoms town :aevt :place/position)))
+                   (or (some #(when (= position (:v %))
+                                (:place/id (d/entity town (:e %))))
+                             (d/datoms town :aevt :place/position))
+                       (when (woodland/inside? (d/entity town
+                                                         [:place/id :forest])
+                                               position)
+                         :forest)))
         place {:home home, :landmark landmark, :position position}
         scheduled-ends (keep #(get-in % [:citizen/action :complete-ms])
                              citizens)

@@ -248,8 +248,28 @@
     (doseq [[dx dy] trees]
       (sprite g (@terrain 0) (+ x (* size dx)) (+ y (* size dy)) size))))
 
+(defn- bounded-woodland
+  [^Graphics2D g [l t r b] project scale]
+  (let [[x y] (project [l t])
+        width (* scale (- r l))
+        height (* scale (- b t))
+        area (Rectangle2D$Double. x y width height)
+        size (min (* scale 3) (* height 0.52))]
+    (.setColor g (Color. 153 158 66 59))
+    (.fill g area)
+    (.setColor g (Color. 128 113 49 120))
+    (.setStroke g (BasicStroke. 0.8))
+    (.draw g area)
+    (doseq [row [0.32 0.68]
+            column [0.1 0.3 0.5 0.7 0.9]]
+      (sprite g
+              (@terrain 0)
+              (+ x (* width column))
+              (+ y (* height row))
+              size))))
+
 (defn- landmark
-  [^Graphics2D g {:keys [kind position crop has-water?]} project scale]
+  [^Graphics2D g {:keys [kind position crop has-water? bounds]} project scale]
   (let [[x y] (project position)
         size (max 40 (* 3 scale))]
     (case kind
@@ -261,7 +281,9 @@
           (.fillRect g (int (- x r)) (int (- y r)) (* 2 r) (* 2 r))
           (.setColor g ink)
           (.drawRect g (int (- x r)) (int (- y r)) (* 2 r) (* 2 r)))
-      :forest (woodland g x y size)
+      :forest (if bounds
+                (bounded-woodland g bounds project scale)
+                (woodland g x y size))
       :tree (sprite g (@terrain 0) x y size)
       :well (sprite g (@terrain (if has-water? 1 2)) x y size)
       :rock (sprite g (@terrain 3) x y size)
@@ -307,7 +329,9 @@
           g
           ^String label
           (float (- x (/ (.stringWidth (.getFontMetrics g) label) 2)))
-          (float (+ y 15 (* size (if (= :forest kind) 1.08 0.45)))))))))
+          (float (if (and (= :forest kind) bounds)
+                   (+ (second (project [(first position) (nth bounds 3)])) 15)
+                   (+ y 15 (* size (if (= :forest kind) 1.08 0.45))))))))))
 
 (defn rooms [home] (or (:rooms home) [home]))
 
@@ -363,7 +387,8 @@
      :arms (heraldry/arms ids),
      :places (mapv (fn [{:keys [id kind], :as place}]
                      (cond-> (select-keys place
-                                          [:kind :position :crop :has-water?])
+                                          [:kind :position :crop :has-water?
+                                           :bounds])
                        (= kind :home) (assoc :owner (owners id))))
                (remove #(modelled (:id %)) (town/places db)))}))
 

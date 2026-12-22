@@ -46,14 +46,15 @@
                                                                         db))
                                      :forest forest)}])
         walking (town/advance near-forest 1000)
-        cutting (town/advance walking 1000)
+        cutting (town/advance walking 45000)
         finish (:complete-ms (:citizen/action (agnes cutting)))
         before (town/advance cutting (- finish (town/time-ms cutting) 1))
         log (town/advance before 1)
         planks (town/advance log 1200000)]
     (is (= :cutting-logs (:citizen/activity (agnes cutting))))
     (is (not= (:position forest) (:citizen/position (agnes walking))))
-    (is (= (:position forest) (:citizen/position (agnes cutting))))
+    (is (= (get-in (agnes walking) [:citizen/action :position])
+           (:citizen/position (agnes cutting))))
     (is (= 0 (inventory walking :logs) (inventory before :logs)))
     (is (= 1 (inventory log :logs)))
     (is (= 5 (get (:citizen/costs (agnes log)) :logs)))
@@ -175,9 +176,11 @@
                         [{:household/id :agnes,
                           :household/economy {:rolling {:effective-rate 20}}}])
         gather (economy/domestic-action db (agnes db) 0 :firewood 1)
-        done (town/advance
-               (d/db-with db [{:citizen/id :agnes, :citizen/action gather}])
-               3600000)]
+        done (town/advance (d/db-with db
+                                      [{:citizen/id :agnes,
+                                        :citizen/position (:position gather),
+                                        :citizen/action gather}])
+                           3600000)]
     (is (= :gather-firewood (get-in (plan db) [:step :good])))
     (is (= :buy (get-in (plan rich) [:step :kind])))
     (is (= :gather-firewood (:good gather)))

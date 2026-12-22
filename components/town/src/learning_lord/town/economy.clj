@@ -10,6 +10,7 @@
             [learning-lord.town.knowledge :as knowledge]
             [learning-lord.town.tax :as tax]
             [datascript.core :as d]
+            [learning-lord.town.woodland :as woodland]
             [learning-lord.town.construction :as construction]
             [learning-lord.town.food :as food]
             [learning-lord.town.goods :as goods]
@@ -576,8 +577,11 @@
                             (usable-workstation? citizen fixture workstation)
                             (or (not available?)
                                 (not (workstation-busy? town citizen id))))
-                 :let [approach
-                         (household/workstation-position town citizen fixture)]
+                 :let [approach (if (= kind :forest)
+                                  (woodland/work-spot town citizen fixture)
+                                  (household/workstation-position town
+                                                                  citizen
+                                                                  fixture))]
                  :when approach
                  :let [distance (navigation/path-distance
                                   (household/room-geometry town)
@@ -1026,7 +1030,9 @@
                   approach
                     (when (and fixture
                                (usable-workstation? citizen fixture kind))
-                      (household/workstation-position town citizen fixture))]
+                      (if (= kind :forest)
+                        (when (woodland/site? fixture position) position)
+                        (household/workstation-position town citizen fixture)))]
               (not (and approach
                         (= position approach)
                         (= position (:citizen/position citizen)))))))
@@ -1038,23 +1044,28 @@
               (:place/released-ms (d/entity town [:place/id workstation]) 0)))
         [town
          (min end (:place/released-ms (d/entity town [:place/id workstation])))]
-      :else (let [{:keys [inputs hours]} (production/recipes good)
-                  [stock basis cost] (production/commit-inputs
-                                       inventory
-                                       costs
-                                       (prices citizen :buy (keys inputs))
-                                       good)
-                  finish (+ time
-                            (skills/hours-ms
-                              (skills/good-hours citizen good hours)))]
-              [(d/db-with
-                 (sales/record-start town citizen (production/output good) time)
-                 [{:db/id (:db/id citizen),
-                   :citizen/inventory stock,
-                   :citizen/costs basis,
-                   :citizen/action (assoc action
-                                     :input-cost cost
-                                     :complete-ms finish)}]) time]))))
+      :else
+        (let [{:keys [inputs hours]} (production/recipes good)
+              [stock basis cost] (production/commit-inputs
+                                   inventory
+                                   costs
+                                   (prices citizen :buy (keys inputs))
+                                   good)
+              finish (+ time
+                        (skills/hours-ms
+                          (skills/good-hours citizen good hours)))]
+          [(d/db-with
+             (cond->
+               (sales/record-start town citizen (production/output good) time)
+               (= :forest (:workstation (production/recipes good)))
+                 (woodland/begin citizen
+                                 (d/entity town [:place/id workstation])))
+             [{:db/id (:db/id citizen),
+               :citizen/inventory stock,
+               :citizen/costs basis,
+               :citizen/action (assoc action
+                                 :input-cost cost
+                                 :complete-ms finish)}]) time]))))
 
 (defn- purchase-plan
   [town citizen time {:keys [production-target good]}]

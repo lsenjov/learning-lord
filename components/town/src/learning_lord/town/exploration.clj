@@ -1,5 +1,6 @@
 (ns learning-lord.town.exploration
   (:require [datascript.core :as d]
+            [learning-lord.town.woodland :as woodland]
             [learning-lord.town.household :as household]
             [learning-lord.town.navigation :as navigation]))
 
@@ -38,8 +39,18 @@
   [town citizen position]
   (let [room (household/room-geometry town)
         distance #(navigation/path-distance room position (:position %))]
-    (or (first (sort-by (juxt distance :id)
-                        (filter #(and (= :forest (:kind %))
-                                      (< (distance %) ##Inf))
-                          (vals (:citizen/discovered-places citizen)))))
+    (or (first
+          (sort-by
+            (juxt distance :id)
+            (for [{:keys [kind id], :as known} (vals (:citizen/discovered-places
+                                                       citizen))
+                  :when (= :forest kind)
+                  :let [place (d/entity town [:place/id id])]
+                  :when (and (= kind (:place/kind place))
+                             (= (:position known) (:place/position place)))
+                  :let [spot (woodland/work-spot town citizen place)]
+                  :when (and spot
+                             (< (navigation/path-distance room position spot)
+                                ##Inf))]
+              (assoc known :position spot))))
         (target town citizen position))))
