@@ -156,3 +156,75 @@
              (get-in (person result earlier) [:citizen/woodland :checked-ms])))
       (is (= 800
              (get-in (person result later) [:citizen/woodland :checked-ms]))))))
+
+(defn- choose-log
+  [db id time]
+  (woodland/work-spot db (person db id) (forest db) :logs time))
+
+(deftest firsthand-recovery-and-travel-guide-return-visits
+  (let [day 86400000
+        a (first woodland/spots)
+        b (nth woodland/spots 5)
+        db (d/db-with (cutters)
+                      [{:citizen/id :agnes, :citizen/position a}
+                       {:citizen/id :will, :citizen/position b}])
+        first-cut (work db :agnes 0 0)
+        both (work (d/db-with first-cut
+                              [{:citizen/id :will,
+                                :citizen/action (assoc (:citizen/action
+                                                         (person db :will))
+                                                  :position b)}])
+                   :will
+                   0
+                   0)
+        together (d/db-with both [{:citizen/id :will, :citizen/position a}])
+        memory #(get-in (person %1 %2) [:citizen/woodland :timber])
+        stale (d/db-with together
+                         [{:citizen/id :agnes,
+                           :citizen/action (:citizen/action (person db
+                                                                    :agnes))}])
+        miss (work stale :agnes day day)
+        returned (d/db-with miss
+                            [{:citizen/id :agnes,
+                              :citizen/action (:citizen/action
+                                                (person db :agnes))}])
+        recovered (work returned :agnes (* 2 day) (* 2 day))
+        restored (round-trip recovered)]
+    (is (nil? (memory first-cut :will)))
+    (is (= (memory first-cut :agnes) (memory both :agnes)))
+    (is (= b (choose-log together :agnes 1)))
+    (is (= a (choose-log together :will 1)))
+    (is (= a (choose-log together :agnes day)))
+    (is (not (woodland/timber? (forest together) a day)))
+    (is (zero? (get-in (memory miss :agnes) [a :yield])))
+    (is (= b (choose-log miss :agnes day)))
+    (is (= 1 (get-in (memory restored :agnes) [a :yield])))
+    (is (= (* 36 3600000) (get-in (memory restored :agnes) [a :recovery-ms])))
+    (is (= (memory together :will) (memory restored :will)))
+    (is (= (memory recovered :agnes)
+           (get-in (town/inspect-citizen restored :agnes) [:woodland :timber])))
+    (is (= b (choose-log together :will day)))
+    (is (= (peek woodland/spots)
+           (choose-log (d/db-with together
+                                  [{:citizen/id :will,
+                                    :citizen/position (peek woodland/spots)}])
+                       :will
+                       day)))))
+
+(deftest remembered-depletion-is-specific-to-timber
+  (let [db (cutters)
+        spot (first woodland/spots)
+        state {:last-spot spot,
+               :visits 1,
+               :timber (zipmap woodland/spots
+                               (repeat
+                                 {:seen-ms 0, :yield 0, :retry-ms 86400000}))}
+        db (d/db-with db
+                      [{:citizen/id :agnes,
+                        :citizen/woodland state,
+                        :citizen/position spot}])
+        p (person db :agnes)]
+    (is (nil? (choose-log db :agnes 1000)))
+    (is (= spot (choose-log db :agnes 86400000)))
+    (is (= spot (:position (economy/craft-location db p :gather-firewood))))
+    (is (= spot (destination db :agnes)))))

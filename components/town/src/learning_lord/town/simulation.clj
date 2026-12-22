@@ -300,6 +300,8 @@
                                                          :wake-ms wake}
                                (>= time sleep) {:status :needs-sleep}
                                :else {:due-ms sleep})}}
+        (:citizen/woodland citizen) (assoc :woodland
+                                      (:citizen/woodland citizen))
         (= :eating-breakfast (:citizen/activity citizen))
           (assoc :breakfast
             (select-keys (:citizen/action citizen) [:table :chair]))

@@ -93,11 +93,16 @@
   [town citizen]
   (when (knowledge/known? citizen :forage)
     (let [room (household/room-geometry town)
-          distances (for [place (vals (:citizen/discovered-places citizen))
-                          :when (= :forest (:kind place))]
-                      (navigation/path-distance room
-                                                (:citizen/position citizen)
-                                                (:position place)))
+          distances
+            (for [place (vals (:citizen/discovered-places citizen))
+                  :when (= :forest (:kind place))
+                  :let [forest (d/entity town [:place/id (:id place)])
+                        spot
+                          (if (:woodland/bounds forest)
+                            (woodland/work-spot town citizen forest :forage nil)
+                            (:position place))]
+                  :when spot]
+              (navigation/path-distance room (:citizen/position citizen) spot))
           rule (tax/effective town citizen :socage)]
       (when (seq distances)
         (/ (* 4
@@ -566,6 +571,13 @@
   ([town citizen good activity]
    (workstation-job town citizen good activity true))
   ([town citizen good activity available?]
+   (workstation-job town
+                    citizen
+                    good
+                    activity
+                    available?
+                    (:town/time-ms (d/entity town [:town/id :town]) 0)))
+  ([town citizen good activity available? time]
    (let [{:keys [workstation]} (production/recipes good)
          sites
            (for [[id {:keys [kind position]}] (:citizen/discovered-places
@@ -577,11 +589,12 @@
                             (usable-workstation? citizen fixture workstation)
                             (or (not available?)
                                 (not (workstation-busy? town citizen id))))
-                 :let [approach (if (= kind :forest)
-                                  (woodland/work-spot town citizen fixture good)
-                                  (household/workstation-position town
-                                                                  citizen
-                                                                  fixture))]
+                 :let [approach
+                         (if (= kind :forest)
+                           (woodland/work-spot town citizen fixture good time)
+                           (household/workstation-position town
+                                                           citizen
+                                                           fixture))]
                  :when approach
                  :let [distance (navigation/path-distance
                                   (household/room-geometry town)
@@ -646,31 +659,37 @@
                         (/ revenue hours)))))
 
 (defn- woodcutter-job
-  [town citizen context]
+  [town citizen context time]
   (let [inventory (:tomorrow context)
         options (sort-by pop
                          (keep #(timber-score town citizen context %)
                                [:planks :firewood]))]
-    (some (fn [score]
-            (let [good (last score)
-                  action
-                    (cond
-                      (pos? (:logs (:citizen/inventory citizen) 0))
-                        (if (= good :planks)
-                          (workstation-job town citizen good :sawing-planks)
-                          (when-let [action (craft-location town citizen good)]
-                            (assoc action :activity :splitting-firewood)))
-                      (pos? (:logs inventory 0)) (fetch town citizen :logs 1)
-                      (knowledge/known? citizen :logs)
-                        (if (pos? (goods/pack-space citizen :logs))
-                          (or (workstation-job town citizen :logs :cutting-logs)
-                              {:activity :explore-forest})
-                          (household/unload-food town citizen)))]
-              (when action
-                (assoc action
-                  :score score
-                  :production-target good))))
-          options)))
+    (some
+      (fn [score]
+        (let [good (last score)
+              action (cond
+                       (pos? (:logs (:citizen/inventory citizen) 0))
+                         (if (= good :planks)
+                           (workstation-job town citizen good :sawing-planks)
+                           (when-let [action (craft-location town citizen good)]
+                             (assoc action :activity :splitting-firewood)))
+                       (pos? (:logs inventory 0)) (fetch town citizen :logs 1)
+                       (knowledge/known? citizen :logs)
+                         (if (pos? (goods/pack-space citizen :logs))
+                           (or (workstation-job town
+                                                citizen
+                                                :logs :cutting-logs
+                                                true time)
+                               (when-not (get-in citizen
+                                                 [:citizen/discovered-places
+                                                  :forest])
+                                 {:activity :explore-forest}))
+                           (household/unload-food town citizen)))]
+          (when action
+            (assoc action
+              :score score
+              :production-target good))))
+      options)))
 
 (defn opportunity-rate
   "Expected return from the next productive alternative with inputs on hand."
@@ -704,7 +723,7 @@
                           (craft-location town citizen good)
                           (craft-location town citizen (:good job)))))))
         timber (when (some #(knowledge/known? citizen %) [:planks :firewood])
-                 (woodcutter-job town citizen context))]
+                 (woodcutter-job town citizen context time))]
     (if (construction/ready? town citizen time)
       (workload/hourly-rate citizen)
       (if-let [score (first (sort (cond-> (filter ready? options)
@@ -860,7 +879,7 @@
                              (keys production/recipes))
                    (craft-or-shop town citizen time @context))
         timber (when (some #(knowledge/known? citizen %) [:planks :firewood])
-                 (woodcutter-job town citizen @context))
+                 (woodcutter-job town citizen @context time))
         choices (filter :kind
                   [workshop timber farm
                    (share-stock town citizen time workshop)])]
