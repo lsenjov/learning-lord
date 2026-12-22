@@ -17,6 +17,7 @@
             [learning-lord.town.food :as food]
             [learning-lord.town.learning :as learning]
             [learning-lord.town.memory :as memory]
+            [learning-lord.town.market :as market]
             [learning-lord.town.navigation :as navigation]
             [learning-lord.town.farming :as farming]
             [learning-lord.town.goods :as goods]
@@ -60,6 +61,7 @@
   (let [{:place/keys [id kind position profession]} place]
     (cond-> {:id id, :kind kind, :position position}
       (:fixture/home place) (assoc :home (:fixture/home place))
+      (:market/hours place) (assoc :hours (:market/hours place))
       profession (assoc :profession profession))))
 
 (defn places
@@ -414,6 +416,33 @@
                    (navigation/route world position destination))
           [:going-home {:position destination}])))))
 
+(defn- free-for-market?
+  [town citizen time]
+  (not (or (urgent? town citizen time)
+           (seq (commitments/assigned town citizen))
+           (construction/assigned-order town citizen))))
+
+(defn- market-choice
+  [town citizen time]
+  (when (and (get-in citizen [:citizen/discovered-places :market-square])
+             (free-for-market? town citizen time))
+    (when-let [target (if (market/representative? town citizen time)
+                        (market/wait-action time)
+                        (market/nomination town
+                                           citizen
+                                           time
+                                           economy/opportunity-rate
+                                           #(free-for-market? town % time)))]
+      [(:activity target) target])))
+
+(defn- provisioning?
+  [town citizen time]
+  (if (household/managed? town citizen)
+    (and (household/provisioner? town citizen)
+         (or (>= time (energy-deadline town citizen))
+             (commitments/available? citizen :food time)))
+    (:citizen/restocking? citizen)))
+
 (defn- decision
   [town citizen time]
   (let [{:citizen/keys [position home discovered-places]} citizen
@@ -421,11 +450,7 @@
         sleep-due? (>= time (sleep-deadline citizen time))
         home-memory (get discovered-places home)
         managed? (household/managed? town citizen)
-        provision? (if managed?
-                     (and (household/provisioner? town citizen)
-                          (or (>= time (energy-deadline town citizen))
-                              (commitments/available? citizen :food time)))
-                     (:citizen/restocking? citizen))
+        provision? (provisioning? town citizen time)
         farm (delay (when (:citizen/household citizen)
                       (farm-job town citizen time false)))
         fallback (fn []
@@ -455,7 +480,8 @@
         (when-let [delivery (household/unload-food town citizen)]
           [(:activity delivery) delivery]))
       (if (:citizen/household citizen)
-        (or (when provision?
+        (or (market-choice town citizen time)
+            (when provision?
               (if-let [job (farm-job town citizen time true)]
                 [(:activity job) job]
                 (when (farming-only? town)
@@ -746,6 +772,69 @@
                          (assoc (sight town next-position citizen)
                            :citizen/position next-position)) next-time])
       [town end])))
+
+(defn- market-step
+  [town citizen {:keys [position order close-ms complete-ms open-ms]} time end]
+  (let [id (:db/id citizen)
+        finish #(d/db-with % [[:db/retract id :citizen/action]])
+        stop (min close-ms (next-decision town citizen time end))]
+    (cond (or (>= time close-ms) (not (free-for-market? town citizen time)))
+            [(finish (market/leave town citizen)) time]
+          (not= position (:citizen/position citizen))
+            (let [[moved until] (move-towards town citizen position time stop)]
+              (if (and (< time stop) (identical? town moved))
+                [(finish (market/leave town citizen)) time]
+                [moved until]))
+          (< time (or complete-ms open-ms))
+            [(update-citizen town citizen {:citizen/activity :at-market})
+             (min stop (or complete-ms open-ms))]
+          :else
+            (let [choice
+                    (if order
+                      (when-let [offer (trade/market-decision town
+                                                              citizen
+                                                              time
+                                                              (:good order)
+                                                              (:wanted order))]
+                        (merge (dissoc order :workshop :quote) offer))
+                      (economy/decision town
+                                        citizen
+                                        time
+                                        (provisioning? town citizen time)))]
+              (cond (:market? choice) [(update-citizen
+                                         town
+                                         citizen
+                                         {:citizen/activity :shopping,
+                                          :citizen/action (dissoc choice
+                                                            :questions)}) time]
+                    (market/representative? town citizen time)
+                      [(update-citizen town
+                                       citizen
+                                       {:citizen/activity :at-market,
+                                        :citizen/action
+                                          (assoc (market/wait-action time)
+                                            :started-ms time)}) time]
+                    :else [(finish (market/leave town citizen)) time])))))
+
+(defn- market-trade-step
+  [town buyer action time end]
+  (let [seller (d/entity town [:citizen/id (:seller action)])
+        stop (max time
+                  (min end (market/closing-time time) (:next-turn action end)))
+        ;; Either participant may be advanced first in this slice.
+        due (fn [person]
+              (if (free-for-market? town person time)
+                (next-decision town person time stop)
+                time))
+        until (min (due buyer) (due seller))]
+    (if (and (free-for-market? town buyer until)
+             (free-for-market? town seller until))
+      (economy/step town buyer action time until move-towards)
+      [(cond-> (-> town
+                   (trade/cancel-inquiry buyer action until)
+                   (d/db-with [[:db/retract (:db/id buyer) :citizen/action]]))
+         (not (free-for-market? town buyer until)) (market/leave buyer))
+       until])))
 
 (defn- jug-step
   [town citizen {:keys [stage home well position], :as action} time end]
@@ -1129,7 +1218,12 @@
           (track-time town citizen time end :talking)
         action
           (let [[next-town next-time]
-                  (case (if (water/draw? action) :draw (:kind action))
+                  (case (cond (water/draw? action) :draw
+                              (:market? action) :market-trade
+                              :else (:kind action))
+                    :market-trade
+                      (market-trade-step town citizen action time end)
+                    :market (market-step town citizen action time end)
                     :draw (draw-step town citizen action end)
                     :experiment-trip (instruction/approach
                                        town
@@ -1259,6 +1353,19 @@
                       [(:activity target) target]
                       [:seeking-water well])
                     (decision town citizen time))
+                trip (when (and (or (= :trade (:kind target))
+                                    (some #(= :supplier (:type %)) problems))
+                                (free-for-market? town citizen time))
+                       (market/shopping-trip town
+                                             citizen
+                                             time
+                                             (when (= :trade (:kind target))
+                                               target)))
+                target (or trip target)
+                activity (if trip (:activity trip) activity)
+                town (if (= :market (:kind target))
+                       town
+                       (market/leave town citizen))
                 town (planning/start town citizen activity target time)
                 tx (when (seq problems)
                      (mapcat
@@ -1289,6 +1396,16 @@
                            until
                            (if (= time until) (conj instant-actions :idle) []))
                     town))
+              (= :market (:kind target))
+                (recur (if (:complete-ms target)
+                         (update-citizen town
+                                         citizen
+                                         {:citizen/action (assoc target
+                                                            :started-ms time),
+                                          :citizen/activity :at-market})
+                         (market/depart town citizen target time))
+                       time
+                       (conj instant-actions :market))
               (#{:farm :trade :dress :craft :install-ware :water-run
                  :household-stock :build-bed :build-object}
                (:kind target))
@@ -1404,6 +1521,20 @@
         end (reduce (fn [limit {:keys [v]}] (min limit (:complete-ms v limit)))
               (instruction/deadline town start end)
               (draws town))
+        ;; A later departure must not erase a sale due earlier in this
+        ;; slice.
+        buyers (when (seq (d/datoms town :aevt :citizen/market))
+                 (for [{:keys [e v]} (d/datoms town :aevt :citizen/action)
+                       :when (and (:market? v) (:next-turn v))]
+                   [e (:next-turn v)]))
+        end (reduce (fn [stop [_ turn]]
+                      (if (< start turn) (min stop turn) stop))
+              end
+              buyers)
+        citizens (if (seq buyers)
+                   (let [active (set (map first buyers))]
+                     (concat (filter active citizens) (remove active citizens)))
+                   citizens)
         active (conversation/active town)
         ;; Walkers can leave earshot between fast-forward steps.
         end (if (some #(get-in % [:v :walking?]) active)

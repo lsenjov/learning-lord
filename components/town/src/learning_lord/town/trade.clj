@@ -7,6 +7,7 @@
             [learning-lord.town.household :as homes]
             [learning-lord.town.knowledge :as knowledge]
             [learning-lord.town.memory :as memory]
+            [learning-lord.town.market :as market]
             [learning-lord.town.navigation :as navigation]
             [learning-lord.town.pricing :as pricing]
             [learning-lord.town.production :as production]
@@ -207,6 +208,8 @@
           (= evidence :quote) 2
           :else 3)))
 
+(declare committed?)
+
 (defn- shopping-action
   [town citizen time good quantity explore?]
   (when (and (pos? quantity) (supplier-profession good))
@@ -282,10 +285,6 @@
                   :wanted quantity,
                   :started-ms time}))))))
 
-(defn decision
-  [town citizen time good quantity]
-  (shopping-action town citizen time good quantity true))
-
 (defn can-source?
   [town citizen time good quantity]
   ;; A known source may require unloading provisions before the trip.
@@ -316,27 +315,30 @@
       quantity)))
 
 (defn- sale-stock
-  [town seller good source]
+  [town seller good source market-time]
   (let [stores (homes/stores town seller)
         store (if (= source :choose)
                 (first (sort-by #(- (get (:chest/inventory %) good 0)) stores))
                 (some #(when (= source (:place/id %)) %) stores))
         stock (:chest/inventory store)
         kcal (food/kcal-per-unit good)
-        limit (when (and (= :farmer (:citizen/profession seller)) (pos? kcal))
-                (let [members (homes/members town (:citizen/household seller))
-                      held (+ (reduce +
-                                (map #(food/carried-kcal (:citizen/inventory %))
-                                  members))
-                              (reduce +
-                                (map #(food/carried-kcal (:chest/inventory %))
-                                  stores)))]
-                  (max 0
-                       (quot (- held (* stock-floor-kcal (count members)))
-                             kcal))))
-        n (min (get stock good 0) (or limit Long/MAX_VALUE))
+        limit
+          (when (and (or market-time (= :farmer (:citizen/profession seller)))
+                     (pos? kcal))
+            (let [members (homes/members town (:citizen/household seller))
+                  held (+ (reduce +
+                            (map #(food/carried-kcal (:citizen/inventory %))
+                              members))
+                          (reduce +
+                            (map #(food/carried-kcal (:chest/inventory %))
+                              stores)))]
+              (max 0
+                   (quot (- held (* stock-floor-kcal (count members))) kcal))))
+        n (if (and market-time (committed? town seller good market-time))
+            0
+            (min (get stock good 0) (or limit Long/MAX_VALUE)))
         total (min (or limit Long/MAX_VALUE)
-                   (+ (get (inventory seller) good 0)
+                   (+ (if market-time 0 (get (inventory seller) good 0))
                       (reduce +
                         (map #(get (:chest/inventory %) good 0) stores))))]
     (if (pos? n)
@@ -345,10 +347,52 @@
        :costs (:chest/costs store),
        :total total,
        :available n}
-      {:stock (inventory seller),
-       :costs (:citizen/costs seller {}),
-       :total total,
-       :available (min total (get (inventory seller) good 0))})))
+      (when-not market-time
+        {:stock (inventory seller),
+         :costs (:citizen/costs seller {}),
+         :total total,
+         :available (min total (get (inventory seller) good 0))}))))
+
+(defn negotiating
+  [town]
+  (into #{}
+        (mapcat (fn [{:keys [e v]}]
+                  (when (:next-turn v)
+                    [(:citizen/id (d/entity town e)) (:seller v)])))
+        (d/datoms town :aevt :citizen/action)))
+
+(defn market-decision
+  [town citizen time good quantity]
+  (when (and (pos? quantity)
+             (supplier-profession good)
+             (pos? (goods/pack-space citizen good))
+             (market/present? town citizen time))
+    (let [blocked (:blocked (:citizen/trade-memory citizen) #{})
+          busy (negotiating town)
+          sellers (for [other (citizens town)
+                        :let [id (:citizen/id other)]
+                        :when (and (not (same-household? citizen other))
+                                   (not (busy id))
+                                   (not (contains? blocked [id good]))
+                                   (market/representative? town other time)
+                                   (sale-stock town other good :choose time))]
+                    other)]
+      (when-let [seller (when-not (busy (:citizen/id citizen))
+                          (first (sort-by :citizen/id sellers)))]
+        {:kind :trade,
+         :market? true,
+         :seller (:citizen/id seller),
+         :position (:citizen/position seller),
+         :good good,
+         :wanted quantity,
+         :activity :shopping,
+         :started-ms time}))))
+
+(defn decision
+  [town citizen time good quantity]
+  (or (when (= :market (:kind (:citizen/action citizen)))
+        (market-decision town citizen time good quantity))
+      (shopping-action town citizen time good quantity true)))
 
 (defn- set-action
   [town citizen action]
@@ -406,14 +450,15 @@
          (>= amount (gross-floor source good quantity share rate)))))
 
 (defn- ledger-entry
-  [buyer seller-id {:keys [good quantity turns]} time outcome]
-  {:buyer (:citizen/id buyer),
-   :seller seller-id,
-   :good good,
-   :quantity quantity,
-   :time-ms time,
-   :turns turns,
-   :outcome outcome})
+  [buyer seller-id {:keys [good quantity turns], :as action} time outcome]
+  (cond-> {:buyer (:citizen/id buyer),
+           :seller seller-id,
+           :good good,
+           :quantity quantity,
+           :time-ms time,
+           :turns turns,
+           :outcome outcome}
+    (:market? action) (assoc :market? true)))
 
 (defn cancel-inquiry
   "Retain a conversation cut short by cancellation without revising either price."
@@ -435,10 +480,14 @@
         buyer-purse (household town buyer)
         seller-purse (household town seller)
         source (when (= :accepted outcome)
-                 (sale-stock town seller good (:chest action)))
+                 (sale-stock town
+                             seller
+                             good
+                             (:chest action)
+                             (when (:market? action) time)))
         chest (:chest action)
         fixture (when chest (d/entity town [:place/id chest]))
-        pickup (when (and fixture (= :accepted outcome))
+        pickup (when (and fixture (= :accepted outcome) (not (:market? action)))
                  (homes/collection-position town buyer fixture))
         clearance? (and (= :accepted outcome)
                         (:ordinary-minimum action)
@@ -446,17 +495,26 @@
         sale?
           (and
             (= :accepted outcome)
+            source
+            (or (not (:market? action))
+                (and (market/present? town buyer time)
+                     (market/representative? town seller time)))
             (= chest (:chest source))
-            (or (nil? chest) pickup)
+            (or (:market? action) (nil? chest) pickup)
             (<= quantity (goods/pack-space buyer good))
             buyer-purse
             seller-purse
             (not (same-household? buyer seller))
             (<= amount (:household/coins buyer-purse))
             (<= quantity (:available source))
-            (or
-              (not clearance?)
-              (clearance-valid? town seller source good quantity amount time)))
+            (cond
+              clearance?
+                (clearance-valid? town seller source good quantity amount time)
+              (:market? action)
+                (let [share (tax/revenue-share town seller)]
+                  (and (pos? share)
+                       (>= amount (gross-floor source good quantity share 0))))
+              :else true))
         final-quote (last (filter #(and (= :seller (:side %)) (:coins %))
                             turns))
         quote (when final-quote (/ (:coins final-quote) quantity))
@@ -538,29 +596,37 @@
               (goods/add-stock (inventory buyer) costs good quantity amount)
             [seller-stock seller-costs]
               (goods/remove-stock (:stock source) (:costs source) good quantity)
-            transfers
-              (if chest
-                [{:db/id (:db/id fixture),
-                  :chest/inventory seller-stock,
-                  :chest/costs seller-costs,
-                  :chest/reserved-grams (+ (:chest/reserved-grams fixture 0)
-                                           (* quantity (goods/grams good)))}
-                 {:db/id (:db/id buyer),
-                  :citizen/costs costs,
-                  :citizen/action (merge (select-keys action [:domestic])
-                                         {:kind :collect,
-                                          :chest chest,
-                                          :position pickup,
-                                          :good good,
-                                          :quantity quantity,
-                                          :coins amount}),
-                  :citizen/activity :collecting}]
-                [{:db/id (:db/id buyer),
-                  :citizen/inventory buyer-stock,
-                  :citizen/costs buyer-costs}
-                 {:db/id (:db/id seller),
-                  :citizen/inventory seller-stock,
-                  :citizen/costs seller-costs}])]
+            transfers (cond (and chest (not (:market? action)))
+                              [{:db/id (:db/id fixture),
+                                :chest/inventory seller-stock,
+                                :chest/costs seller-costs,
+                                :chest/reserved-grams
+                                  (+ (:chest/reserved-grams fixture 0)
+                                     (* quantity (goods/grams good)))}
+                               {:db/id (:db/id buyer),
+                                :citizen/costs costs,
+                                :citizen/action (merge (select-keys action
+                                                                    [:domestic])
+                                                       {:kind :collect,
+                                                        :chest chest,
+                                                        :position pickup,
+                                                        :good good,
+                                                        :quantity quantity,
+                                                        :coins amount}),
+                                :citizen/activity :collecting}]
+                            (and chest (:market? action))
+                              [{:db/id (:db/id fixture),
+                                :chest/inventory seller-stock,
+                                :chest/costs seller-costs}
+                               {:db/id (:db/id buyer),
+                                :citizen/inventory buyer-stock,
+                                :citizen/costs buyer-costs}]
+                            :else [{:db/id (:db/id buyer),
+                                    :citizen/inventory buyer-stock,
+                                    :citizen/costs buyer-costs}
+                                   {:db/id (:db/id seller),
+                                    :citizen/inventory seller-stock,
+                                    :citizen/costs seller-costs}])]
         (d/with town
                 (into transaction
                       (concat
@@ -604,12 +670,13 @@
             (recur low middle)))
         low))))
 
-(defn- begin
+(defn- offer
   [town buyer seller action time ceiling-fn]
   (let [action (assoc action :observed-position (:citizen/position seller))
         {:keys [good wanted]} action
         {stock :available, chest :chest, :as source}
-          (sale-stock town seller good :choose)
+          (sale-stock town seller good :choose (when (:market? action) time))
+        stock (or stock 0)
         offered (min wanted stock (goods/pack-space buyer good))
         sell-unit (expected-price seller :sell good)
         buy-unit (expected-price buyer :buy good)
@@ -633,7 +700,7 @@
                                0)))
         quantity
           (if (pos? share) (affordable-quantity minimum-price offered coins) 0)]
-    (cond (not (seller-knows-good? seller good))
+    (cond (and (not (:market? action)) (not (seller-knows-good? seller good)))
             (set-action town
                         buyer
                         (assoc action
@@ -683,6 +750,21 @@
                                 :bid bid
                                 :next-turn (+ time turn-ms)
                                 :turns []))))))
+
+(defn- begin
+  [town buyer seller action time end ceiling-fn]
+  (let [market? (and (market/present? town buyer time)
+                     (market/representative? town seller time))
+        busy (when (or market? (:citizen/market seller) (:citizen/market buyer))
+               (negotiating town))]
+    (if (and busy (or (busy (:citizen/id buyer)) (busy (:citizen/id seller))))
+      [town end]
+      [(offer town
+              buyer
+              seller
+              (cond-> action market? (assoc :market? true))
+              time
+              ceiling-fn) time])))
 
 (defn- respond
   [index planned acceptable? reject?]
@@ -827,27 +909,34 @@
         seen? (and seller-position
                    (<= (navigation/distance buyer-position seller-position) 84)
                    (navigation/direct? room buyer-position seller-position))]
-    (cond (#{:study :experiment-trip} (:kind (:citizen/action seller)))
-            [(miss town buyer action) time]
-          (same-household? buyer seller) [(miss town buyer action) time]
-          (and next-turn (not seen?))
-            [(close-trade town buyer seller action time :lost-contact) time]
-          next-turn
-            (let [action (assoc action :observed-position seller-position)
-                  route (navigation/route room buyer-position seller-position)
-                  moved (if route
-                          (move-towards town
-                                        buyer
-                                        route
-                                        (navigation/approach-distance
-                                          buyer-position
-                                          route
-                                          talking-distance)
-                                        (- stop time))
-                          town)
-                  buyer (d/entity moved (:db/id buyer))]
-              [(cond
-                 (not (in-talking-range? room
+    (cond
+      (and (:market? action)
+           (or (not (market/present? town buyer time))
+               (not (market/representative? town seller time))))
+        [(set-action (cancel-inquiry town buyer action time) buyer nil) time]
+      (and (:market? action) next-turn (>= stop (market/closing-time time)))
+        (let [at (market/closing-time time)]
+          [(set-action (cancel-inquiry town buyer action at) buyer nil) at])
+      (#{:study :experiment-trip} (:kind (:citizen/action seller)))
+        [(miss town buyer action) time]
+      (same-household? buyer seller) [(miss town buyer action) time]
+      (and next-turn (not seen?))
+        [(close-trade town buyer seller action time :lost-contact) time]
+      next-turn
+        (let [action (assoc action :observed-position seller-position)
+              route (navigation/route room buyer-position seller-position)
+              moved (if route
+                      (move-towards town
+                                    buyer
+                                    route
+                                    (navigation/approach-distance
+                                      buyer-position
+                                      route
+                                      talking-distance)
+                                    (- stop time))
+                      town)
+              buyer (d/entity moved (:db/id buyer))]
+          [(cond (not (in-talking-range? room
                                          (:citizen/position buyer)
                                          seller-position))
                    (close-trade moved buyer seller action stop :lost-contact)
@@ -861,13 +950,12 @@
                        :introduction (introduce moved buyer seller)
                        nil (take-turn moved buyer seller action stop)
                        (close-trade moved buyer seller action stop inquiry))))
-               stop])
-          (and seen? (in-talking-range? room buyer-position seller-position))
-            [(begin town buyer seller action time ceiling-fn) time]
-          :else
-            (if-let [other (when-not (:seller action)
+           stop])
+      (and seen? (in-talking-range? room buyer-position seller-position))
+        (begin town buyer seller action time end ceiling-fn)
+      :else (if-let [other (when-not (:seller action)
                              (nearby-contact town room buyer action time))]
-              [(begin town buyer other action time ceiling-fn) time]
+              (begin town buyer other action time end ceiling-fn)
               (let [destination (if seen? seller-position position)
                     stop-distance (if seen? talking-distance 0)
                     route (navigation/route room buyer-position destination)

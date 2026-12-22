@@ -5,6 +5,7 @@
             [learning-lord.town.farming :as farming]
             [learning-lord.town.household :as household]
             [learning-lord.town.memory :as memory]
+            [learning-lord.town.market :as market]
             [learning-lord.town.land :as land]))
 
 (declare initial-land-grants)
@@ -205,7 +206,8 @@
                          :citizen/activity :seeking-water)))]
           (if (= scenario :households)
             (let [town (household/install (d/db-with town
-                                                     [(assoc clay-deposit
+                                                     [market/square
+                                                      (assoc clay-deposit
                                                         :place/position
                                                           (:clay layout))]))
                   town (d/db-with

@@ -113,13 +113,7 @@
              (drawing? citizen)
              (#{:breakfast :study :experiment-trip} (:kind action))))))
 
-(defn negotiating
-  [town]
-  (into #{}
-        (mapcat (fn [{:keys [e v]}]
-                  (when (:next-turn v)
-                    [(:citizen/id (d/entity town e)) (:seller v)])))
-        (d/datoms town :aevt :citizen/action)))
+(def negotiating trade/negotiating)
 
 (defn first-contact
   "Return the first negotiation that interrupts a conversation in this slice."

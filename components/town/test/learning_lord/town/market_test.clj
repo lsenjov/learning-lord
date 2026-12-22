@@ -1,0 +1,224 @@
+(ns learning-lord.town.market-test
+  (:require [clojure.test :refer [deftest is]]
+            [datascript.core :as d]
+            [learning-lord.town.household :as homes]
+            [learning-lord.town.market :as market]
+            [learning-lord.town.simulation :as sim]
+            [learning-lord.town.trade :as trade]))
+
+(def open 7200000)
+(def close 14400000)
+
+(defn- person [db id] (d/entity db [:citizen/id id]))
+
+(deftest a-public-square-with-discoverable-hours
+  (let [db (sim/initial-town)
+        square (first (filter #(= :market-square (:id %)) (sim/places db)))]
+    (is (= [576.0 550.0] (:position square)))
+    (is (= [8 10] (:hours square)))
+    (is (= square
+           (get-in (person db :alice)
+                   [:citizen/discovered-places :market-square])))
+    (is (nil? (get-in (person db :agnes)
+                      [:citizen/discovered-places :market-square])))
+    (is (= square
+           (get-in (sim/sight db (:position square) (person db :agnes))
+                   [:citizen/discovered-places :market-square])))
+    (is (nil? (d/entity (sim/initial-town :economy)
+                        [:place/id :market-square])))))
+
+(deftest one-representative-without-demand
+  (let [db (sim/initial-town)
+        choose (fn [db id time]
+                 (market/nomination db
+                                    (person db id)
+                                    time
+                                    (fn [_ p _]
+                                      (if (= :hugh (:citizen/id p)) 1 2))
+                                    (constantly true)))
+        target (choose db :hugh open)
+        trip (market/depart db (person db :hugh) target open)
+        arrived (d/db-with trip
+                           [{:citizen/id :hugh,
+                             :citizen/position (:position target)}])]
+    (is (nil? (choose db :alice open)))
+    (doseq [busy [{:citizen/idle-until-ms close}
+                  {:citizen/stopped-to-talk? true}]]
+      (is (:representative? (choose (d/db-with db
+                                               [(assoc busy :citizen/id :hugh)])
+                                    :alice
+                                    open))))
+    (is (nil? (choose db :hugh 0)))
+    (is (nil? (choose db :hugh (dec close))))
+    (is (nil? (choose db :will open)))
+    (is (nil? (choose trip :alice open)))
+    (let [interrupted (market/leave trip (person trip :hugh))]
+      (is (:representative? (choose interrupted :alice open))))
+    (is (nil?
+          (choose (market/leave arrived (person arrived :hugh)) :alice open)))
+    (is (not (market/present? trip (person trip :hugh) open)))
+    (is (market/representative? arrived (person arrived :hugh) open))
+    (is (not (market/representative? arrived (person arrived :hugh) close)))
+    (is (empty? (trade/ledger arrived)))))
+
+(defn- attending
+  [time]
+  (let [db (sim/initial-town)
+        p (person db :edith)
+        db (d/db-with
+             db
+             (into [{:town/id :town, :town/time-ms time}]
+                   (for [{:keys [e]} (d/datoms db :aevt :citizen/id)]
+                     (if (= e (:db/id p))
+                       {:db/id e,
+                        :citizen/position (:place/position market/square),
+                        :citizen/hydration [900 time]}
+                       {:db/id e, :citizen/idle-until-ms (+ close 100000)}))))]
+    (market/depart db
+                   (person db :edith)
+                   (market/nomination db
+                                      (person db :edith)
+                                      time
+                                      (constantly 0)
+                                      (constantly true))
+                   time)))
+
+(deftest a-visit-ends-at-closing-or-when-thirsty
+  (let [db (attending (- close 2000))
+        waiting (sim/advance db 1000)
+        thirsty (d/db-with waiting
+                           [{:citizen/id :edith,
+                             :citizen/hydration [300 (- close 1000)]}])
+        after (sim/advance db 4000)]
+    (is (= :at-market (:citizen/activity (person waiting :edith))))
+    (is (nil? (:citizen/market (person after :edith))))
+    (is (nil? (:citizen/market (person (sim/advance thirsty 999) :edith))))
+    (is (empty? (trade/ledger after)))))
+
+(defn- with-stall
+  [db id good n]
+  (let [chest (first (homes/stores db (person db id)))]
+    (d/db-with
+      db
+      [{:db/id (:db/id chest), :chest/inventory {good n}, :chest/costs {good 1}}
+       {:citizen/id id,
+        :citizen/market {:day 1, :representative? true},
+        :citizen/position [576.0 550.0],
+        :citizen/activity :at-market,
+        :citizen/action (assoc (market/wait-action open) :started-ms open),
+        :citizen/hydration [900 open]}])))
+
+(defn- buy
+  [db buyer good quantity]
+  (let [action (trade/market-decision db
+                                      (person db buyer)
+                                      (sim/time-ms db)
+                                      good
+                                      quantity)]
+    (-> db
+        (d/db-with [{:citizen/id buyer,
+                     :citizen/action action,
+                     :citizen/activity :shopping}])
+        (sim/advance 60000))))
+
+(deftest sell-buy-and-talk-during-one-visit
+  (let [initial (sim/initial-town)
+        db (-> initial
+               (d/db-with (cons {:town/id :town, :town/time-ms open}
+                                (for [{:keys [e v]}
+                                        (d/datoms initial :aevt :citizen/id)
+                                      :when (not (#{:edith :alice :joan} v))]
+                                  {:db/id e, :citizen/idle-until-ms close})))
+               (with-stall :alice :cloth 4)
+               (with-stall :joan :flax 4000)
+               (with-stall :edith :garment 2)
+               (d/db-with [{:citizen/id :edith,
+                            :citizen/trade-memory
+                              {:expected {:buy {:cloth {:quantity 1,
+                                                        :coins 70}}}}}])
+               (buy :edith :cloth 1)
+               (buy :alice :flax 1000))
+        later (sim/advance db 600000)
+        alice (person later :alice)]
+    (is (= [[:alice :edith :cloth :accepted true]
+            [:joan :alice :flax :accepted true]]
+           (mapv (juxt :seller :buyer :good :outcome :market?)
+             (trade/ledger db))))
+    (is (= 1000 (get-in (person db :alice) [:citizen/inventory :flax])))
+    (is (= 1 (get-in (person db :edith) [:citizen/inventory :cloth])))
+    (is (market/representative? later alice (sim/time-ms later)))
+    (is (some #(and (= :market-square
+                       (get-in % [:conversation/location :landmark]))
+                    (seq (:conversation/turns %)))
+              (:conversation/_members alice)))))
+
+(deftest an-urgent-need-preempts-the-final-turn
+  (let [db (-> (sim/initial-town)
+               (with-stall :alice :cloth 5)
+               (with-stall :edith :garment 2))
+        order (trade/market-decision db (person db :edith) open :cloth 1)
+        [started]
+          (trade/step db (person db :edith) order open open (constantly 1000))
+        action (assoc (:citizen/action (person started :edith))
+                 :turns [{:side :seller, :coins 1}]
+                 :next-turn (+ open 900))]
+    (doseq [id [:alice :edith]]
+      (let [thirsty (d/db-with started
+                               [{:citizen/id id,
+                                 :citizen/hydration [300 (+ open 500)]}])
+            [after at] (#'sim/market-trade-step
+                        thirsty
+                        (person thirsty :edith)
+                        action
+                        open
+                        (+ open 1000))]
+        (is (= (+ open 500) at))
+        (is (= :cancelled (:outcome (peek (trade/ledger after)))))
+        (is (= 5
+               (:cloth (homes/storage-total after
+                                            (person after :alice)
+                                            :chest/inventory))))))))
+
+(deftest a-provisioner-can-find-a-new-supplier-at-the-square
+  (let [db (-> (sim/initial-town)
+               (with-stall :edith :cloth 2)
+               (with-stall :alice :potatoes 4000)
+               (d/db-with
+                 [{:citizen/id :edith,
+                   :citizen/discovered-places {},
+                   :citizen/trade-memory {:people {:alice {:goods #{:cloth}}}},
+                   :citizen/inventory {:roots 600}}
+                  {:household/id :edith, :household/restocking? true}]))
+        buyer (person db :edith)
+        action (trade/decision db buyer open :potatoes 1000)]
+    (is (#'sim/provisioning? db buyer open))
+    (is (= [:alice :potatoes true] ((juxt :seller :good :market?) action)))))
+
+(deftest an-accepted-offer-before-closing-survives-a-long-step
+  (let [start (- close 900)
+        initial (sim/initial-town)
+        db (-> initial
+               (d/db-with
+                 (cons {:town/id :town, :town/time-ms start}
+                       (for [{:keys [e v]} (d/datoms initial :aevt :citizen/id)
+                             :when (not (#{:alice :edith} v))]
+                         {:db/id e, :citizen/idle-until-ms (+ close 10000)})))
+               (with-stall :alice :cloth 5)
+               (with-stall :edith :garment 2))
+        buyer (person db :edith)
+        order (trade/market-decision db buyer start :cloth 1)
+        [started] (trade/step db buyer order start start (constantly 1000))
+        action (assoc (:citizen/action (person started :edith))
+                 :turns [{:side :seller, :coins 60}]
+                 :buy-baseline 70)
+        result (fn [delay]
+                 (let [db (d/db-with started
+                                     [{:citizen/id :edith,
+                                       :citizen/action (assoc action
+                                                         :next-turn
+                                                           (+ start delay))}])]
+                   ((juxt :time-ms :outcome)
+                     (peek (trade/ledger (sim/advance db 1000))))))]
+    (is (= [(+ start 500) :accepted] (result 500)))
+    (is (= [close :cancelled] (result 900)))
+    (is (= [close :cancelled] (result 1500)))))

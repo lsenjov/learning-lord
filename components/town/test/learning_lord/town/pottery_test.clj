@@ -20,7 +20,8 @@
                {:db/id e, :citizen/wake-ms 50000000})))
 
 (deftest the-potter-digs-gathers-fires-and-equips-the-household
-  (let [base (pause-others (settle) #{potter})
+  (let [base (d/db-with (pause-others (settle) #{potter})
+                        [[:db/retractEntity [:place/id :market-square]]])
         kiln (d/entity base [:place/id :settlement-1-kiln])
         p (person base potter)
         db (d/db-with base

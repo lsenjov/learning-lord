@@ -255,6 +255,12 @@
     (case kind
       :home (sprite g (@terrain 5) x y (max 44 (* scale 8)))
       :field (field g x y scale crop)
+      :market-square
+        (let [r (max 3 (int (* scale 4)))]
+          (.setColor g (Color. 196 176 142))
+          (.fillRect g (int (- x r)) (int (- y r)) (* 2 r) (* 2 r))
+          (.setColor g ink)
+          (.drawRect g (int (- x r)) (int (- y r)) (* 2 r) (* 2 r)))
       :forest (woodland g x y size)
       :tree (sprite g (@terrain 0) x y size)
       :well (sprite g (@terrain (if has-water? 1 2)) x y size)
@@ -286,8 +292,10 @@
                                    (int (* size 0.7))))
       nil)
     (when (and (>= scale 1)
-               (#{:forest :well :sawbench :kiln :clay-deposit} kind))
+               (#{:market-square :forest :well :sawbench :kiln :clay-deposit}
+                kind))
       (let [label (case kind
+                    :market-square "Market square"
                     :forest "Woodland"
                     :well (if has-water? "Well" "Dry well")
                     :sawbench "Sawbench"
