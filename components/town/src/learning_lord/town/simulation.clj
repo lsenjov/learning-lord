@@ -267,7 +267,8 @@
 
 (defn- urgent?
   [town citizen time]
-  (or (>= time (thirst-time citizen time))
+  (or (and (not (water/waiting? (:citizen/action citizen)))
+           (>= time (thirst-time citizen time)))
       (>= time (energy-deadline town citizen))
       (>= time (sleep-deadline citizen time))))
 
@@ -315,7 +316,9 @@
 
 (defn- walking-ms
   [distance]
-  (long (Math/ceil (* 1000.0 (/ distance walking-speed)))))
+  ;; Match navigation/walk's tolerance so rounding across ticks cannot swap
+  ;; turns.
+  (long (Math/ceil (* 1000.0 (/ (- distance 1e-9) walking-speed)))))
 
 (defn- travel-ms
   [room from to]
@@ -579,6 +582,95 @@
                  (= position (:place/position place)))
         place))))
 
+(defn- join-well
+  [town citizen {:keys [well], :as action} time]
+  (let [permitted? (water/permitted-well? town citizen well)
+        wet? (and permitted? (true? (:well/has-water? (place-at town well))))
+        id (:db/id citizen)]
+    (d/db-with town
+               (cond-> [(if wet?
+                          [:db/add id :citizen/action
+                           (assoc action :queued-ms time)]
+                          [:db/retract id :citizen/action])]
+                 (and wet? (= :drink (:kind action)))
+                   (conj [:db/add id :citizen/activity :seeking-water])
+                 permitted? (conj (inspection (:citizen/id citizen)
+                                              (assoc well :has-water? wet?)
+                                              time))))))
+
+(defn- draws
+  [town]
+  (filter (comp water/draw? :v) (d/datoms town :aevt :citizen/action)))
+
+(defn- release-invalid-draws
+  [town time]
+  (reduce
+    (fn [db {:keys [e v]}]
+      (let [citizen (d/entity db e)
+            well (:well v)
+            present? (and (= (:citizen/position citizen) (:position well))
+                          (water/permitted-well? db citizen well))
+            dry? (and present? (not (:well/has-water? (place-at db well))))]
+        (if (or (not present?)
+                dry?
+                (:citizen/wake-ms citizen)
+                (and (= :water-run (:kind v))
+                     (not (:household/jug? (household/purse db citizen)))))
+          (d/db-with db
+                     (cond-> [[:db/retract e :citizen/action]]
+                       dry? (conj (inspection (:citizen/id citizen)
+                                              (assoc well :has-water? false)
+                                              time))))
+          db)))
+    town
+    (draws town)))
+
+(defn- start-draw
+  [town {:keys [e v]} time]
+  (let [citizen (d/entity town e)
+        duration (case (:kind v)
+                   :drink water/drink-ms
+                   :water-run water/jug-ms
+                   :farm (skills/farm-ms citizen :water))
+        db (update-citizen town
+                           citizen
+                           {:citizen/action (assoc v
+                                              :complete-ms (+ time duration))})]
+    (or (skills/sync-practice db (d/entity db e) time) db)))
+
+(defn- start-draws
+  [town time]
+  (let [order (fn [{:keys [e v]}] [(:queued-ms v)
+                                   (:citizen/id (d/entity town e))])]
+    (reduce (fn [db line]
+              (if (some #(get-in % [:v :complete-ms]) line)
+                db
+                (start-draw db (first (sort-by order line)) time)))
+      town
+      (vals (group-by #(get-in % [:v :well :id]) (draws town))))))
+
+(defn- draw-step
+  [town citizen {:keys [kind complete-ms home], :as action} end]
+  (if (and complete-ms (<= complete-ms end))
+    (let [next-action (dissoc action :queued-ms :complete-ms)
+          id (:db/id citizen)]
+      [(case kind
+         :drink (d/db-with town
+                           [[:db/retract id :citizen/action]
+                            [:db/add id :citizen/hydration
+                             [full-water-ml complete-ms]]])
+         :water-run (update-citizen town
+                                    citizen
+                                    {:citizen/action (assoc next-action
+                                                       :stage :full
+                                                       :position home)})
+         :farm (update-citizen town
+                               citizen
+                               {:citizen/action (assoc next-action
+                                                  :stage :deliver)}))
+       complete-ms])
+    [town end]))
+
 (defn- arrive
   [town citizen target time]
   (let [{:citizen/keys [id position]} citizen
@@ -593,12 +685,10 @@
                                                  drink-ml)}
                          {:db/id (:db/id citizen),
                           :citizen/hydration [full-water-ml time]}]))
-      :well (let [wet? (true? (:well/has-water? place))]
-              (d/db-with
-                town
-                (cond-> [(inspection id (assoc target :has-water? wet?) time)]
-                  wet? (conj [:db/add (:db/id citizen) :citizen/hydration
-                              [full-water-ml time]]))))
+      :well (join-well town
+                       citizen
+                       {:kind :drink, :well target, :started-ms time}
+                       time)
       :forest (update-citizen town
                               citizen
                               {:citizen/activity :foraging,
@@ -669,19 +759,7 @@
                  db) until])
           (= stage :collect)
             [(d/db-with town [(next-leg :fill (:position well))]) time]
-          (= stage :fill)
-            (let [permitted? (water/permitted-well? town citizen well)
-                  wet? (and permitted?
-                            (true? (:well/has-water? (place-at town well))))]
-              [(d/db-with town
-                          (cond-> [(next-leg (if wet? :full :empty) home)]
-                            permitted? (conj (inspection (:citizen/id citizen)
-                                                         (assoc well
-                                                           :has-water? wet?)
-                                                         time))
-                            (and wet? (>= time (thirst-time citizen time)))
-                              (conj [:db/add id :citizen/hydration
-                                     [full-water-ml time]]))) time])
+          (= stage :fill) [(join-well town citizen action time) time]
           :else [(d/db-with town
                             (cond-> [clear]
                               (= stage :full) (conj [:db/add (:db/id purse)
@@ -696,50 +774,34 @@
         clear-action
           #(d/db-with % [[:db/retract (:db/id citizen) :citizen/action]])
         change-action #(update-citizen %1 citizen {:citizen/action %2})]
-    (cond
-      complete-ms (if (> complete-ms end)
-                    [town end]
-                    (if (= stage :fill)
-                      [(change-action town
-                                      (dissoc (assoc action :stage :deliver)
-                                        :complete-ms)) complete-ms]
-                      [(farming/finish town citizen action complete-ms)
-                       complete-ms]))
-      (and (= job :water) (nil? stage))
-        (if (= here (:position well))
-          (let [live-well (well-at town citizen)
-                town (if live-well
-                       (d/db-with
-                         town
-                         [(inspection (:citizen/id citizen) live-well time)])
-                       (update-citizen town citizen (sight town here citizen)))]
-            [(if (:has-water? live-well)
-               (change-action town
-                              (assoc action
-                                :stage :fill
-                                :complete-ms (+ time
-                                                (skills/farm-ms citizen job))))
-               (clear-action town)) time])
-          (if (< time end)
-            (move-towards town citizen (:position well) time end)
-            [town end]))
-      (not= here position) (if (< time end)
-                             (move-towards town citizen position time end)
-                             [town end])
-      :else (let [town (farming/remember town citizen field time)
-                  state (farming/project (:field/state field) time)]
-              [(if (and (not= job :inspect) (farming/possible? state job))
-                 (let [action (assoc action
-                                :complete-ms (+ time
-                                                (skills/farm-ms citizen job)))]
-                   (if (= :sow job)
-                     (update-citizen town
-                                     citizen
-                                     {:citizen/action action,
-                                      :citizen/plantings
-                                        (inc (:citizen/plantings citizen 0))})
-                     (change-action town action)))
-                 (clear-action town)) time]))))
+    (cond complete-ms (if (> complete-ms end)
+                        [town end]
+                        [(farming/finish town citizen action complete-ms)
+                         complete-ms])
+          (and (= job :water) (nil? stage))
+            (if (= here (:position well))
+              [(join-well town citizen (assoc action :stage :fill) time) time]
+              (if (< time end)
+                (move-towards town citizen (:position well) time end)
+                [town end]))
+          (not= here position) (if (< time end)
+                                 (move-towards town citizen position time end)
+                                 [town end])
+          :else (let [town (farming/remember town citizen field time)
+                      state (farming/project (:field/state field) time)]
+                  [(if (and (not= job :inspect) (farming/possible? state job))
+                     (let [action (assoc action
+                                    :complete-ms
+                                      (+ time (skills/farm-ms citizen job)))]
+                       (if (= :sow job)
+                         (update-citizen town
+                                         citizen
+                                         {:citizen/action action,
+                                          :citizen/plantings
+                                            (inc (:citizen/plantings citizen
+                                                                     0))})
+                         (change-action town action)))
+                     (clear-action town)) time]))))
 
 (defn- gather
   [town members time {:keys [walks], :as plan}]
@@ -922,7 +984,8 @@
                :personal)
       :idle (if blocked-reason :blocked :idle)
       (:farm :craft :build-bed :build-object)
-        (cond waiting-for-site? :blocked
+        (cond (or waiting-for-site? (water/waiting? (:citizen/action citizen)))
+                :blocked
               complete-ms :production
               (and (= :craft activity) (= position (:citizen/position citizen)))
                 :blocked
@@ -1048,7 +1111,8 @@
           (track-time town citizen time end :talking)
         action
           (let [[next-town next-time]
-                  (case (:kind action)
+                  (case (if (water/draw? action) :draw (:kind action))
+                    :draw (draw-step town citizen action end)
                     :experiment-trip (instruction/approach
                                        town
                                        citizen
@@ -1257,6 +1321,17 @@
 (defn- advance-to-event
   [town citizens start end active]
   (let [contact #(when (seq active) (conversation/first-contact % start))
+        ;; A draw can start only after all arrivals at that instant are
+        ;; known.
+        arrival (fn [snapshot]
+                  (first (sort (for [{:keys [e v]} (draws snapshot)
+                                     :let [at (:queued-ms v)]
+                                     :when (and at
+                                                (not= at
+                                                      (:queued-ms
+                                                        (:citizen/action
+                                                          (d/entity town e)))))]
+                                 at))))
         walk (fn [stop]
                (reduce #(advance-citizen %1 %2 start stop)
                  (schedule-breakfasts town start stop)
@@ -1270,9 +1345,11 @@
     (loop [stop end]
       (let [snapshot (walk stop)
             pending (arrivals snapshot)
-            earliest (if-let [meeting (contact snapshot)]
-                       (min meeting (:v (first pending) stop))
-                       (:v (first pending)))
+            earliest (some->> [(:v (first pending)) (contact snapshot)
+                               (arrival snapshot)]
+                              (keep identity)
+                              seq
+                              (apply min))
             serving (reduce (fn [boundary {:keys [v]}]
                               (min boundary (:serve-ms v)))
                       stop
@@ -1284,7 +1361,9 @@
               :else
                 (let [snapshot-at-start (walk start)
                       immediate (arrivals snapshot-at-start)]
-                  (if (or (seq immediate) (contact snapshot-at-start))
+                  (if (or (seq immediate)
+                          (contact snapshot-at-start)
+                          (arrival snapshot-at-start))
                     [(commit-sleep-arrivals snapshot-at-start immediate) start]
                     ;; An action can resolve differently when its slice
                     ;; shrinks.
@@ -1299,7 +1378,9 @@
                                    start
                                    urgent?
                                    economy/craft-location)
-        end (instruction/deadline town start end)
+        end (reduce (fn [limit {:keys [v]}] (min limit (:complete-ms v limit)))
+              (instruction/deadline town start end)
+              (draws town))
         active (conversation/active town)
         ;; Walkers can leave earshot between fast-forward steps.
         end (if (some #(get-in % [:v :walking?]) active)
@@ -1307,16 +1388,26 @@
               end)
         end (conversation/deadline town active start end false next-decision)
         [snapshot stop] (advance-to-event town citizens start end active)
-        served (instruction/finish (serve-breakfasts snapshot stop) stop)]
-    [(cond-> (if (> stop start)
+        midnight? (and (> stop start) (zero? (mod (civil-time-ms stop) day-ms)))
+        ;; Midnight defers decisions until rates are published. Collect
+        ;; those arrivals at the same instant before breaking any ties.
+        served (cond-> (instruction/finish (serve-breakfasts snapshot stop)
+                                           stop)
+                 (not midnight?) (start-draws stop))
+        town (if (and (> stop start) (not midnight?))
                (conversation/advance served active stop urgent?)
                (conversation/progress-active served active stop urgent?))
-       (and (> stop start) (zero? (mod (civil-time-ms stop) day-ms)))
-         (-> (commitments/expire stop)
-             (workload/finish-day stop)
-             (growth/finish-day stop)
-             (tax/finish-day (dec (calendar-day stop)))
-             (report/finish-day stop))) stop]))
+        town (cond-> town
+               midnight? (-> (commitments/expire stop)
+                             (workload/finish-day stop)
+                             (growth/finish-day stop)
+                             (tax/finish-day (dec (calendar-day stop)))
+                             (report/finish-day stop)))]
+    (if midnight?
+      ;; Offer new conversations only once the next drawer is known.
+      (let [[settled _] (advance-slice town citizens stop stop)]
+        [(conversation/advance settled [] stop urgent?) stop])
+      [town stop])))
 
 (defn- migrate-food
   [town citizens start]
@@ -1442,6 +1533,8 @@
                     (household/migrate-furniture-grid citizens)
                     (migrate-citizens citizens start)
                     (migrate-food citizens start)
+                    (release-invalid-draws start)
+                    (start-draws start)
                     ;; Direct town edits can interrupt a conversation
                     ;; before either participant spends another tick
                     ;; talking.

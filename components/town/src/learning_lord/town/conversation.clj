@@ -11,7 +11,8 @@
             [learning-lord.town.navigation :as navigation]
             [learning-lord.town.questions :as questions]
             [learning-lord.town.speech :as speech]
-            [learning-lord.town.trade :as trade]))
+            [learning-lord.town.trade :as trade]
+            [learning-lord.town.water :as water]))
 
 (def ^:private cooldown-ms 3600000)
 (def ^:private opportunity-ms 10000)
@@ -96,14 +97,21 @@
         other others]
     [person other]))
 
+(defn- drawing?
+  [citizen]
+  (let [action (:citizen/action citizen)]
+    (and (:complete-ms action) (water/draw? action))))
+
 (defn- available?
   [citizen]
-  (not (or (:citizen/wake-ms citizen)
-           (:citizen/conversation citizen)
-           (#{:sleeping :seeking-water :seeking-food}
-            (:citizen/activity citizen))
-           (#{:breakfast :study :experiment-trip}
-            (:kind (:citizen/action citizen))))))
+  (let [action (:citizen/action citizen)
+        activity (:citizen/activity citizen)]
+    (not (or (:citizen/wake-ms citizen)
+             (:citizen/conversation citizen)
+             (#{:sleeping :seeking-food} activity)
+             (and (= :seeking-water activity) (not (water/waiting? action)))
+             (drawing? citizen)
+             (#{:breakfast :study :experiment-trip} (:kind action))))))
 
 (defn negotiating
   [town]
@@ -143,7 +151,8 @@
 
 (defn- walking?
   [citizen]
-  (and (not (:citizen/foraging citizen))
+  (and (not (water/waiting? (:citizen/action citizen)))
+       (not (:citizen/foraging citizen))
        (not (:citizen/idle-until-ms citizen))
        (not (:complete-ms (:citizen/action citizen)))))
 
@@ -359,7 +368,9 @@
     ;; A scheduled activity can finish at the same instant as a full turn.
     (cond (and (= due-ms time)
                (or (nil? reason)
-                   (and (= until-ms time) (#{:breakfast :activity} reason))))
+                   (and (= until-ms time) (#{:breakfast :activity} reason))
+                   (and (#{:urgent :activity} reason)
+                        (some drawing? citizens))))
             (complete town record citizens time reason)
           reason (finish town record citizens time reason)
           :else town)))

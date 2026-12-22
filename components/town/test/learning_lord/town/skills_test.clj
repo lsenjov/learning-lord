@@ -132,10 +132,14 @@
              [:edith {:kind :craft, :good :garment} :sewing]
              [:agnes {:kind :craft, :good :logs} :felling]
              [:agnes {:kind :craft, :good :planks} :sawing]]]
-    (let [db (d/db-with (town/initial-town)
-                        [{:citizen/id id,
-                          :citizen/action (assoc action :complete-ms 5000)}])
-          working (town/advance db 1000)]
+    (let [db (town/initial-town)
+          well (when (= :fill (:stage action))
+                 (first (filter #(= :well (:kind %)) (town/places db))))
+          worker (cond-> {:citizen/id id,
+                          :citizen/action (assoc action :complete-ms 5000)}
+                   well (assoc :citizen/position (:position well))
+                   well (assoc-in [:citizen/action :well] well))
+          working (town/advance (d/db-with db [worker]) 1000)]
       (is (= 1000 (:pending-ms (skill working id subject))) [id action])))
   (doseq [action
             [{:kind :trade, :complete-ms 3000}

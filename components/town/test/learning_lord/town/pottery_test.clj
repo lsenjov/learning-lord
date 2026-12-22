@@ -80,7 +80,8 @@
 (deftest one-resident-fetches-and-everyone-can-drink-at-home
   (let [db (jug-home 0)
         walking (town/advance db 10000)
-        returning (town/advance walking 50000)
+        filling (town/advance walking 50000)
+        returning (town/advance filling 120000)
         filled (town/advance returning 80000)
         drinks (town/advance (-> (jug-home 3000)
                                  (town/make-thirsty :alice)
@@ -94,6 +95,7 @@
            (count (filter #(= :water-run
                               (:kind (:citizen/action (person walking %))))
                     [:alice :hugh]))))
+    (is (= 0 (:household/water-ml (house filling :alice))))
     (is (= 0 (:household/water-ml (house returning :alice))))
     (is (= 3000 (:household/water-ml (house filled :alice))))
     (is (= 1800 (:household/water-ml (house drinks :alice))))

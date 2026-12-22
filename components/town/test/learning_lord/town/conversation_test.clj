@@ -280,3 +280,44 @@
            (get-in (person fast :joan) [:citizen/report-time :category])))
     (is (not= (:citizen/position (person db :joan))
               (:citizen/position (person fast :joan))))))
+
+(deftest a-thirsty-waiter-can-talk-until-the-well-is-free
+  (let [db (together)
+        well (first (filter #(= :chapel-well (:id %)) (town/places db)))
+        spot (:position well)
+        ready (d/db-with db
+                         [{:town/id :town, :town/time-ms 20000}
+                          {:citizen/id :hugh,
+                           :citizen/position spot,
+                           :citizen/hydration [300 0],
+                           :citizen/activity :seeking-water,
+                           :citizen/action {:kind :drink,
+                                            :well well,
+                                            :queued-ms 15000,
+                                            :complete-ms 75000}}
+                          {:citizen/id :will, :citizen/position spot}
+                          [:db/retract [:citizen/id :joan]
+                           :citizen/idle-until-ms]
+                          {:citizen/id :joan,
+                           :citizen/position spot,
+                           :citizen/hydration [300 0],
+                           :citizen/activity :seeking-water,
+                           :citizen/action
+                             {:kind :drink, :well well, :queued-ms 20000}}])
+        talking (town/advance ready 50000)
+        drawing (town/advance talking 5000)
+        on-turn (town/advance (d/db-with
+                                ready
+                                [[:db/add [:citizen/id :hugh] :citizen/action
+                                  (assoc (:citizen/action (person ready :hugh))
+                                    :queued-ms 10000
+                                    :complete-ms 70000)]])
+                              50000)]
+    (is (= :ongoing (:status (detail talking))))
+    (is (= [70000] (mapv :time-ms (:turns (detail talking)))))
+    (is (= 75000 (:end-ms (detail drawing))))
+    (is (= 70000 (:end-ms (detail on-turn))))
+    (is (= [70000] (mapv :time-ms (:turns (detail on-turn)))))
+    (is (= 135000
+           (get-in (person drawing :joan) [:citizen/action :complete-ms])))
+    (is (nil? (:citizen/action (person drawing :will))))))

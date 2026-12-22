@@ -244,16 +244,12 @@
     :water (when (knowledge/known? person :water)
              (when-let [home (household/home-point town person)]
                (when-let [well (water/target town person home)]
-                 (let [room (household/room-geometry town)]
-                   {:hours
-                      (/ (+ (navigation/path-distance room
-                                                      (:citizen/position person)
-                                                      home)
-                            (* 2
-                               (navigation/path-distance room
-                                                         home
-                                                         (:position well))))
-                         (* 1.4 3600))}))))
+                 (let [room (household/room-geometry town)
+                       walk (partial navigation/path-distance room)
+                       metres (+ (walk (:citizen/position person) home)
+                                 (* 2 (walk home (:position well))))]
+                   {:hours (+ (/ metres (* 1.4 3600))
+                              (/ water/jug-ms 3600000))}))))
     :food (food-route town person time)
     (when-let [{:keys [action hours expenses]}
                  (supply-choice town person spec time :bid)]

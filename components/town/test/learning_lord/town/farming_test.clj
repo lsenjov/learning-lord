@@ -119,3 +119,49 @@
     (is (= :harvest (:job (action (start 19000)))))
     (is (= :joan-chest (:chest (action full))))
     (is (= :harvest (:job (action (town/advance full 60000)))))))
+
+(deftest irrigation-practice-excludes-waiting-and-walking
+  (let [db (town/initial-town)
+        well (first (filter #(= :chapel-well (:id %)) (town/places db)))
+        [x y] (:position well)
+        plot [(+ x 7) y]
+        field [:place/id :joan-section-1]
+        joan #(d/entity % [:citizen/id :joan])
+        ready (d/db-with
+                db
+                (concat
+                  (for [{:keys [e v]} (d/datoms db :aevt :citizen/id)
+                        :when (not (#{:alice :joan} v))]
+                    {:db/id e, :citizen/wake-ms 10000000})
+                  [{:db/id field,
+                    :place/position plot,
+                    :field/state
+                      {:crop :flax, :at 0, :growth 0, :water 0, :weeded? false}}
+                   {:citizen/id :joan,
+                    :citizen/position [(inc x) y],
+                    :citizen/hydration [900 0],
+                    :citizen/activity :farming,
+                    :citizen/action {:kind :farm,
+                                     :job :water,
+                                     :section :joan-section-1,
+                                     :started-ms 0,
+                                     :well well,
+                                     :position plot}}
+                   {:citizen/id :alice,
+                    :citizen/position [(+ x 0.5) y],
+                    :citizen/discovered-places {:chapel-well well}}]))
+        waiting (town/advance ready 1000)
+        filling (town/advance waiting 59358)
+        delivered (town/advance filling 605000)
+        state (:field/state (d/entity delivered field))
+        practice (map :v (d/datoms delivered :aevt :practice/data))]
+    (is (= 715 (get-in (joan waiting) [:citizen/action :queued-ms])))
+    (is (= :blocked (get-in (joan waiting) [:citizen/report-time :category])))
+    (is (nil? (:citizen/practice (joan waiting))))
+    (is (= 60358 (get-in (joan filling) [:citizen/practice :start-ms])))
+    (is (= 360358 (get-in (joan filling) [:citizen/action :complete-ms])))
+    (is (= farm/load-ms (:water state)))
+    (is (= 665358 (:labour-ms state)))
+    (is (= [[:fill 300000] [:water 300000]]
+           (mapv (juxt :activity :duration-ms)
+             (filter #(= :irrigation (:skill %)) practice))))))

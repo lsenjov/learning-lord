@@ -8,6 +8,8 @@
             [learning-lord.town.household :as household]
             [learning-lord.town.questions :as questions]
             [learning-lord.town.learning :as learning]
+            [learning-lord.town.navigation :as navigation]
+            [learning-lord.town.water :as water]
             [learning-lord.town.planning :as planning]))
 
 (defn person [db id] (d/entity db [:citizen/id id]))
@@ -38,6 +40,17 @@
     (is (= :water (:goal (:spec volunteer))))
     (is (= :hugh (:owner volunteer)))
     (is (= :alice (:owner (planning/topic no-well (pair no-well) 0))))))
+
+(deftest a-water-refill-estimate-includes-the-jug-fill-time
+  (let [db (dry-home)
+        alice (person db :alice)
+        home (household/home-point db alice)
+        well (water/target db alice home)
+        room (household/room-geometry db)
+        metres (+ (navigation/path-distance room (:citizen/position alice) home)
+                  (* 2 (navigation/path-distance room home (:position well))))
+        estimate (#'planning/estimate db alice {:goal :water} 0)]
+    (is (= (+ (/ metres (* 1.4 3600)) 1/30) (:hours estimate)))))
 
 (deftest a-known-food-supplier-beats-an-uncertain-search
   (let [db (d/db-with (dry-home)

@@ -242,9 +242,9 @@
     (let [[nx ny] (:position (peasant first-step :joan))]
       (is (< (abs (- nx (- x 2.916))) 1e-9))
       (is (< (abs (- ny (- y 3.888))) 1e-9)))
-    (is (every? #(:thirsty? (peasant % :joan)) [first-step near-well]))
+    (is (every? #(:thirsty? (peasant % :joan)) [first-step near-well arrived]))
     (is (= well (:position (peasant arrived :joan))))
-    (is (not (:thirsty? (peasant arrived :joan))))))
+    (is (not (:thirsty? (peasant (town/advance arrived 60000) :joan))))))
 
 (deftest exploration-exhausted
   (let [initial (town/set-well-water (town/initial-town :exploration) false)
@@ -270,7 +270,7 @@
 (deftest elapsed-time
   (let [initial (town/initial-town :exploration)
         short-step (town/advance initial 99)
-        chunks [99 1 71983 153 18617 10517 70849 14031]
+        chunks [99 1 71983 153 18617 10517 70849 14031 60000]
         split (reduce town/advance initial chunks)
         whole (town/advance initial (reduce + chunks))]
     (is (= 0 (town/time-ms initial)))
@@ -391,12 +391,12 @@
         drank (-> initial
                   (move-to-well :joan)
                   (look-from :joan well)
-                  (town/advance 1))
+                  (town/advance 60000))
         deadline (* 6 hour-ms)
-        before (town/advance drank (- deadline 2))
+        before (town/advance drank (dec deadline))
         thirsty (town/advance before 1)]
-    (is (= 900 (:water-ml (peasant (at-time drank 0) :joan))))
-    (is (= 800 (:water-ml (peasant (at-time drank hour-ms) :joan))))
+    (is (= 900 (:water-ml (peasant drank :joan))))
+    (is (= 800 (:water-ml (peasant (at-time drank (+ 60000 hour-ms)) :joan))))
     (is (= :idle (activity before :joan)))
     (is (= (:position (place initial :joan-home))
            (:position (peasant before :joan))))
@@ -420,7 +420,7 @@
                   (town/set-well-water false)
                   (move-citizen :joan [91.0 144.0]))
         after-first (town/advance ready 1500)
-        after-second (town/advance after-first 700)
+        after-second (town/advance after-first 60700)
         asleep (town/finish-learning (town/advance after-second 1500))]
     (is (= :seeking-water (activity after-first :joan)))
     (is (empty? (remembered-water after-first :joan)))
@@ -555,7 +555,7 @@
                   (look-from :joan [93.0 144.0])
                   (town/observe-well :joan)
                   (d/db-with [[:db/retractEntity [:place/id :chapel-well]]]))
-        resumed (town/advance ready 1000)]
+        resumed (town/advance ready 61000)]
     (is (= :going-home (activity resumed :joan)))
     (is (nil? (discovered resumed :joan :chapel-well)))
     (is (= #{:dry-well} (remembered-water resumed :joan)))

@@ -265,7 +265,7 @@
         finish (:complete-ms (first (field breakfast :citizen/action)))
         walking (town/advance breakfast
                               (- (+ finish 10000) (town/time-ms breakfast)))
-        done (town/advance walking 160000)]
+        done (town/advance walking 280000)]
     (is (= ["Fill the jug"] (mapv :title plans)))
     (is (= :in-progress (:status (first (town/plans walking :alice)))))
     (is (= [(:citizen (first plans))]

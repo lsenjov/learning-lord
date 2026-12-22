@@ -29,3 +29,16 @@
                      (remove #(false? (inspections (:id %))) wells))))))
 
 (def capacity 3000)
+(def drink-ms 60000)
+(def jug-ms 120000)
+
+(defn draw?
+  [action]
+  ;; Preserve concurrent fills already underway in older saves. New
+  ;; arrivals wait for all of them to finish.
+  (boolean (or (:queued-ms action)
+               (and (= :fill (:stage action)) (:complete-ms action)))))
+
+(defn waiting?
+  [action]
+  (boolean (and (:queued-ms action) (not (:complete-ms action)))))
