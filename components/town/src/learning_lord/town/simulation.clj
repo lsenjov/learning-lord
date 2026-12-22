@@ -1487,7 +1487,8 @@
       (let [snapshot (walk stop)
             pending (arrivals snapshot)
             earliest (some->> [(:v (first pending)) (contact snapshot)
-                               (arrival snapshot)]
+                               (arrival snapshot)
+                               (woodland/first-check town snapshot start)]
                               (keep identity)
                               seq
                               (apply min))
@@ -1504,7 +1505,8 @@
                       immediate (arrivals snapshot-at-start)]
                   (if (or (seq immediate)
                           (contact snapshot-at-start)
-                          (arrival snapshot-at-start))
+                          (arrival snapshot-at-start)
+                          (woodland/first-check town snapshot-at-start start))
                     [(commit-sleep-arrivals snapshot-at-start immediate) start]
                     ;; An action can resolve differently when its slice
                     ;; shrinks.

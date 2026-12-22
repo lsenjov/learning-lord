@@ -48,7 +48,7 @@
                   :let [place (d/entity town [:place/id id])]
                   :when (and (= kind (:place/kind place))
                              (= (:position known) (:place/position place)))
-                  :let [spot (woodland/work-spot town citizen place)]
+                  :let [spot (woodland/work-spot town citizen place :forage)]
                   :when (and spot
                              (< (navigation/path-distance room position spot)
                                 ##Inf))]

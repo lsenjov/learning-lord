@@ -578,7 +578,7 @@
                             (or (not available?)
                                 (not (workstation-busy? town citizen id))))
                  :let [approach (if (= kind :forest)
-                                  (woodland/work-spot town citizen fixture)
+                                  (woodland/work-spot town citizen fixture good)
                                   (household/workstation-position town
                                                                   citizen
                                                                   fixture))]
@@ -1037,6 +1037,11 @@
                         (= position approach)
                         (= position (:citizen/position citizen)))))))
         [(d/db-with town [[:db/retract (:db/id citizen) :citizen/action]]) time]
+      (and (= good :logs)
+           (not (woodland/timber? (d/entity town [:place/id workstation])
+                                  position
+                                  time)))
+        [(woodland/empty-arrival town citizen time) time]
       (and workstation (workstation-busy? town citizen workstation))
         [(d/db-with town [[:db/retract (:db/id citizen) :citizen/action]]) time]
       (and workstation
@@ -1059,7 +1064,12 @@
                (sales/record-start town citizen (production/output good) time)
                (= :forest (:workstation (production/recipes good)))
                  (woodland/begin citizen
-                                 (d/entity town [:place/id workstation])))
+                                 (d/entity town [:place/id workstation]))
+               (= good :logs) (woodland/cut citizen
+                                            (d/entity town
+                                                      [:place/id workstation])
+                                            position
+                                            time))
              [{:db/id (:db/id citizen),
                :citizen/inventory stock,
                :citizen/costs basis,

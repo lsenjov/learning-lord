@@ -50,3 +50,18 @@ food exploration and is a proxy for search time. Output counts completed
 goods before tax. Meal deadlines can pass while working or asleep even
 with food in storage. The counts alone do not establish hunger from a
 shortage. One town cannot establish typical behaviour across layouts.
+
+## Step 2 - Renewable timber
+
+Start with one harvestable log per spot. Starting to cut on site consumes
+that tree. The usual timed work must finish before the log enters the pack.
+No one reserves trees while walking. The spot is available again 48 hours
+after cutting starts. Storing the next available time avoids ticking trees.
+Fallen wood and food do not consume timber.
+
+The three-day timber run matched the spread column above on every measure.
+Three cuts did not exhaust 15 spots. In a separate two-cutter test the
+first arrival took the last tree and the other had to choose again. The
+depletion survived a town dump and reload. A second harvest succeeded at
+48 hours. A second test checks close arrivals within one simulated second
+and with the same second split across steps.
