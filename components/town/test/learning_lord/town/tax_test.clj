@@ -149,13 +149,14 @@
   (let [db (make-town)
         farmer (d/entity db [:citizen/id :joan])
         taxed (tax/set-policy db :domain :socage {:rate 100, :goods #{:flax}})]
-    (is (some #{:flax} (economy/crop-order db farmer {} 0)))
-    (is (not-any? #{:flax} (economy/crop-order taxed farmer {} 0)))
-    (is (empty? (economy/crop-order
+    (is (some #{:flax} (economy/crop-order db farmer 0 0)))
+    (is (not-any? #{:flax} (economy/crop-order taxed farmer 0 0)))
+    (is (= #{:potatoes :onions}
+           (set (economy/crop-order
                   (tax/set-policy db :domain :revenue {:rate 100})
                   farmer
-                  {}
-                  0)))
+                  0
+                  0))))
     (is (= 112 (tax/gross-price 100 9/10)))
     (is (nil? (tax/gross-price 100 0)))))
 

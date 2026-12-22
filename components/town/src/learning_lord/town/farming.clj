@@ -1,5 +1,8 @@
 (ns learning-lord.town.farming
-  (:require [learning-lord.town.skills :as skills]
+  (:require [learning-lord.town.household :as household]
+            [learning-lord.town.navigation :as navigation]
+            [learning-lord.town.water :as water]
+            [learning-lord.town.skills :as skills]
             [learning-lord.town.tax :as tax]
             [datascript.core :as d]
             [learning-lord.town.goods :as goods]))
@@ -106,14 +109,78 @@
                              (maintenance-ms citizen job here travel-ms))))))]
     (first (sort-by :priority (concat urgent ranked)))))
 
-(defn expected-inventory
-  [citizen]
-  (reduce (fn [inventory {:keys [state]}]
-            (if-let [crop (:crop state)]
-              (update inventory crop (fnil + 0) (yields crop))
-              inventory))
-    (:citizen/inventory citizen {})
-    (vals (:citizen/fields citizen))))
+(defn- harvest-time
+  [member section state time well travel-ms]
+  (let [at (max time (:at state))
+        {:keys [growth water weeded?]} (project state at)
+        remaining (- maturity-ms growth)
+        here (:citizen/position member)
+        position (get-in member [:citizen/fields section :position] here)
+        action (:citizen/action member)
+        completion (fn [job]
+                     (when (and (= section (:section action))
+                                (= job (:job action)))
+                       (:complete-ms action)))
+        work (fn [job]
+               (if-let [done (completion job)]
+                 (max 0 (- done at))
+                 (maintenance-ms member
+                                 {:job job, :position position, :well well}
+                                 here
+                                 travel-ms)))]
+    (or (completion :harvest)
+        (when (or (<= remaining water) well)
+          ;; Growth overlaps tending until the section runs dry or reaches
+          ;; the weed limit.
+          (let [refill
+                  (if (> remaining water) (max 0 (- (work :water) water)) 0)
+                weed (if weeded?
+                       0
+                       (max 0 (- (work :weed) (- (* 2 load-ms) growth))))]
+            (+ at
+               (max (+ remaining refill weed) (travel-ms here position))
+               (skills/farm-ms member :harvest)))))))
+
+(defn expected-harvests
+  "Project remembered growth, assuming future watering and weeding."
+  [town members time]
+  (let [observed (for [member members
+                       [id {:keys [state]}] (:citizen/fields member)
+                       :when state]
+                   [id member state])
+        started (for [member members
+                      :let [{:keys [kind job section crop complete-ms]}
+                              (:citizen/action member)]
+                      :when (and (= kind :farm) (= job :sow) complete-ms)]
+                  [section member
+                   {:crop crop, :at complete-ms, :growth 0, :water 0}])
+        latest (reduce (fn [fields [id member state]]
+                         (if (> (:at state) (get-in fields [id 1 :at] -1))
+                           (assoc fields id [member state])
+                           fields))
+                 {}
+                 (concat observed started))]
+    (let [room (delay (household/room-geometry town))
+          travel-ms (fn [from to]
+                      (Math/ceil (* 1000.0
+                                    (/ (navigation/path-distance @room from to)
+                                       1.4))))
+          irrigation (into {}
+                           (for [member members]
+                             [(:db/id member)
+                              (delay (water/target town
+                                                   member
+                                                   (:citizen/position member)
+                                                   @room))]))]
+      (for [[section [member state]] latest
+            :let [crop (:crop state)]
+            :when crop
+            :let [well (when (< (+ (:growth state) (:water state)) maturity-ms)
+                         @(irrigation (:db/id member)))
+                  arrival
+                    (harvest-time member section state time well travel-ms)]
+            :when arrival]
+        [arrival member crop (yields crop)]))))
 
 (defn remember
   [town citizen field time]

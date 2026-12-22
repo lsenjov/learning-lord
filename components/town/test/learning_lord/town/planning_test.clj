@@ -4,6 +4,7 @@
             [learning-lord.town.commitments :as plans]
             [learning-lord.town.conversation :as chat]
             [learning-lord.town.economy :as economy]
+            [learning-lord.town.demand :as demand]
             [learning-lord.town.interface :as town]
             [learning-lord.town.household :as household]
             [learning-lord.town.questions :as questions]
@@ -522,6 +523,10 @@
     (is (= 1
            (count (filter #(= :flax (:goal %))
                     (#'planning/supplies db (pair db) 0)))))
+    (is (= 80
+           (get-in (demand/context less (person less :hugh) 1) [:needs :flax])))
+    (is (nil? (get-in (demand/context again (person again :hugh) 3)
+                      [:needs :flax])))
     (is (= 50 (:quantity (planning/work paid (person paid :hugh) 1))))
     (is (nil? (planning/work again (person again :hugh) 3)))
     (is (empty? (plans/assigned
@@ -575,3 +580,13 @@
     (is (= :in-progress (:status (first (town/plans (pay 99) :alice)))))
     (is (= :fulfilled (:status (first (town/plans paid :alice)))))
     (is (= (town/plans paid :alice) (town/plans end :alice)))))
+
+(deftest a-helper-counts-the-requesters-stock-once
+  (let [db (d/db-with (supplied-home)
+                      [{:citizen/id :alice, :citizen/inventory {:thread 4}}
+                       {:citizen/id :hugh, :citizen/inventory {:flax 200}}])
+        spec {:goal :thread, :task :material, :requester :alice, :target 6}]
+    (doseq [mode [:bid :work]]
+      (let [choice (#'planning/supply-choice db (person db :hugh) spec 0 mode)]
+        (is (= :thread (get-in choice [:action :good])))
+        (is (= 6 (get-in choice [:action :domestic-quantity])))))))

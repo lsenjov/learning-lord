@@ -16,14 +16,20 @@
            (goods/remove-stock inventory costs :thread 2)))))
 
 (deftest profitability-ranks-production
-  (let [prices {:flax 1/10, :thread 8, :cloth 64}]
-    (is (= [:cloth :thread]
-           (production/ranked-jobs :weaver {:thread 5, :cloth 4} prices)))
-    (is (= [:thread]
-           (production/ranked-jobs :weaver {:thread 5, :cloth 16} prices)))
+  (let [prices {:flax 1/10, :thread 8, :cloth 64}
+        rank #(production/ranked-jobs :weaver
+                                      %
+                                      {}
+                                      prices
+                                      prices
+                                      0
+                                      {:sales {:thread {:sales 10},
+                                               :cloth {:sales 16}}})]
+    (is (= [:cloth :thread] (rank {:thread 5, :cloth 4})))
+    (is (= [:thread] (rank {:thread 5, :cloth 16})))
     (is (= {:good :thread, :missing {:flax 200}}
            (production/next-job :cloth {}))))
-  (is (= #{:potatoes :onions :flax}
+  (is (= #{:onions :flax}
          (set (production/ranked-jobs :farmer
                                       {:potatoes 30000}
                                       pricing/starting-prices)))))
@@ -82,7 +88,9 @@
                                        {:flax 10}
                                        buy-prices
                                        sell-prices
-                                       :thread)]
+                                       :thread
+                                       (fn [carry _ n] [carry n])
+                                       {:sales {:thread {:sales 10}}})]
     (is (= {:good :thread, :missing {:flax 100}, :owned-costs {:flax 10}}
            (first plan)))
     (is (= {:good :thread, :missing {:flax 200}, :owned-costs {:flax 0}}

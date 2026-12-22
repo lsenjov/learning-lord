@@ -1,6 +1,7 @@
 (ns learning-lord.town.production
   (:require [learning-lord.town.knowledge :as knowledge]
             [learning-lord.town.skills :as skills]
+            [learning-lord.town.food :as food]
             [learning-lord.town.goods :as goods]))
 
 (def recipes
@@ -60,7 +61,7 @@
 (defn output [recipe] (:output (recipes recipe) recipe))
 
 (def minimum-hourly-return 20)
-(def stock-target-hours 8)
+
 
 (defn good-hours
   [citizen good]
@@ -101,29 +102,81 @@
     (/ (- (* quantity (get sell-prices good 0)) input-value)
        (+ (good-hours citizen good) extra-hours))))
 
+(defn- demand-priority
+  [{:keys [needs committed materials sales started ingredients]} good held]
+  (let [inputs (get ingredients good)
+        home (+ (get inputs 0 0) (get inputs 1 0))
+        ;; Material promises restate an existing input target. Independent
+        ;; uses of the same stock, including sales, are additive.
+        own ((if (contains? materials good) max +) (get needs good 0) home)
+        desired (+ own (get-in sales [good :sales] 0) (get inputs 2 0))
+        trial (+ desired (get inputs 3 0))]
+    (cond (< held (get inputs 0 0)) [0 own]
+          (< held own) [(if (contains? committed good) 0 1) own]
+          (< held desired) [2 desired]
+          (< held trial) [3 trial]
+          (and (zero? held)
+               (not (contains? started good))
+               (get-in sales [good :trial?] true))
+            [3 0])))
+
+(defn score
+  "Order by purpose, then coverage per coin earned per active hour."
+  [{:keys [share], :as context, :or {share (constantly 1)}} good held earnings]
+  (let [[priority desired] (demand-priority context good held)]
+    (when (and priority
+               (pos? (share good))
+               (or (< priority 2) (>= earnings minimum-hourly-return)))
+      [priority (if (= 2 priority) (/ held desired earnings) 0) (- earnings)
+       good])))
+
+(defn options
+  [worker inventory costs buy-prices sell-prices extra-hours context]
+  (let [known (knowledge/known worker)]
+    (sort
+      (for [[good {:keys [profession quantity], :as recipe}] recipes
+            :when (and (known good)
+                       (:tradable? recipe true)
+                       (not= :woodcutter profession))
+            :let [crop? (= :farmer profession)
+                  extra (if crop? extra-hours 0)
+                  held (get (if crop? (:expected context inventory) inventory)
+                            good
+                            0)
+                  home-food? (and crop?
+                                  (< held (get-in context [:needs good] 0))
+                                  (pos? (food/kcal-per-unit good)))
+                  rate (if home-food?
+                         (/ (* quantity
+                               (food/kcal-per-unit good)
+                               ((:share context) good))
+                            (+ (good-hours worker good) extra))
+                         (hourly-return worker
+                                        good
+                                        inventory
+                                        costs
+                                        buy-prices
+                                        sell-prices
+                                        extra))
+                  result (score context good held rate)]
+            :when result]
+        result))))
+
 (defn ranked-jobs
   ([worker inventory prices] (ranked-jobs worker inventory prices 0))
   ([worker inventory prices extra-hours]
    (ranked-jobs worker inventory {} prices prices extra-hours))
   ([worker inventory costs buy-prices sell-prices extra-hours]
-   (let [known (knowledge/known worker)]
-     (->> recipes
-          (keep (fn [[good recipe]]
-                  (when (known good)
-                    (let [earnings (hourly-return worker
-                                                  good
-                                                  inventory
-                                                  costs
-                                                  buy-prices
-                                                  sell-prices
-                                                  extra-hours)
-                          stock (stock-hours good (get inventory good 0))]
-                      (when (and (>= earnings minimum-hourly-return)
-                                 (or (= :farmer (:profession recipe))
-                                     (< stock stock-target-hours)))
-                        [good (/ stock earnings) (- earnings)])))))
-          (sort-by (juxt second #(nth % 2) first))
-          (mapv first)))))
+   (ranked-jobs worker inventory costs buy-prices sell-prices extra-hours {}))
+  ([worker inventory costs buy-prices sell-prices extra-hours context]
+   (mapv last
+     (options worker
+              inventory
+              costs
+              buy-prices
+              sell-prices
+              extra-hours
+              context))))
 
 (defn missing-inputs
   [good inventory]
@@ -132,6 +185,28 @@
                 (let [shortfall (- quantity (get inventory input 0))]
                   (when (pos? shortfall) [input shortfall]))))
         (:inputs (recipes good))))
+
+(defn input-stock
+  "Set aside higher-priority needs before allocating inputs to a recipe."
+  [{:keys [needs sales materials ingredients], :as context} target inventory]
+  (let [priority
+          (or (first (demand-priority context target (get inventory target 0)))
+              3)]
+    (reduce-kv
+      (fn [stock good n]
+        (let [direct (+ (if (contains? materials good) 0 (get needs good 0))
+                        (if (< priority 2) 0 (get-in sales [good :sales] 0)))
+              reserved (reduce-kv
+                         (fn [held purpose required]
+                           (if (< purpose priority) (+ held required) held))
+                         direct
+                         (get ingredients good {}))]
+          (if (pos? reserved)
+            (assoc stock
+              good (max 0 (- n (long (Math/ceil (double reserved))))))
+            stock)))
+      inventory
+      inventory)))
 
 (defn next-job
   ([good inventory] (next-job (:profession (recipes good)) good inventory))
@@ -219,54 +294,73 @@
                   first-target
                   (fn [carry _ n] [carry n])))
   ([worker inventory costs buy-prices sell-prices first-target forecast]
+   (material-plan worker
+                  inventory
+                  costs
+                  buy-prices
+                  sell-prices
+                  first-target
+                  forecast
+                  {}))
+  ([worker inventory costs buy-prices sell-prices first-target forecast context]
    (loop [inventory inventory
-          carry {}
+          carry (:carry context {})
+          started (set (keys (filter (comp pos? val) inventory)))
           costs costs
           hours 0
           plan []]
-     (if-let [target (or (when (and (empty? plan)
-                                    (knowledge/known? worker first-target))
-                           first-target)
-                         (first (filter workshop-good?
-                                  (ranked-jobs worker
-                                               inventory
-                                               costs
-                                               buy-prices
-                                               sell-prices
-                                               0))))]
-       (let [{:keys [good missing]} (next-job worker target inventory)
-             recipe (recipes good)
-             labour (good-hours worker good)
-             hours (+ hours labour)]
-         (if (> hours 12)
-           plan
-           (let [owned (merge-with - (:inputs recipe) missing)
-                 [stock basis owned-costs]
-                   (remove-inputs inventory costs buy-prices owned)
-                 expected-purchases
-                   (reduce-kv (fn [total input quantity]
-                                (+ total (* quantity (get buy-prices input 0))))
-                              0
-                              missing)
-                 [carry kept] (forecast carry good (:quantity recipe))
-                 [stock basis] (if (pos? kept)
-                                 (complete-job stock
-                                               basis
-                                               buy-prices
-                                               good
-                                               (+ (reduce + (vals owned-costs))
-                                                  expected-purchases)
-                                               kept
-                                               worker)
-                                 [stock basis])]
-             (recur stock
-                    carry
-                    basis
-                    hours
-                    (conj plan
-                          (cond-> {:good good,
-                                   :missing missing,
-                                   :owned-costs owned-costs}
-                            (not= labour (:hours recipe)) (assoc :labour-hours
-                                                            labour)))))))
-       plan))))
+     (let [ranked (filter #(workshop-good? (last %))
+                    (options worker
+                             inventory
+                             costs
+                             buy-prices
+                             sell-prices
+                             0
+                             (assoc context :started started)))
+           score (or (when (and (empty? plan) first-target)
+                       (some #(when (= first-target (last %)) %) ranked))
+                     (first ranked))
+           target (last score)]
+       (if target
+         (let [{:keys [good missing]}
+                 (next-job worker target (input-stock context target inventory))
+               recipe (recipes good)
+               labour (good-hours worker good)
+               hours (+ hours labour)]
+           (if (> hours 12)
+             plan
+             (let [owned (merge-with - (:inputs recipe) missing)
+                   [stock basis owned-costs]
+                     (remove-inputs inventory costs buy-prices owned)
+                   expected-purchases
+                     (reduce-kv (fn [total input quantity]
+                                  (+ total
+                                     (* quantity (get buy-prices input 0))))
+                                0
+                                missing)
+                   [carry kept] (forecast carry good (:quantity recipe))
+                   [stock basis] (if (pos? kept)
+                                   (complete-job stock
+                                                 basis
+                                                 buy-prices
+                                                 good
+                                                 (+ (reduce +
+                                                      (vals owned-costs))
+                                                    expected-purchases)
+                                                 kept
+                                                 worker)
+                                   [stock basis])]
+               (recur stock
+                      carry
+                      (conj started good)
+                      basis
+                      hours
+                      (conj plan
+                            (cond-> {:good good,
+                                     :missing missing,
+                                     :owned-costs owned-costs}
+                              (:track-purpose? context) (assoc :priority
+                                                          (first score))
+                              (not= labour (:hours recipe)) (assoc :labour-hours
+                                                              labour)))))))
+         plan)))))

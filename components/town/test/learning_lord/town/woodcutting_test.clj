@@ -1,5 +1,6 @@
 (ns learning-lord.town.woodcutting-test
-  (:require [learning-lord.town.knowledge :as knowledge]
+  (:require [learning-lord.town.demand-fixture :as demand]
+            [learning-lord.town.knowledge :as knowledge]
             [learning-lord.town.domestic :as domestic]
             [clojure.test :refer [deftest is]]
             [datascript.core :as d]
@@ -60,7 +61,7 @@
     (is (= 2 (inventory planks :planks)))))
 
 (deftest a-woodcutter-keeps-sawing-available-logs
-  (let [initial (d/db-with (stocked)
+  (let [initial (d/db-with (demand/sale (stocked) :agnes :planks 4)
                            [{:place/id :agnes-chest,
                              :chest/inventory {:logs 2, :roots 4200},
                              :chest/costs {:logs 10, :roots 280}}])
@@ -74,7 +75,7 @@
     (is (= :sawing-planks (:citizen/activity (agnes walking))))
     (is (not= bench (:citizen/position (agnes walking))))
     (is (= bench (:citizen/position (agnes working))))
-    (is (= [2 2 0] (mapv #(inventory % :logs) [working completed later])))
+    (is (= [2 2 1] (mapv #(inventory % :logs) [working completed later])))
     (is (= 2 (inventory completed :planks)))
     (is (= 4 (inventory later :planks)))
     (is (= 20 (get (household/stock-costs later (agnes later)) :planks)))))
@@ -92,8 +93,10 @@
                 :chest/inventory {:planks n},
                 :chest/costs {:planks (* 5 n)}})))
 
-(deftest eight-hours-of-logging-and-sawing-sets-the-plank-target
-  (let [full (town/advance (with-planks (stocked) 32) 1000)]
+(deftest remembered-sales-set-the-plank-target
+  (let [full (town/advance
+               (with-planks (demand/sale (stocked) :agnes :planks 32) 32)
+               1000)]
     (is (= 1 (inventory full :logs)))
     (is (= :idle (:citizen/activity (agnes full))))
     (doseq [quantity [30 31]]
@@ -129,8 +132,8 @@
       (let [after (town/advance db 960000)]
         (is (zero? (inventory after :planks)))
         (is (= (inventory db :logs) (inventory after :logs)))))
-    (let [short (with-planks no-access 31)
-          full (with-planks no-access 32)]
+    (let [short (with-planks (demand/sale no-access :agnes :planks 32) 31)
+          full (with-planks (demand/sale no-access :agnes :planks 32) 32)]
       (is (= :sawbench (economy/missing-workstation short (agnes short))))
       (is (nil? (economy/missing-workstation full (agnes full)))))))
 
@@ -186,7 +189,9 @@
                       [{:citizen/id :agnes,
                         :citizen/knowledge (knowledge/initial :woodcutter)}
                        {:place/id :agnes-chest, :chest/inventory {:planks 8}}])]
-    (is (= :planks (:good (economy/decision db (agnes db) 0 false))))))
+    (let [demanded (demand/sale db :agnes :planks 9)]
+      (is (= :planks
+             (:good (economy/decision demanded (agnes demanded) 0 false)))))))
 
 (deftest food-only-triggers-a-logging-trip-home-when-the-log-would-not-fit
   (let [db (ready)

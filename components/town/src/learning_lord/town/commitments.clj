@@ -10,6 +10,41 @@
   [town citizen]
   (:commitment/_active-for (household/purse town citizen)))
 
+(defn production-question?
+  [q]
+  (= :production (:purpose (peek (:question/causes q)))))
+
+(defn current-spec
+  [town plan]
+  (let [{:keys [task requester goal], :as spec} (:commitment/spec plan)]
+    (if (= :material task)
+      ;; Older promises copied the target without linking the question.
+      ;; A later shortage must not revive an earlier errand.
+      (let [person (d/entity town [:citizen/id requester])
+            created (:commitment/created-ms plan)
+            original (filter #(and (= goal (:question/good %))
+                                   (some (fn [cause]
+                                           (and (= :production (:purpose cause))
+                                                (<= (:time-ms
+                                                      cause
+                                                      (:question/opened-ms %))
+                                                    created)))
+                                         (:question/causes %))
+                                   (<= (:question/opened-ms %) created)
+                                   (or (not (:question/closed-ms %))
+                                       (<= created (:question/closed-ms %))))
+                       (:question/_citizen person))]
+        (if (seq original)
+          (assoc spec
+            :target (reduce max
+                      0
+                      (keep :question/target-stock
+                            (filter #(and (:question/active-for %)
+                                          (production-question? %))
+                              original))))
+          spec))
+      spec)))
+
 (defn mine?
   [citizen plan]
   (= (:db/id citizen) (:db/id (:commitment/citizen plan))))

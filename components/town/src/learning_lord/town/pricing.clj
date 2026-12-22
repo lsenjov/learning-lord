@@ -77,7 +77,7 @@
 (defn starting-ask
   ([baseline minimum stock-hours] (starting-ask baseline minimum stock-hours 1))
   ([baseline minimum stock-hours batch-hours]
-   (let [span (- production/stock-target-hours batch-hours)
+   (let [span (- 8 batch-hours)
          fill (if (pos? span)
                 (max 0 (min 1 (/ (- stock-hours batch-hours) span)))
                 0)]

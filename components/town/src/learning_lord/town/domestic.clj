@@ -123,29 +123,35 @@
 
 (defn plan
   "Compare feasible batches and purchases, returning the first action to take."
-  [town citizen good quantity available? offer]
-  (let [stock (household/stock town citizen)
-        costs (household/stock-costs town citizen)
-        unit-cost (into {}
-                        (for [[item n] stock
-                              :when (pos? n)]
-                          [item
-                           (if-let [cost (costs item)]
-                             (/ cost n)
-                             (trade/expected-price citizen :buy item))]))
-        ctx {:town town,
-             :citizen citizen,
-             :rate (hourly-value town citizen),
-             :forecast (tax/forecast-output town citizen),
-             :unit-cost unit-cost,
-             :coins (:household/coins (d/entity town
-                                                [:household/id
-                                                 (:citizen/household citizen)])
-                                      0),
-             :available? (memoize available?),
-             :offer (memoize offer)}
-        start
-          {:stock stock, :owned stock, :cost 0, :cash 0, :hours 0, :carry {}}]
-    (some-> (first (sort-by (juxt :cost :cash :hours)
-                            (choices ctx start good quantity)))
-            (select-keys [:step :cost :cash :hours]))))
+  ([town citizen good quantity available? offer]
+   (plan town citizen good quantity available? offer {}))
+  ([town citizen good quantity available? offer context]
+   (let [stock (or (:tomorrow context) (household/stock town citizen))
+         costs (or (:costs context) (household/stock-costs town citizen))
+         unit-cost (into {}
+                         (for [[item n] stock
+                               :when (pos? n)]
+                           [item
+                            (if-let [cost (costs item)]
+                              (/ cost n)
+                              (trade/expected-price citizen :buy item))]))
+         ctx {:town town,
+              :citizen citizen,
+              :rate (hourly-value town citizen),
+              :forecast (tax/forecast-output town citizen),
+              :unit-cost unit-cost,
+              :coins (:household/coins (d/entity town
+                                                 [:household/id
+                                                  (:citizen/household citizen)])
+                                       0),
+              :available? (memoize available?),
+              :offer (memoize offer)}
+         start {:stock stock,
+                :owned stock,
+                :cost 0,
+                :cash 0,
+                :hours 0,
+                :carry (:carry context {})}]
+     (some-> (first (sort-by (juxt :cost :cash :hours)
+                             (choices ctx start good quantity)))
+             (select-keys [:step :cost :cash :hours])))))

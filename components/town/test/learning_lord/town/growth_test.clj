@@ -1,5 +1,6 @@
 (ns learning-lord.town.growth-test
-  (:require [clojure.test :refer [deftest is]]
+  (:require [learning-lord.town.demand-fixture :as demand]
+            [clojure.test :refer [deftest is]]
             [datascript.core :as d]
             [learning-lord.town.growth :as growth]
             [learning-lord.town.buildings :as buildings]
@@ -80,6 +81,8 @@
                                          :good :cloth,
                                          :workstation :alice-loom,
                                          :complete-ms 3600000}}])
+        _ (is (nil? (economy/blocked-station db (citizen db :alice))))
+        db (demand/sale db :alice :cloth 4)
         larger (week db :alice :loom 25)]
     (is (= :loom (economy/blocked-station db (citizen db :alice))))
     (is (nil? (economy/missing-workstation db (citizen db :alice))))
@@ -97,7 +100,7 @@
     (is (empty? (:household/workdays (d/entity done [:household/id :alice]))))
     (is (empty? (:household/needs (d/entity done [:household/id :alice]))))))
 
-(deftest idle-farmers-only-need-more-land-when-another-crop-would-pay
+(deftest a-field-shortage-can-be-for-home-use
   (let [field
           {:at 0, :growth 0, :crop :potatoes, :weeded? false, :water 172800000}
         db (town/initial-town)
@@ -116,4 +119,8 @@
         activity #(get-in (citizen (town/advance % 1000) :joan)
                           [:citizen/capacity :activity])]
     (is (= :field (activity ready)))
-    (is (= :idle (activity taxed)))))
+    (is (= :field (activity taxed)))
+    (is (= :idle
+           (activity (d/db-with taxed
+                                [{:citizen/id :joan,
+                                  :citizen/inventory {:roots 12000}}]))))))

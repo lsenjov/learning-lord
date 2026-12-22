@@ -45,41 +45,6 @@
   (and (goods/clothing-due? (:citizen/clothing-until-ms person) time)
        (zero? (get (:citizen/inventory person) :garment 0))))
 
-(defn- production-question?
-  [q]
-  (= :production (:purpose (peek (:question/causes q)))))
-
-(defn- current-spec
-  [town plan]
-  (let [{:keys [task requester goal], :as spec} (:commitment/spec plan)]
-    (if (= :material task)
-      ;; Older promises copied the target without linking the question.
-      ;; A later shortage must not revive an earlier errand.
-      (let [person (d/entity town [:citizen/id requester])
-            created (:commitment/created-ms plan)
-            original (filter #(and (= goal (:question/good %))
-                                   (some (fn [cause]
-                                           (and (= :production (:purpose cause))
-                                                (<= (:time-ms
-                                                      cause
-                                                      (:question/opened-ms %))
-                                                    created)))
-                                         (:question/causes %))
-                                   (<= (:question/opened-ms %) created)
-                                   (or (not (:question/closed-ms %))
-                                       (<= created (:question/closed-ms %))))
-                       (:question/_citizen person))]
-        (if (seq original)
-          (assoc spec
-            :target (reduce max
-                      0
-                      (keep :question/target-stock
-                            (filter #(and (:question/active-for %)
-                                          (production-question? %))
-                              original))))
-          spec))
-      spec)))
-
 (defn- supplies
   [town people time]
   (let [person (first people)
@@ -112,7 +77,8 @@
                   :let [stock (household/planning-stock town member)]
                   [good qs] (sort-by (fn [[_ qs]] (apply min (map :db/id qs)))
                                      (group-by :question/good
-                                               (filter production-question?
+                                               (filter
+                                                 plans/production-question?
                                                  (questions/active member))))
                   :let [target (apply max (map :question/target-stock qs))]
                   :when (> target (get stock good 0))
@@ -172,13 +138,13 @@
                         person
                         time
                         goal
-                        (if requester? (+ target held) target))))))))
+                        (if (= task :material) (:target spec) target))))))))
 
 (defn work
   [town person time]
   (when (seq (:memory/_expecting person))
     (some (fn [plan]
-            (let [{:keys [task goal], :as spec} (current-spec town plan)]
+            (let [{:keys [task goal], :as spec} (plans/current-spec town plan)]
               (when (and task (pos? (:target spec)))
                 (if-let [action (:action
                                   (supply-choice town person spec time :work))]
@@ -449,7 +415,8 @@
                  (and (= :trade (:kind (:citizen/action citizen)))
                       (= :collect (:kind action))))))
     (reduce (fn [db plan]
-              (let [{:keys [goal target], :as spec} (current-spec before plan)
+              (let [{:keys [goal target], :as spec} (plans/current-spec before
+                                                                        plan)
                     current (progress db citizen spec time)]
                 (if (and (= :in-progress (:commitment/status plan))
                          (>= current target)
@@ -465,7 +432,7 @@
 (defn- check-promise
   [db citizen memory time]
   (let [plan (:memory/commitment memory)
-        {:keys [goal target], :as spec} (current-spec db plan)
+        {:keys [goal target], :as spec} (plans/current-spec db plan)
         current (progress db citizen spec time)
         done? (>= current target)]
     (if (plans/mine? citizen plan)

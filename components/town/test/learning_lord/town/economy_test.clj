@@ -34,15 +34,16 @@
         [deal :as ledger] (town/ledger result)
         after-work (town/advance result 3600000)]
     (is (= 1 (count ledger)))
-    (is (= [:accepted :flax 1000] (mapv deal [:outcome :good :quantity])))
+    (is (= [:accepted :flax 400] (mapv deal [:outcome :good :quantity])))
     (is (= [:offer :counteroffer :counteroffer :accept]
            (mapv :action (:turns deal))))
     (is (= (+ 10000 (:coins deal)) (:household/coins (household result :joan))))
     (is (= (- 10000 (:coins deal))
            (:household/coins (household result :alice))))
-    (is (= (/ (:coins deal) 1000) (trade/remembered-price buyer :buy :flax)))
-    (is (contains? (:blocked (:citizen/trade-memory buyer)) [:joan :flax]))
-    (is (= 800 (:flax (:citizen/inventory buyer))))
+    (is (= (/ (:coins deal) 400) (trade/remembered-price buyer :buy :flax)))
+    (is (not (contains? (:blocked (:citizen/trade-memory buyer))
+                        [:joan :flax])))
+    (is (= 200 (:flax (:citizen/inventory buyer))))
     (is (= :crafting (:citizen/activity buyer)))
     (is (pos? (:thread (:citizen/inventory (citizen after-work :alice)) 0)))))
 

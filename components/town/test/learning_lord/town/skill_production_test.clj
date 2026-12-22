@@ -5,7 +5,7 @@
             [learning-lord.town.production :as production]
             [learning-lord.town.skills :as skills]))
 
-(deftest individual-profitability-and-standard-stock-targets
+(deftest individual-profitability-and-a-single-trial
   (let [worker {:citizen/profession :weaver,
                 :citizen/skills {:spinning {:multiplier 7/10}}}
         novice (assoc worker :citizen/skills {})
@@ -18,13 +18,22 @@
     (is (= [{:thread 5} {:thread 114}]
            (production/complete-job {} {} prices :thread 100 5 worker)))
     (let [plan (production/material-plan worker {} prices :thread)]
-      (is (= 8 (count plan)))
+      (is (= 1 (count plan)))
       (is (= 101 (pricing/bid-limit :flax 200 plan prices 1000))))))
 
 (deftest personal-labour-limits-the-planning-horizon
   (let [prices {:flax 1/2, :thread 40}
         novice {:citizen/profession :weaver, :citizen/skills {}}]
-    (is (= 4 (count (production/material-plan novice {} prices))))))
+    (is (= 4
+           (count (production/material-plan novice
+                                            {}
+                                            {}
+                                            prices
+                                            prices
+                                            nil
+                                            (fn [carry _ n] [carry n])
+                                            {:sales {:thread {:sales
+                                                                100}}}))))))
 
 (deftest crop-hours-include-six-handling-stages
   (let [farmer {:citizen/profession :farmer,

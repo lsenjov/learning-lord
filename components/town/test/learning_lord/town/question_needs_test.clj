@@ -1,5 +1,6 @@
 (ns learning-lord.town.question-needs-test
-  (:require [clojure.test :refer [deftest is]]
+  (:require [learning-lord.town.demand-fixture :as demand]
+            [clojure.test :refer [deftest is]]
             [datascript.core :as d]
             [learning-lord.town.economy :as economy]
             [learning-lord.town.household :as household]
@@ -116,11 +117,11 @@
 (deftest one-garment-requires-cloth-and-thread-even-without-a-supplier
   (let [db (-> (town/initial-town)
                (ask :robert :supplier :clothing-block 48)
+               (demand/sale :robert :garment 8)
                (ask :robert :price :cloth 11)
                (ask :robert :availability :thread 1)
                (d/db-with [{:citizen/id :robert,
-                            :citizen/inventory
-                              {:garment 7, :clothing-block 8, :thread 2},
+                            :citizen/inventory {:garment 7, :thread 2},
                             :citizen/discovered-places {},
                             :citizen/trade-memory {}}
                            {:place/id :robert-chest,
@@ -153,6 +154,7 @@
 (deftest a-busy-loom-keeps-a-weavers-thread-question
   (let [db (-> (town/initial-town)
                (ask :alice :supplier :thread 6)
+               (demand/sale :alice :cloth 4)
                (d/db-with [{:citizen/id :alice,
                             :citizen/knowledge {:cloth {:state :known}}}
                            {:citizen/id :hugh,
@@ -162,12 +164,13 @@
                                              :complete-ms 5000}}]))
         lost (d/db-with db
                         [{:citizen/id :alice, :citizen/discovered-places {}}])]
-    (is (= {:thread 48} (targets (sleep db :alice) :alice)))
+    (is (= {:thread 6} (targets (sleep db :alice) :alice)))
     (is (empty? (targets (sleep lost :alice) :alice)))))
 
 (deftest buying-a-makeable-input-needs-a-blocked-job-and-a-purchase-attempt
   (let [base (-> (town/initial-town)
                  (ask :robert :supplier :clothing-block 48)
+                 (demand/sale :robert :garment 8)
                  (d/db-with [{:citizen/id :robert,
                               :citizen/inventory {:garment 7,
                                                   :clothing-block 5},
@@ -231,8 +234,9 @@
 
 (deftest a-busy-loom-can-block-both-cloth-and-the-block-made-from-it
   (let [db (d/db-with
-             (town/initial-town)
-             [{:citizen/id :alice,
+             (demand/sale (town/initial-town) :alice :garment 8)
+             [[:db/retract [:place/id :alice-loom] :place/owner]
+              {:citizen/id :alice,
                :citizen/inventory {:garment 7, :clothing-block 5, :thread 12},
                :citizen/knowledge {:garment {:state :known},
                                    :clothing-block {:state :known},
@@ -240,7 +244,7 @@
                :citizen/trade-memory
                  {:expected {:sell {:garment {:coins 10000, :quantity 1},
                                     :cloth {:coins 1, :quantity 1}}}}}
-              {:citizen/id :hugh,
+              {:citizen/id :edith,
                :citizen/action {:kind :craft,
                                 :good :cloth,
                                 :workstation :alice-loom,
@@ -258,7 +262,7 @@
              db
              [[:supplier :cloth :failed-purchase] [:price :cloth :follow-up]
               [:supplier :clothing-block :shortage]])
-        free (d/db-with db [[:db/retract [:citizen/id :hugh] :citizen/action]])
+        free (d/db-with db [[:db/retract [:citizen/id :edith] :citizen/action]])
         after (sleep db :alice)]
     (is (= {:cloth 1, :clothing-block 6} (targets after :alice)))
     (is (= 3 (count (questions/active (citizen after :alice)))))

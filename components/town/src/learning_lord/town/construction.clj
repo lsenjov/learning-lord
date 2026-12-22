@@ -1,5 +1,6 @@
 (ns learning-lord.town.construction
-  (:require [learning-lord.town.knowledge :as knowledge]
+  (:require [learning-lord.town.supply :as supply]
+            [learning-lord.town.knowledge :as knowledge]
             [learning-lord.town.skills :as skills]
             [learning-lord.town.tax :as tax]
             [datascript.core :as d]
@@ -104,14 +105,19 @@
         :let [purse (d/entity town e)]]
     (assoc (order purse) :customer (:household/id purse))))
 
-(defn missing-planks
-  [town carpenter {:keys [kind position]}]
+(defn required-planks
+  [town {:keys [kind position]}]
   (max 0
        (- (:planks (projects kind))
-          (+ (get (:citizen/inventory carpenter) :planks 0)
-             (get-in (d/entity town [:town/id :town])
-                     [:town/construction-stockpiles position :planks]
-                     0)))))
+          (get-in (d/entity town [:town/id :town])
+                  [:town/construction-stockpiles position :planks]
+                  0))))
+
+(defn missing-planks
+  [town carpenter project]
+  (max 0
+       (- (required-planks town project)
+          (get (:citizen/inventory carpenter) :planks 0))))
 
 (defn assigned-order
   [town carpenter]
@@ -134,14 +140,60 @@
                [{:db/id (:db/id entity),
                  :town/construction-stockpiles piles}])))
 
+(defn spare-planks
+  [town member]
+  (let [held (get (:citizen/inventory member) :planks 0)]
+    (if-let [project (assigned-order town member)]
+      (max 0 (- held (required-planks town project)))
+      held)))
+
+(defn- plank-allocation
+  [town carpenter project time]
+  ;; Each carpenter keeps their own load. Earlier commissions have first
+  ;; claim on both stored and incoming planks.
+  (let [members (household/members town (:citizen/household carpenter))
+        supply (supply/forecast town carpenter members time)
+        priority (juxt :ordered-ms :carpenter)
+        load (fn [member]
+               (+ (get (:citizen/inventory member) :planks 0)
+                  (get-in supply [:incoming (:db/id member) :planks] 0)))
+        others (for [member members
+                     :when (not= (:db/id member) (:db/id carpenter))
+                     :let [order (assigned-order town member)]
+                     :when order]
+                 [member order])
+        earlier (reduce +
+                  (for [[member order] others
+                        :when (or (nil? (:ordered-ms project))
+                                  (neg? (compare (priority order)
+                                                 (priority project))))]
+                    (max 0 (- (required-planks town order) (load member)))))
+        reserved (reduce +
+                   (for [[member order] others]
+                     (min (required-planks town order) (load member))))
+        stored (get (household/storage-total town carpenter :chest/inventory)
+                    :planks
+                    0)
+        available (max 0
+                       (- (get-in supply [:tomorrow :planks] 0)
+                          reserved
+                          (load carpenter)
+                          earlier))
+        missing (max 0 (- (required-planks town project) (load carpenter)))]
+    {:buy (max 0 (- missing available)),
+     :fetch (min missing (max 0 (- stored earlier)))}))
+
+(defn planks-to-buy
+  [town carpenter project time]
+  (:buy (plank-allocation town carpenter project time)))
+
 (defn- can-source?
-  [town carpenter {:keys [kind], :as project}]
-  (let [missing (max 0
-                     (- (missing-planks town carpenter project)
-                        (:planks (household/storage-total town
-                                                          carpenter
-                                                          :chest/inventory)
-                                 0)))]
+  [town carpenter project]
+  (let [missing (planks-to-buy town
+                               carpenter
+                               project
+                               (:town/time-ms (d/entity town [:town/id :town])
+                                              0))]
     (or (zero? missing)
         (let [purse (d/entity town
                               [:household/id (:citizen/household carpenter)])]
@@ -244,20 +296,18 @@
   (when-let [{:keys [customer object ordered-ms kind], :as project}
                (assigned-order town carpenter)]
     (when (and (>= time ordered-ms) (sourcing? town carpenter project))
-      (let [missing (missing-planks town carpenter project)
+      (let [{missing :buy, available :fetch}
+              (plank-allocation town carpenter project time)
             carried (get (:citizen/inventory carpenter) :planks 0)
             pile (site-pile town (:position project))
             load-capacity (goods/pack-space carpenter :planks)
-            fetch-quantity
-              (min missing
-                   load-capacity
-                   (max 0
-                        (- (get (household/stock town carpenter) :planks 0)
-                           carried)))]
+            fetch-quantity (min available load-capacity)]
         (cond
           (zero? load-capacity) (household/unload-food town carpenter)
           (pos? fetch-quantity)
-            (household/fetch town carpenter :planks fetch-quantity)
+            (some-> (household/fetch town carpenter :planks fetch-quantity)
+                    (assoc :commission object))
+          (zero? missing) nil
           :else
             (let [held-cost (+ (material-cost carpenter carried) (:cost pile 0))
                   ;; Price surprises reduce earnings on the agreed job.
@@ -309,6 +359,17 @@
   [carpenter]
   [:db/retract (:db/id carpenter) :citizen/action])
 
+(defn fetch-planks
+  [town carpenter action time]
+  (let [order (assigned-order town carpenter)
+        quantity (when (and order
+                            (or (nil? (:commission action))
+                                (= (:commission action) (:object order))))
+                   (:fetch (plank-allocation town carpenter order time)))]
+    (if (pos? (or quantity 0))
+      (household/transfer town carpenter (update action :quantity min quantity))
+      (d/db-with town [(clear-action carpenter)]))))
+
 (defn- close-questions
   [carpenter order status time]
   (let [reason (if (= status :resolved)
@@ -335,7 +396,7 @@
     (cond (or (not project)
               (not= commission (:object project))
               (not= (:citizen/id carpenter) (:carpenter project))
-              (not= wanted (missing-planks town carpenter project)))
+              (not= wanted (planks-to-buy town carpenter project time)))
             [(d/db-with (interrupted) [(clear-action carpenter)]) time]
           (not (and (needed? purse project) (valid-site? town purse project)))
             (cancel (interrupted) carpenter purse kind project time)

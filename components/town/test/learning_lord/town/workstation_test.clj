@@ -1,5 +1,6 @@
 (ns learning-lord.town.workstation-test
-  (:require [clojure.test :refer [deftest is]]
+  (:require [learning-lord.town.demand-fixture :as demand]
+            [clojure.test :refer [deftest is]]
             [datascript.core :as d]
             [learning-lord.town.economy :as economy]
             [learning-lord.town.report :as report]
@@ -83,7 +84,7 @@
     (is (= 32 (:cloth (:citizen/costs (citizen finished :alice)))))))
 
 (deftest one-worker-at-a-time-uses-a-loom
-  (let [db (loom-town true)
+  (let [db (demand/sale (loom-town true) :alice :cloth 4)
         loom (d/entity db [:place/id :alice-loom])
         db (d/db-with db [[:db/retract [:place/id :alice-loom] :place/owner]])
         alice (citizen db :alice)
@@ -124,7 +125,7 @@
              (:complete-ms (:citizen/action (citizen result :hugh))))))))
 
 (deftest a-busy-loom-is-skipped-when-another-is-available
-  (let [db (d/db-with (loom-town true)
+  (let [db (d/db-with (demand/sale (loom-town true) :alice :cloth 4)
                       [[:db/retract [:place/id :alice-loom] :place/owner]])
         alice (citizen db :alice)
         loom (d/entity db [:place/id :alice-loom])

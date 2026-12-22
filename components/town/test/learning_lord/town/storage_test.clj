@@ -1,5 +1,6 @@
 (ns learning-lord.town.storage-test
-  (:require [clojure.test :refer [deftest is]]
+  (:require [learning-lord.town.demand-fixture :as demand]
+            [clojure.test :refer [deftest is]]
             [datascript.core :as d]
             [learning-lord.town.goods :as goods]
             [learning-lord.town.household :as household]
@@ -117,7 +118,7 @@
     (is (household/missing-storage? result joan))))
 
 (deftest fetching-the-deposited-good-clears-the-deposit
-  (let [db (edith-storage-db)
+  (let [db (demand/sale (edith-storage-db) :edith :garment 5)
         edith (person db :edith)
         action (household/fetch db edith :clothing-block 2)
         ready (d/db-with db

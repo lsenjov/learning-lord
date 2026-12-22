@@ -95,10 +95,7 @@
                          time
                          "My current work no longer needs this purchase.")
       (or (if commission
-            (<= (construction/missing-planks town citizen project)
-                (get (household/storage-total town citizen :chest/inventory)
-                     :planks
-                     0))
+            (zero? (construction/planks-to-buy town citizen project time))
             (>= held target))
           (and (= :food purpose) (zero? (household/food-needed town citizen)))
           (and (= :clothing purpose)
