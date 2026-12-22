@@ -125,20 +125,20 @@
         clock-update (d/db-with db [{:town/id :town, :town/time-ms 1000}])
         unchanged (household/room-geometry clock-update)
         moved
-          (d/db-with db [{:place/id :alice-bed, :place/position [223.0 100.0]}])
+          (d/db-with db [{:place/id :alice-bed, :place/position [536.0 505.0]}])
         moved-geometry (household/room-geometry moved)
         extended (d/db-with moved
                             [{:place/id :alice-home,
                               :home/additions [{:id :alice-extension,
                                                 :building :alice-home,
                                                 :parent :alice-home,
-                                                :bounds [230.0 80.0 240.0
-                                                         100.0],
-                                                :door [235.0 100.0]}]}])
+                                                :bounds [543.0 485.0 553.0
+                                                         505.0],
+                                                :door [548.0 505.0]}]}])
         extended-geometry (household/room-geometry extended)]
     (is (identical? geometry unchanged))
     (is (not (identical? geometry moved-geometry)))
-    (is (= [223.0 100.0]
+    (is (= [536.0 505.0]
            (:position (first (filter #(= :alice-bed (:id %))
                                (mapcat :fixtures
                                  (buildings/rooms moved-geometry)))))))
@@ -155,8 +155,8 @@
                  (set (map :id
                         (town/discovered-places (town/advance ready 100)
                                                 :joan)))))]
-    (is (not (contains? (seen [224.0 95.0]) :alice-bed)))
-    (is (contains? (seen [225.0 100.0]) :alice-bed))))
+    (is (not (contains? (seen [537.0 500.0]) :alice-bed)))
+    (is (contains? (seen [538.0 505.0]) :alice-bed))))
 
 (deftest one-bed-causes-one-floor-sleep
   (let [bedtime (* 16 hour-ms)
@@ -172,7 +172,7 @@
         two-beds (d/db-with ready
                             [{:place/id :second-bed,
                               :place/kind :bed,
-                              :place/position [227.0 100.0],
+                              :place/position [540.0 505.0],
                               :place/owner :alice,
                               :fixture/home :alice-home}])
         both-in-bed (town/advance two-beds 30000)
@@ -185,7 +185,7 @@
                    {:citizen/id :hugh, :citizen/hydration [900 next-bedtime]}
                    {:place/id :second-bed,
                     :place/kind :bed,
-                    :place/position [227.0 100.0],
+                    :place/position [540.0 505.0],
                     :place/owner :alice,
                     :fixture/home :alice-home}])
                 30000)]
@@ -208,15 +208,15 @@
                                  {:citizen/id id,
                                   :citizen/inventory {:roots 600},
                                   :citizen/position (if (= id bed-winner)
-                                                      [225.0 100.0]
-                                                      [226.0 101.5]),
+                                                      [538.0 505.0]
+                                                      [539.0 506.5]),
                                   :citizen/hydration [900 time]})))]
     (town/advance ready 30000)))
 
 (deftest completed-bed-clears-the-households-need
   (let [first-night (sleep-on-night (town/initial-town) 1 :alice)
         second-night (sleep-on-night first-night 2 :hugh)
-        with-bed (town/add-bed second-night :alice :second-bed [227.0 100.0])
+        with-bed (town/add-bed second-night :alice :second-bed [540.0 505.0])
         third-night (sleep-on-night with-bed 3 :alice)
         back-to-one-bed
           (d/db-with third-night [[:db/retractEntity [:place/id :second-bed]]])
@@ -232,12 +232,12 @@
     (is (= :floor (:surface (outcome fourth-night :hugh))))
     (is (false? (bed-needed? fourth-night :hugh)))
     (is (every? #(bed-needed? fifth-night %) [:alice :hugh]))
-    (is (bed-needed? (town/add-bed fifth-night :alice :alice-bed [224.0 100.0])
+    (is (bed-needed? (town/add-bed fifth-night :alice :alice-bed [537.0 505.0])
                      :alice))
     (is (thrown-with-msg?
           clojure.lang.ExceptionInfo
           #"already in use"
-          (town/add-bed fifth-night :alice :alice-chest [227.0 100.0])))
+          (town/add-bed fifth-night :alice :alice-chest [540.0 505.0])))
     (is (= [1 2 4 5]
            (:household/bed-shortage-nights
              (d/entity fifth-night [:household/id :alice]))))))
@@ -278,7 +278,7 @@
     (is (some? site))
     (is (thrown-with-msg? clojure.lang.ExceptionInfo
                           #"would block a citizen"
-                          (town/add-bed db :alice :second-bed [226.0 101.5])))
+                          (town/add-bed db :alice :second-bed [539.0 506.5])))
     (is (room/bed-fits? (household/room-geometry db :alice-home) site))
     (is (false? (bed-needed? (town/add-bed db :alice :second-bed site) :alice)))
     (is (every? #(some (partial room/route
@@ -296,20 +296,20 @@
 (deftest bed-installation-preserves-an-in-flight-breakfast-route
   (let [db (d/db-with (town/initial-town)
                       [{:household/id :alice,
-                        :household/breakfast {:position [229.0 100.0],
+                        :household/breakfast {:position [542.0 505.0],
                                               :serve-ms 1000}}
                        {:citizen/id :alice,
                         :citizen/action {:kind :breakfast,
-                                         :from [225.0 100.0],
-                                         :route [[229.0 100.0]],
-                                         :position [229.0 100.0]}}])]
+                                         :from [538.0 505.0],
+                                         :route [[542.0 505.0]],
+                                         :position [542.0 505.0]}}])]
     (is (thrown-with-msg? clojure.lang.ExceptionInfo
                           #"would block a citizen"
-                          (town/add-bed db :alice :second-bed [227.0 100.0])))))
+                          (town/add-bed db :alice :second-bed [540.0 505.0])))))
 
 (deftest floor-sleep-remains-indoors-when-a-bed-covers-the-home-marker
-  (let [db (town/add-bed (town/initial-town) :alice :second-bed [227.0 100.0])
-        outside [228.0 124.0]
+  (let [db (town/add-bed (town/initial-town) :alice :second-bed [540.0 505.0])
+        outside [541.0 529.0]
         db (d/db-with
              db
              [{:citizen/id :alice, :citizen/position outside}
@@ -321,7 +321,7 @@
                :citizen/sleep-outcome {:surface :bed, :fixture :second-bed}}])
         alice (citizen db :alice)
         home (assoc (get (:citizen/discovered-places alice) :alice-home)
-               :position [227.0 100.0])
+               :position [540.0 505.0])
         target (household/sleep-target db alice 0 home)]
     (is (= :floor (get-in target [:outcome :surface])))
     (is (room/walkable? (household/room-geometry db :alice-home)
@@ -331,18 +331,18 @@
   (let [old (d/db-with (town/initial-town)
                        [[:db/retract [:town/id :town] :town/furniture-grid?]
                         {:citizen/id :alice,
-                         :citizen/position [224.0 103.5],
+                         :citizen/position [537.0 508.5],
                          :citizen/action {:kind :household-stock,
-                                          :position [224.0 103.5]},
+                                          :position [537.0 508.5]},
                          :citizen/wake-ms 1000}
                         {:citizen/id :joan,
-                         :citizen/position [224.0 97.9],
+                         :citizen/position [537.0 502.9],
                          :citizen/wake-ms 1000}])
         migrated (town/advance old 100)
         room (household/room-geometry migrated :alice-home)]
     (is (room/walkable? room (:citizen/position (citizen migrated :alice))))
     (is (nil? (:citizen/action (citizen migrated :alice))))
-    (is (= [224.0 97.5] (:citizen/position (citizen migrated :joan))))))
+    (is (= [537.0 502.5] (:citizen/position (citizen migrated :joan))))))
 
 (deftest the-first-citizen-to-reach-the-bed-gets-it
   (let [bedtime (* 16 hour-ms)
@@ -351,13 +351,13 @@
                           {:citizen/id :alice,
                            :citizen/inventory {:roots 600},
                            :citizen/hydration [900 bedtime],
-                           :citizen/position [226.0 100.0]}
+                           :citizen/position [539.0 505.0]}
                           {:citizen/id :hugh,
                            :citizen/inventory {:roots 600},
                            :citizen/hydration [900 bedtime]}])]
-    (doseq [[x arrival-ms] [[225.0 0] [225.3 215]]]
+    (doseq [[x arrival-ms] [[538.0 0] [538.3 215]]]
       (let [ready (d/db-with ready
-                             [{:citizen/id :hugh, :citizen/position [x 100.0]}])
+                             [{:citizen/id :hugh, :citizen/position [x 505.0]}])
             coarse (town/advance ready 20000)
             fine (nth (iterate town/tick ready) 200)]
         (doseq [result [coarse fine]]
@@ -459,11 +459,16 @@
     (is (= {:roots 600} (:chest/costs (chest transferred))))))
 
 (deftest a-forager-keeps-gathering-when-the-household-has-enough-food
-  (let [initial (town/initial-town)
+  (let [town (town/initial-town)
+        ;; A nearby stranger can interrupt foraging with a trade inquiry.
+        initial (d/db-with town
+                           (for [{:keys [e v]} (d/datoms town :aevt :citizen/id)
+                                 :when (not (#{:alice :hugh} v))]
+                             [:db/retractEntity e]))
         db (d/db-with
              initial
              [{:citizen/id :alice,
-               :citizen/position [275.0 246.0],
+               :citizen/position [576.0 1005.0],
                :citizen/hydration [900 0],
                :citizen/energy-deadline-ms (* 10 hour-ms),
                :citizen/foraging [:forest 0],
@@ -473,28 +478,29 @@
                :citizen/costs {},
                :citizen/discovered-places {:forest {:id :forest,
                                                     :kind :forest,
-                                                    :position [275.0 246.0]}}}
+                                                    :position [576.0 1005.0]}}}
+              {:citizen/id :hugh, :citizen/wake-ms (* 3 hour-ms)}
               {:place/id :alice-chest, :chest/inventory {:roots 12000}}])
         result (town/advance db (* 2 hour-ms))
         alice (citizen result :alice)]
-    (is (= [275.0 246.0] (:citizen/position alice)))
+    (is (= [576.0 1005.0] (:citizen/position alice)))
     (is (= {:roots 1000, :berries 400} (:citizen/inventory alice)))
     (is (not= :household-stock (:kind (:citizen/action alice))))))
 
 (deftest one-household-purchase-keeps-household-target-and-one-carried-meal
   (let [ready (d/db-with (town/initial-town)
                          [{:citizen/id :alice,
-                           :citizen/position [228.0 120.0],
+                           :citizen/position [541.0 525.0],
                            :citizen/hydration [900 0],
                            :citizen/inventory {},
                            :citizen/costs {}}
                           {:citizen/id :hugh,
-                           :citizen/position [230.0 122.0],
+                           :citizen/position [543.0 527.0],
                            :citizen/hydration [900 0],
                            :citizen/inventory {},
                            :citizen/costs {}}
                           {:citizen/id :will,
-                           :citizen/position [228.0 121.0],
+                           :citizen/position [541.0 526.0],
                            :citizen/action {:kind :farm,
                                             :section :will-section-1,
                                             :complete-ms 120000},
@@ -528,7 +534,7 @@
                       [{:citizen/id :will,
                         :citizen/inventory {},
                         :citizen/costs {},
-                        :citizen/position [224.0 104.0],
+                        :citizen/position [537.0 509.0],
                         :citizen/discovered-places known}
                        {:place/id :alice-chest,
                         :chest/inventory {:roots 400},
@@ -540,7 +546,7 @@
         use-store #(household/transfer %
                                        (citizen % :will)
                                        {:chest :alice-chest,
-                                        :position [224.0 104.0]})
+                                        :position [537.0 509.0]})
         result (use-store public)]
     (let [visitor (d/db-with public
                              [[:db/retract [:citizen/id :will]

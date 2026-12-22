@@ -24,6 +24,22 @@
     (is (true? (get-in (render local) [:view :local?])))
     (is (not (identical? (:image estate) (:image (render local)))))))
 
+(deftest survey-marks-reach-the-far-corner-at-fit-scale
+  (let [size [1152 710]
+        dimensions (town/dimensions (town/initial-town))
+        view (cart/view {:zoom 1, :pan [0 0]} dimensions size)
+        points (atom [])
+        project (fn [point] (swap! points conj point) ((:project view) point))
+        image (java.awt.image.BufferedImage.
+                1152
+                710
+                java.awt.image.BufferedImage/TYPE_INT_RGB)
+        g (.createGraphics image)]
+    (try (cart/draw g {:dimensions dimensions} (assoc view :project project))
+         (is (some (fn [[x y]] (and (> x 1050) (> y 950))) @points))
+         (is (every? (fn [[x y]] (and (< x 1152) (< y 1056))) @points))
+         (finally (.dispose g)))))
+
 (deftest point-homes
   (let [{:keys [places arms]} (cart/landscape (town/initial-town :economy))
         homes (filter #(= :home (:kind %)) places)]

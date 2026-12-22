@@ -157,10 +157,10 @@
 (deftest private-well-can-only-be-used-by-its-owners
   (let [db (town/add-object (town/initial-town)
                             :alice :garden-well
-                            :well [228.0 126.0])
+                            :well [541.0 531.0])
         db (d/db-with db
                       (for [id [:alice :hugh :will]]
-                        {:citizen/id id, :citizen/position [228.0 126.0]}))
+                        {:citizen/id id, :citizen/position [541.0 531.0]}))
         public
           (d/db-with db [[:db/retract [:place/id :garden-well] :place/owner]])]
     (is (identical? db (town/observe-well db :will)))

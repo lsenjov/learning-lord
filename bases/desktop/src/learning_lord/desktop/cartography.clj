@@ -200,15 +200,16 @@
     (.draw g rect)))
 
 (defn- registration
-  [^Graphics2D g project]
+  [^Graphics2D g project [width height] scale]
   (.setColor g faint)
   (.setStroke g (BasicStroke. 0.85))
-  (doseq [x (range 24 504 48)
-          y (range 24 288 48)
-          :let [[px py] (project [x y])]]
-    (line g (- px 6) py (+ px 6) py)
-    (line g px (- py 6) px (+ py 6))
-    (.draw g (Ellipse2D$Double. (- px 1.8) (- py 1.8) 3.6 3.6))))
+  (let [spacing (* 48 (Math/ceil (/ 1.0 scale)))]
+    (doseq [x (range 24 width spacing)
+            y (range 24 height spacing)
+            :let [[px py] (project [x y])]]
+      (line g (- px 6) py (+ px 6) py)
+      (line g px (- py 6) px (+ py 6))
+      (.draw g (Ellipse2D$Double. (- px 1.8) (- py 1.8) 3.6 3.6)))))
 
 (defn- compass
   [^Graphics2D g]
@@ -349,7 +350,8 @@
         people (town/peasants db)
         owners (into {} (map (juxt :home :household)) people)
         ids (distinct (concat (map :owner homes) (keep :household people)))]
-    {:homes homes,
+    {:dimensions (town/dimensions db),
+     :homes homes,
      :arms (heraldry/arms ids),
      :places (mapv (fn [{:keys [id kind], :as place}]
                      (cond-> (select-keys place
@@ -366,7 +368,7 @@
      :size size}))
 
 (defn draw
-  [^Graphics2D g {:keys [homes places arms]}
+  [^Graphics2D g {:keys [homes places arms dimensions]}
    {:keys [project scale local? size]}]
   (let [[w h] size]
     (.setRenderingHint g
@@ -377,7 +379,7 @@
                        RenderingHints/VALUE_INTERPOLATION_BILINEAR)
     (.setPaint g @parchment)
     (.fillRect g 0 0 w h)
-    (when (and (not local?) (>= scale 1)) (registration g project))
+    (when-not local? (registration g project dimensions scale))
     (doseq [{:keys [owner position], :as place} places]
       (landmark g place project scale)
       (when (and owner (not local?))
@@ -393,7 +395,7 @@
     (when-not (= key (:key @cache))
       (let [image (BufferedImage. w h BufferedImage/TYPE_INT_RGB)
             g (.createGraphics image)
-            viewport (view camera (town/dimensions db) size)]
+            viewport (view camera (:dimensions scene) size)]
         (try (draw g scene viewport) (finally (.dispose g)))
         (vreset! cache {:key key, :image image, :scene scene, :view viewport})))
     @cache))

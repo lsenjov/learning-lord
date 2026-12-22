@@ -14,13 +14,16 @@
 
 (deftest selection-follows-projection
   (let [db (town/initial-town)
-        homes (town/room-layouts db)]
+        homes (town/room-layouts db)
+        alice-home (:position (first (filter #(= :alice-home (:id %))
+                                       (town/places db))))]
     (doseq [zoom [1 5]
             :let [view (cart/view {:zoom zoom, :pan [0 0]}
                                   (town/dimensions db)
                                   [1400 900])
                   zones (atlas/layout view homes (town/peasants db))]]
-      (is (= :alice (:household (atlas/hit zones ((:project view) [228 102])))))
+      (is (= :alice
+             (:household (atlas/hit zones ((:project view) alice-home)))))
       (doseq [{:keys [center name]} zones
               :when name]
         (is (= name (:name (atlas/hit zones center))))))))

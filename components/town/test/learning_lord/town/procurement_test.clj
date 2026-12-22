@@ -134,7 +134,8 @@
 
 (deftest a-lounging-seller-can-still-trade
   (let [ready (d/db-with (commissioned-bed 0 0)
-                         [[:db/retract [:citizen/id :agnes] :citizen/wake-ms]
+                         [{:citizen/id :thomas, :citizen/position [576.0 880.0]}
+                          [:db/retract [:citizen/id :agnes] :citizen/wake-ms]
                           {:citizen/id :agnes,
                            :citizen/inventory {:roots 4800, :planks 2}}
                           {:place/id :agnes-chest,
@@ -153,6 +154,7 @@
         ready (d/db-with (commissioned-bed 0 start)
                          [{:town/id :town, :town/time-ms start}
                           {:citizen/id :thomas,
+                           :citizen/position [576.0 880.0],
                            :citizen/hydration [900 start],
                            :citizen/energy-deadline-ms (+ bedtime 3600000)}
                           {:citizen/id :agnes, :citizen/costs {:planks 102}}])

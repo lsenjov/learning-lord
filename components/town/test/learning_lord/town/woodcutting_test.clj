@@ -36,10 +36,10 @@
 
 (deftest a-forest-work-block-produces-one-log
   (let [db (ready)
-        forest {:id :forest, :kind :forest, :position [275.0 246.0]}
+        forest {:id :forest, :kind :forest, :position [576.0 1005.0]}
         near-forest (d/db-with db
                                [{:citizen/id :agnes,
-                                 :citizen/position [275.0 244.0],
+                                 :citizen/position [576.0 1003.0],
                                  :citizen/discovered-places
                                    (assoc (:citizen/discovered-places (agnes
                                                                         db))
@@ -88,7 +88,7 @@
                 :place/kind :chest,
                 :fixture/home :agnes-home,
                 :place/owner :agnes,
-                :place/position [332.5 70.5],
+                :place/position [573.5 961.5],
                 :chest/inventory {:planks n},
                 :chest/costs {:planks (* 5 n)}})))
 
@@ -152,7 +152,7 @@
 
 (deftest gathering-competes-with-purchasing-and-produces-usable-fuel
   (let [db (ready)
-        forest {:id :forest, :kind :forest, :position [275.0 246.0]}
+        forest {:id :forest, :kind :forest, :position [576.0 1005.0]}
         db (d/db-with db
                       [{:citizen/id :agnes,
                         :citizen/position (:position forest),
@@ -190,7 +190,7 @@
 
 (deftest food-only-triggers-a-logging-trip-home-when-the-log-would-not-fit
   (let [db (ready)
-        forest {:id :forest, :kind :forest, :position [275.0 246.0]}
+        forest {:id :forest, :kind :forest, :position [576.0 1005.0]}
         start (fn [roots]
                 (town/advance (d/db-with db
                                          [{:citizen/id :agnes,
@@ -210,7 +210,7 @@
 
 (deftest a-chest-can-take-food-even-when-it-cannot-fit-the-pending-firewood
   (let [db (ready)
-        forest {:id :forest, :kind :forest, :position [275.0 246.0]}
+        forest {:id :forest, :kind :forest, :position [576.0 1005.0]}
         ready (d/db-with db
                          [{:citizen/id :agnes,
                            :citizen/position (:position forest),

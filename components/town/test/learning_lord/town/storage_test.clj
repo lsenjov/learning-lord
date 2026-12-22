@@ -31,10 +31,10 @@
 (deftest paid-stock-is-reserved-until-physical-collection
   (let [db (d/db-with (town/initial-town)
                       [{:citizen/id :joan,
-                        :citizen/position [200.0 124.0],
+                        :citizen/position [270.0 530.0],
                         :citizen/inventory {:flax 500}}
                        {:citizen/id :alice,
-                        :citizen/position [200.0 125.0],
+                        :citizen/position [270.0 531.0],
                         :citizen/inventory {:roots 24300, :flax 100},
                         :citizen/costs {:roots 20}}
                        {:place/id :joan-chest,
@@ -161,13 +161,13 @@
         ready (d/db-with (town/initial-town)
                          [{:town/id :town, :town/time-ms bedtime}
                           {:citizen/id :edith,
-                           :citizen/position [275.0 246.0],
+                           :citizen/position [576.0 1005.0],
                            :citizen/hydration [900 bedtime],
                            :citizen/energy-deadline-ms (+ bedtime 3600000),
                            :citizen/inventory {:roots 2400},
                            :citizen/costs {:roots 160}}])
         walking (town/advance ready 1000)
-        asleep (town/advance walking 180000)
+        asleep (town/advance walking 360000)
         edith (person asleep :edith)
         chest (d/entity asleep [:place/id :edith-chest])]
     (is (= :edith-chest
@@ -198,7 +198,7 @@
 (deftest a-blocked-deposit-does-not-recall-a-fed-resident-for-a-refill
   (let [db (d/db-with (town/initial-town)
                       [{:citizen/id :edith,
-                        :citizen/position [275.0 246.0],
+                        :citizen/position [576.0 1005.0],
                         :citizen/deposit :bowl,
                         :citizen/inventory {:bowl 1}}
                        {:place/id :edith-chest,

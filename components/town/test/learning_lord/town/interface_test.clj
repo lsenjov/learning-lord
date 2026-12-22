@@ -3,6 +3,7 @@
             [datascript.core :as d]
             [learning-lord.town.interface :as town]
             [learning-lord.town.exploration :as exploration]
+            [learning-lord.town.navigation :as navigation]
             [learning-lord.town.simulation :as simulation]))
 
 (defn- remembered-water
@@ -325,6 +326,20 @@
       (doseq [{:keys [center]} (exploration/regions db)]
         (is (contains? (town/explored-regions (look-from db :joan center) :joan)
                        center))))))
+
+(deftest exploration-chooses-the-shortest-reachable-route
+  (let [db (town/initial-town :exploration)
+        start [48.0 140.0]
+        near [48.0 144.0]
+        far [48.0 48.0]
+        choose (fn [distances]
+                 (with-redefs [navigation/path-distance
+                                 (fn [_ _ point] (distances point ##Inf))]
+                   (exploration/target db {} start)))]
+    (is (= {:position far} (choose {near 110.0, far 92.0})))
+    (is (= {:position far} (choose {near 92.0, far 92.0})))
+    (is (= {:position near} (choose {near 4.0, far 92.0})))
+    (is (nil? (choose {})))))
 
 (deftest remembered-landmarks
   (let [initial (town/initial-town :exploration)

@@ -22,9 +22,17 @@
   (let [unexplored (remove (:citizen/explored-regions citizen #{})
                      (map :center (regions town)))
         room (household/room-geometry town)
-        distance-to (partial navigation/path-distance room position)]
-    (when-let [center (first (sort-by (juxt distance-to identity) unexplored))]
-      (when (< (distance-to center) ##Inf) {:position center}))))
+        direct (partial navigation/distance position)
+        nearer (fn [[length _ :as best] center]
+                 ;; A route cannot beat the straight-line distance.
+                 (if (> (direct center) length)
+                   (reduced best)
+                   (let [candidate [(navigation/path-distance room
+                                                              position
+                                                              center) center]]
+                     (if (neg? (compare candidate best)) candidate best))))
+        [length center] (reduce nearer [##Inf nil] (sort-by direct unexplored))]
+    (when (< length ##Inf) {:position center})))
 
 (defn forage-target
   [town citizen position]

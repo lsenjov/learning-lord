@@ -100,16 +100,17 @@
 (deftest idle-farmers-only-need-more-land-when-another-crop-would-pay
   (let [field
           {:at 0, :growth 0, :crop :potatoes, :weeded? false, :water 172800000}
-        well {:id :chapel-well, :kind :well, :position [274.0 138.0]}
-        ready (d/db-with (town/initial-town)
+        db (town/initial-town)
+        well (first (filter #(= :chapel-well (:id %)) (town/places db)))
+        section (get-in (citizen db :joan) [:citizen/fields :joan-section-1])
+        ready (d/db-with db
                          [{:citizen/id :joan,
                            :citizen/inventory {:roots 4800},
                            :citizen/hydration [900 0],
                            :citizen/position (:position well),
                            :citizen/discovered-places {:chapel-well well},
-                           :citizen/fields {:joan-section-1 {:position [78.0
-                                                                        128.0],
-                                                             :state field}}}
+                           :citizen/fields {:joan-section-1 (assoc section
+                                                              :state field)}}
                           {:place/id :joan-section-1, :field/state field}])
         taxed (town/set-policy ready [:household :joan] :revenue {:rate 100})
         activity #(get-in (citizen (town/advance % 1000) :joan)

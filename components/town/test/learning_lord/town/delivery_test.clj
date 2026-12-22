@@ -9,7 +9,7 @@
 
 (defn- assigned-well
   [db]
-  (let [position [228.0 124.0]
+  (let [position [541.0 529.0]
         thomas (citizen db :thomas)]
     (d/db-with db
                [{:citizen/id :thomas,
@@ -50,9 +50,9 @@
                                           (fn [db _ _ time _] [db time]))]
     (is (= 2
            (get-in (d/entity delivered [:town/id :town])
-                   [:town/construction-stockpiles [228.0 124.0] :planks])))
+                   [:town/construction-stockpiles [541.0 529.0] :planks])))
     (is (empty? (:citizen/inventory (citizen delivered :thomas))))
     (is (nil? (:household/order (purse after-cancel :alice))))
     (is (= 2
            (get-in (d/entity after-cancel [:town/id :town])
-                   [:town/construction-stockpiles [228.0 124.0] :planks])))))
+                   [:town/construction-stockpiles [541.0 529.0] :planks])))))

@@ -30,9 +30,9 @@
                           (assoc (:citizen/discovered-places p)
                             :forest {:kind :forest,
                                      :id :forest,
-                                     :position [275.0 246.0]})}])
+                                     :position [576.0 1005.0]})}])
         start (town/advance db 10000)
-        finished (nth (iterate #(town/advance % 1000) start) 28800)
+        finished (nth (iterate #(town/advance % 1000) start) 30600)
         stock (household/stock finished (person finished potter))
         purse (house finished :settlement-1)]
     (is (knowledge/known? p :water-jug))
@@ -86,7 +86,10 @@
                                  (town/make-thirsty :alice)
                                  (town/make-thirsty :hugh))
                              10000)
-        dry (town/advance (town/set-well-water db false) 160000)]
+        dry (town/advance (d/db-with (town/set-well-water db false)
+                                     [{:place/id :dry-well,
+                                       :well/has-water? false}])
+                          160000)]
     (is (= 1
            (count (filter #(= :water-run
                               (:kind (:citizen/action (person walking %))))

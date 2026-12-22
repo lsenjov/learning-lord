@@ -72,14 +72,14 @@
                          [{:place/id :alice-chest, :place/owner :joan}])
               (d/db-with (ready {:roots 1200} {} {})
                          [{:citizen/id :hugh,
-                           :citizen/position [228.0 120.0]}])]]
+                           :citizen/position [541.0 525.0]}])]]
     (let [awake (town/advance db 1)]
       (is (not (breakfast? awake)))
       (is (= [nil (+ dawn-ms hour-ms)] (field awake :citizen/wake-ms))))))
 
 (deftest breakfast-starts-on-arrival-and-lasts-fifteen-minutes
   (let [db (d/db-with (unfurnished (ready {:roots 1200} {} {}))
-                      [{:citizen/id :hugh, :citizen/position [232.5 102.0]}])
+                      [{:citizen/id :hugh, :citizen/position [545.5 507.0]}])
         ;; Hugh starts 4.5 meters from the meeting point and walks at 1.4
         ;; m/s.
         walking (town/advance db 3215)
@@ -91,7 +91,7 @@
     (is (= [:gathering-for-breakfast :gathering-for-breakfast]
            (field walking :citizen/activity)))
     (doseq [meal [served fine last-ms]]
-      (is (= [[228.0 102.0] [228.0 102.0]] (field meal :citizen/position)))
+      (is (= [[541.0 507.0] [541.0 507.0]] (field meal :citizen/position)))
       (is (= [:eating-breakfast :eating-breakfast]
              (field meal :citizen/activity)))
       (is
@@ -150,7 +150,7 @@
 
 (deftest breakfast-can-draw-from-two-reachable-stores
   (let [db (-> (ready {} {} {:roots 400})
-               (town/add-object :alice :wardrobe :wardrobe [227.0 100.0])
+               (town/add-object :alice :wardrobe :wardrobe [540.0 505.0])
                (d/db-with [{:place/id :wardrobe,
                             :chest/inventory {:roots 800},
                             :chest/costs {:roots 800}}]))

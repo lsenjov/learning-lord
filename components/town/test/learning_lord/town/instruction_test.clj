@@ -20,7 +20,7 @@
                         {:citizen/id :alice, :citizen/clothing-until-ms 0}]
                        (for [id [:alice :edith]]
                          {:citizen/id id,
-                          :citizen/position [228.0 102.0],
+                          :citizen/position [541.0 507.0],
                           :citizen/hydration [900 0],
                           :citizen/energy-deadline-ms 40000000,
                           :citizen/idle-until-ms 10000000})))))
@@ -78,7 +78,7 @@
                                         ids
                                         300000
                                         (constantly false)
-                                        (constantly {:position [228.0 102.0]}))
+                                        (constantly {:position [541.0 507.0]}))
         observing (schedule db)
         observed (instruction/finish observing 2100000)
         experimenting (schedule

@@ -184,14 +184,16 @@
                                                   :wanted 48,
                                                   :time-ms 1})))
         tried (evidence :shortage)
-        lead (d/db-with tried
-                        [{:citizen/id :edith, :citizen/position [426.0 220.0]}
-                         {:citizen/id :robert,
-                          :citizen/trade-memory
-                            (assoc (:citizen/trade-memory (citizen tried
-                                                                   :robert))
-                              :people {:alice {:profession :weaver,
-                                               :position [226.0 101.5]}})}])
+        lead (d/db-with
+               tried
+               [{:citizen/id :edith,
+                 :citizen/position (:citizen/position (citizen tried :robert))}
+                {:citizen/id :robert,
+                 :citizen/trade-memory
+                   (assoc (:citizen/trade-memory (citizen tried :robert))
+                     :people {:alice {:profession :weaver,
+                                      :position (:citizen/position
+                                                  (citizen tried :alice))}})}])
         packed (d/db-with lead
                           [{:citizen/id :robert,
                             :citizen/inventory

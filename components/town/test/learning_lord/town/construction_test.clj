@@ -82,7 +82,7 @@
                                 :domain
                                 :revenue
                                 {:rate 25})
-                (concat [{:citizen/id :thomas, :citizen/position [228.0 124.0]}]
+                (concat [{:citizen/id :thomas, :citizen/position [541.0 529.0]}]
                         (for [name [:alice :hugh :thomas]]
                           {:citizen/id name, :citizen/hydration [900 0]})))
         working (town/advance ready 120000)
@@ -95,10 +95,10 @@
         waiting (town/advance blocked (- finish (town/time-ms blocked)))
         cleared (d/db-with waiting
                            [{:citizen/id :hugh,
-                             :citizen/position [232.5 104.5]}])
+                             :citizen/position [545.5 509.5]}])
         completed (town/advance cleared 60000)
         later (town/advance completed 60000)
-        other-bed (town/add-bed working :alice :gift [227.0 100.0])
+        other-bed (town/add-bed working :alice :gift [540.0 505.0])
         cancelled (town/advance other-bed 1000)
         woodworking (fn [db]
                       (some #(when (= :woodworking (:skill %)) (:pending-ms %))
@@ -142,20 +142,29 @@
 
 (defn- ready-market
   []
-  (let [time 3600000
-        ready (d/db-with
-                (town/initial-town)
-                (for [name [:alice :hugh :thomas :agnes]]
-                  (cond-> {:citizen/id name, :citizen/hydration [900 0]}
-                    (not= :agnes name) (assoc :citizen/wake-ms (inc time)))))]
-    (d/db-with (town/advance ready time)
-               [{:household/id :alice, :household/needs-bed? true}
-                {:citizen/id :thomas,
-                 :citizen/inventory {:roots 600},
-                 :citizen/costs {:roots 40}}
-                {:place/id :thomas-chest,
-                 :chest/inventory {:roots 7400, :berries 8000},
-                 :chest/costs {:roots (/ 7400 15), :berries (/ 8000 30)}}])))
+  (let [town (needs-bed)
+        meeting [576.0 550.0]]
+    (d/db-with town
+               (concat (for [id [:joan :will :edith :robert]]
+                         {:citizen/id id, :citizen/wake-ms 10000000})
+                       (for [id [:alice :hugh :thomas :agnes]]
+                         {:citizen/id id, :citizen/hydration [900 0]})
+                       [{:citizen/id :agnes,
+                         :citizen/position meeting,
+                         :citizen/idle-until-ms 10000000,
+                         :citizen/inventory {:roots 600, :planks 2},
+                         :citizen/costs {:roots 40, :planks 10}}
+                        {:citizen/id :thomas,
+                         :citizen/position [576.0 525.0],
+                         :citizen/trade-memory
+                           {:people {:agnes {:position meeting,
+                                             :profession :woodcutter}}},
+                         :citizen/inventory {:roots 600},
+                         :citizen/costs {:roots 40}}
+                        {:place/id :thomas-chest,
+                         :chest/inventory {:roots 7400, :berries 8000},
+                         :chest/costs {:roots (/ 7400 15),
+                                       :berries (/ 8000 30)}}]))))
 
 (deftest an-affordable-bed-need-triggers-a-plank-purchase
   (let [ready (ready-market)
@@ -210,7 +219,7 @@
 (deftest an-in-flight-plank-purchase-stops-if-the-bed-need-is-filled
   (let [ready (ready-market)
         shopping (town/advance ready 1)
-        helped (town/add-bed shopping :alice :gift [227.0 100.0])
+        helped (town/add-bed shopping :alice :gift [540.0 505.0])
         later (town/advance helped 600000)]
     (is (= :buying-planks
            (:activity (:citizen/action (citizen shopping :thomas)))))
@@ -228,7 +237,7 @@
                     (take 61 (iterate #(town/advance % 5000) (ready-market)))))
         action (:citizen/action (citizen talking :thomas))
         later (-> talking
-                  (town/add-bed :alice :gift [227.0 100.0])
+                  (town/add-bed :alice :gift [540.0 505.0])
                   (town/advance 1000))
         entries (filter #(= :planks (:good %)) (town/ledger later))
         accounts (fn [id]
@@ -371,6 +380,6 @@
         ready (reduce #(household/record-shortage %1 :alice :chair %2)
                 db
                 [1 2 2 3 3])
-        resolved (town/add-object ready :alice :new-chair :chair [230.5 103.0])]
+        resolved (town/add-object ready :alice :new-chair :chair [543.5 508.0])]
     (is (= 3 (household/shortage-days (purse ready :alice) :chair)))
     (is (zero? (household/shortage-days (purse resolved :alice) :chair)))))

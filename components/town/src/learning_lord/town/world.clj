@@ -28,6 +28,35 @@
    :place/kind :clay-deposit,
    :place/position [246.0 192.0]})
 
+(def ^:private compact-layout
+  {:dimensions [504.0 288.0],
+   :chapel-well [274.0 138.0],
+   :dry-well [180.0 144.0],
+   :west-well-wet? false,
+   :forest (:place/position forest),
+   :joan [90.0 144.0],
+   :will [375.0 144.0],
+   :alice [228.0 102.0],
+   :hugh [330.0 181.0],
+   :edith [165.0 208.0],
+   :robert [426.0 220.0]})
+
+(def ^:private expanded-layout
+  {:dimensions [1152.0 1056.0],
+   :chapel-well [598.0 550.0],
+   :dry-well [554.0 550.0],
+   :west-well-wet? true,
+   :forest [576.0 1005.0],
+   :clay [576.0 633.0],
+   :joan [160.0 550.0],
+   :will [992.0 550.0],
+   :alice [541.0 507.0],
+   :hugh [541.0 507.0],
+   :edith [536.0 587.0],
+   :robert [615.0 587.0],
+   :thomas [608.0 507.0],
+   :agnes [576.0 960.0]})
+
 (defn with-clay
   [town]
   (if (d/entity town [:place/id :clay-deposit])
@@ -35,38 +64,40 @@
     (d/db-with town [clay-deposit])))
 
 (defn- initial-landmarks
-  [sight thirsty-water-ml]
-  (let [town (d/db-with (d/empty-db schema)
-                        [{:town/id :town,
-                          :town/dimensions [504.0 288.0],
-                          :town/time-ms 0,
-                          :town/food-start-ms 0}
-                         {:place/id :joan-home,
-                          :place/kind :home,
-                          :place/position [90.0 144.0]}
-                         {:place/id :will-home,
-                          :place/kind :home,
-                          :place/position [375.0 144.0]}
-                         {:place/id :chapel-well,
-                          :place/kind :well,
-                          :place/position [274.0 138.0],
-                          :well/has-water? true}
-                         {:place/id :dry-well,
-                          :place/kind :well,
-                          :place/position [180.0 144.0],
-                          :well/has-water? false}
-                         {:place/id :south-tree,
-                          :place/kind :tree,
-                          :place/position [120.0 228.0]}
-                         {:place/id :north-tree,
-                          :place/kind :tree,
-                          :place/position [408.0 36.0]}
-                         {:place/id :west-rock,
-                          :place/kind :rock,
-                          :place/position [48.0 24.0]}
-                         {:place/id :east-rock,
-                          :place/kind :rock,
-                          :place/position [492.0 216.0]} forest])]
+  [layout sight thirsty-water-ml]
+  (let [town (d/db-with
+               (d/empty-db schema)
+               [{:town/id :town,
+                 :town/dimensions (:dimensions layout),
+                 :town/time-ms 0,
+                 :town/food-start-ms 0}
+                {:place/id :joan-home,
+                 :place/kind :home,
+                 :place/position (:joan layout)}
+                {:place/id :will-home,
+                 :place/kind :home,
+                 :place/position (:will layout)}
+                {:place/id :chapel-well,
+                 :place/kind :well,
+                 :place/position (:chapel-well layout),
+                 :well/has-water? true}
+                {:place/id :dry-well,
+                 :place/kind :well,
+                 :place/position (:dry-well layout),
+                 :well/has-water? (:west-well-wet? layout)}
+                {:place/id :south-tree,
+                 :place/kind :tree,
+                 :place/position [120.0 228.0]}
+                {:place/id :north-tree,
+                 :place/kind :tree,
+                 :place/position [408.0 36.0]}
+                {:place/id :west-rock,
+                 :place/kind :rock,
+                 :place/position [48.0 24.0]}
+                {:place/id :east-rock,
+                 :place/kind :rock,
+                 :place/position [492.0 216.0]}
+                (assoc forest :place/position (:forest layout))])]
     (d/db-with town
                (for [[citizen home] initial-homes
                      :let [position (:place/position
@@ -108,18 +139,19 @@
 
 (defn initial-town
   [scenario sight thirsty-water-ml day-ms]
-  (let [town (initial-landmarks sight thirsty-water-ml)]
+  (let [layout (if (= scenario :households) expanded-layout compact-layout)
+        town (initial-landmarks layout sight thirsty-water-ml)]
     (if (= scenario :exploration)
       town
-      (let [residents (cond-> [[:joan :farmer [90.0 144.0] 2]
-                               [:will :farmer [375.0 144.0] 5]
-                               [:alice :weaver [228.0 102.0] 8]
-                               [:hugh :weaver [330.0 181.0] 12]
-                               [:edith :tailor [165.0 208.0] 15]
-                               [:robert :tailor [426.0 220.0] 18]]
+      (let [residents (cond-> [[:joan :farmer (:joan layout) 2]
+                               [:will :farmer (:will layout) 5]
+                               [:alice :weaver (:alice layout) 8]
+                               [:hugh :weaver (:hugh layout) 12]
+                               [:edith :tailor (:edith layout) 15]
+                               [:robert :tailor (:robert layout) 18]]
                         (= scenario :households)
-                          (conj [:thomas :carpenter [313.0 62.0] 20]
-                                [:agnes :woodcutter [335.0 69.0] 22]))
+                          (conj [:thomas :carpenter (:thomas layout) 20]
+                                [:agnes :woodcutter (:agnes layout) 22]))
             town (d/db-with
                    town
                    (cons {:town/id :town, :town/scenario scenario}
@@ -172,7 +204,10 @@
                          :citizen/hydration [thirsty-water-ml 0]
                          :citizen/activity :seeking-water)))]
           (if (= scenario :households)
-            (let [town (household/install (with-clay town))
+            (let [town (household/install (d/db-with town
+                                                     [(assoc clay-deposit
+                                                        :place/position
+                                                          (:clay layout))]))
                   town (d/db-with
                          town
                          (for
@@ -187,10 +222,10 @@
   [town]
   (reduce-kv (fn [town household rect] (land/grant town household rect))
              town
-             {:joan [55.0 105.0 125.0 155.0],
-              :will [340.0 105.0 410.0 155.0],
-              :alice [214.0 88.0 260.0 132.0],
-              :edith [142.0 184.0 188.0 246.0],
-              :robert [398.0 188.0 454.0 254.0],
-              :thomas [283.0 20.0 324.0 68.0],
-              :agnes [325.0 62.0 375.0 100.0]}))
+             {:joan [125.0 511.0 195.0 561.0],
+              :will [957.0 511.0 1027.0 561.0],
+              :alice [527.0 493.0 573.0 537.0],
+              :edith [513.0 563.0 559.0 625.0],
+              :robert [587.0 555.0 643.0 621.0],
+              :thomas [578.0 465.0 619.0 513.0],
+              :agnes [566.0 953.0 616.0 991.0]}))

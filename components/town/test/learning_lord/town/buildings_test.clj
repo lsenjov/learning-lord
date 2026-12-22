@@ -21,13 +21,13 @@
                (concat (map (fn [{:keys [e]}] [:db/retractEntity e])
                          (d/datoms town :aevt :fixture/home))
                        [{:place/id :alice-home,
-                         :home/room {:bounds [227.5 100.5 229.0 104.0],
-                                     :door [228.0 104.0]}}
+                         :home/room {:bounds [540.5 505.5 542.0 509.0],
+                                     :door [541.0 509.0]}}
                         {:household/id :alice, :household/needs-bed? true}
-                        {:citizen/id :alice, :citizen/position [228.0 102.0]}
-                        {:citizen/id :hugh, :citizen/position [228.0 102.5]}
+                        {:citizen/id :alice, :citizen/position [541.0 507.0]}
+                        {:citizen/id :hugh, :citizen/position [541.0 507.5]}
                         {:citizen/id :thomas,
-                         :citizen/position [228.0 108.0],
+                         :citizen/position [541.0 513.0],
                          :citizen/inventory {:planks 14, :roots 4800},
                          :citizen/costs {:planks 140}}]))))
 
@@ -55,7 +55,7 @@
                       (d/db-with (tiny-home)
                                  [{:place/id :obstruction,
                                    :place/kind :rock,
-                                   :place/position [228.0 99.0]}])]]]
+                                   :place/position [541.0 504.0]}])]]]
     (testing (name kind)
       (let [ordered (commission db 0)
             order (:household/order (customer ordered))
@@ -70,7 +70,7 @@
                                            (citizen finished :alice)
                                            later
                                            {:id :alice-home,
-                                            :position [228.0 102.0]})]
+                                            :position [541.0 507.0]})]
         (is (= kind (:kind order)))
         (is (= 2 (count (:rooms layout))))
         (is (= (if (= kind :extension) 1 2)
@@ -79,7 +79,7 @@
         (is (= (:position bed) (:position (first (:fixtures bed-room)))))
         (is (= (:bed bed) (:fixture (:outcome target))))
         (is (seq (navigation/route (household/room-geometry finished)
-                                   [228.0 102.0]
+                                   [541.0 507.0]
                                    (:position target))))
         (is (not (:household/needs-bed? (customer finished))))
         (is (= (- 20000 (:coins order) 100)

@@ -43,16 +43,21 @@
 
 (defn install
   [town]
-  (let [shared (d/db-with town
+  (let [shared-home (d/entity town [:place/id :alice-home])
+        shared-position (:place/position shared-home)
+        alice-position (mapv + shared-position [-2.0 -0.5])
+        hugh-position (mapv + shared-position [4.5 2.5])
+        shared (d/db-with town
                           [[:db/retractEntity [:place/id :hugh-home]]
                            [:db/retractEntity [:household/id :hugh]]
                            {:town/id :town,
                             :town/room-home :alice-home,
                             :town/furniture-grid? true}
                            {:household/id :alice, :household/coins 20000}
-                           {:citizen/id :alice, :citizen/position [226.0 101.5]}
+                           {:citizen/id :alice,
+                            :citizen/position alice-position}
                            {:citizen/id :hugh,
-                            :citizen/position [232.5 104.5],
+                            :citizen/position hugh-position,
                             :citizen/home :alice-home,
                             :citizen/household :alice}])]
     (d/db-with shared

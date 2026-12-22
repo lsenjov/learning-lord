@@ -18,11 +18,11 @@
     (town/initial-town)
     [{:household/id :alice, :household/jug? true, :household/water-ml 0}
      {:citizen/id :alice,
-      :citizen/position [228.0 102.0],
+      :citizen/position [541.0 507.0],
       :citizen/inventory {:flax 200, :roots 600},
       :citizen/costs {:flax 16}}
      {:citizen/id :hugh,
-      :citizen/position [228.0 102.0],
+      :citizen/position [541.0 507.0],
       :citizen/inventory {:flax 200, :roots 600},
       :citizen/costs {:flax 16},
       :citizen/skills {}}]))
@@ -112,7 +112,7 @@
                         :citizen/inventory {:flax 24399, :roots 601},
                         :citizen/knowledge {:potatoes {:state :known},
                                             :forage {:state :known}},
-                        :citizen/fields {:crop {:position [228.0 102.0],
+                        :citizen/fields {:crop {:position [541.0 507.0],
                                                 :state {:crop :potatoes,
                                                         :growth 259200000,
                                                         :water 0,
@@ -315,7 +315,7 @@
         db (planning/reconcile db (person db :hugh) 100)
         away (planning/reconcile db (person db :alice) 101)
         home (d/db-with away
-                        [{:citizen/id :alice, :citizen/position [228.0 102.0]}])
+                        [{:citizen/id :alice, :citizen/position [541.0 507.0]}])
         seen (planning/reconcile home (person home :alice) 102)]
     (is (= :superseded (:status (first (town/plans away :alice)))))
     (is (plans/expecting (person away :alice) :water 101))
