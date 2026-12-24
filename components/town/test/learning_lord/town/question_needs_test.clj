@@ -230,7 +230,12 @@
     (is (empty? (targets (sleep packed :robert) :robert)))
     (with-redefs [experience/supplier-reports (constantly {:alice
                                                              :out-of-stock})]
-      (is (= {:clothing-block 6} (targets (sleep lead :robert) :robert))))))
+      (is (empty? (targets (sleep lead :robert) :robert))))
+    (let [paused (d/db-with lead
+                            [{:citizen/id :robert,
+                              :citizen/availability
+                                {:cloth {:alice {:wait-until ##Inf}}}}])]
+      (is (= {:clothing-block 6} (targets (sleep paused :robert) :robert))))))
 
 (deftest a-busy-loom-can-block-both-cloth-and-the-block-made-from-it
   (let [db (d/db-with

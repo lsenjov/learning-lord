@@ -22,6 +22,7 @@
                           :db/cardinality :db.cardinality/many},
    :citizen/conversation {:db/valueType :db.type/ref},
    :citizen/collection-memory {:db/valueType :db.type/ref},
+   :memory/restock-for {:db/valueType :db.type/ref},
    :memory/current-for {:db/valueType :db.type/ref},
    :memory/key {:db/index true},
    :memory/due {:db/index true}})
@@ -35,7 +36,8 @@
                (:question/active-for existing)
                (:practice/due existing)
                (:study/pending-for existing)
-               (:memory/review-for existing))
+               (:memory/review-for existing)
+               (:memory/restock-for existing))
             town
           (:memory/trade-at existing) (d/with-schema town
                                                      (merge existing schema))

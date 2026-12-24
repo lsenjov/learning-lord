@@ -89,3 +89,7 @@
         (is (= 0 (.getRowCount turns)))
         (.doClick toggle 0)
         (is (= 1 (.getRowCount book) (.getRowCount turns)))))))
+
+(deftest estimates-are-part-of-the-sellers-reply
+  (is (= [["Day 1 06:00:00" "Seller" "Restock estimate" nil "Day 2 06:00:00"]]
+         (turn-rows {:time-ms 0, :turns [], :restock-ms 86400000}))))

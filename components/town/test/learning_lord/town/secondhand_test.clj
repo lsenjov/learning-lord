@@ -117,7 +117,7 @@
     (is (= :joan (:seller (shop db 40100))))
     (doseq [change [{:citizen/id :will, :citizen/household :edith}
                     {:citizen/id :edith,
-                     :citizen/trade-memory {:blocked #{[:will :flax]}}}
+                     :citizen/trade-memory {:asked-on {[:will :flax] 1}}}
                     {:citizen/id :edith,
                      :citizen/trade-memory {:missed #{[:will :flax]}}}]]
       (is (= :joan (:seller (shop (d/db-with db [change]) 55000)))))))

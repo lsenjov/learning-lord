@@ -388,30 +388,34 @@
                     (close-questions carpenter order :obsolete time))) time])
 
 (defn step-purchase
-  [town carpenter
-   {:keys [commission customer wanted unit-price-limit], :as action} time end]
-  (let [purse (when customer (d/entity town [:household/id customer]))
-        {:keys [kind], :as project} (order purse)
-        interrupted #(trade/cancel-inquiry town carpenter action time)]
-    (cond (or (not project)
-              (not= commission (:object project))
-              (not= (:citizen/id carpenter) (:carpenter project))
-              (not= wanted (planks-to-buy town carpenter project time)))
-            [(d/db-with (interrupted) [(clear-action carpenter)]) time]
-          (not (and (needed? purse project) (valid-site? town purse project)))
-            (cancel (interrupted) carpenter purse kind project time)
-          :else (let [[after stop] (trade/step town
-                                               carpenter
-                                               action
-                                               time
-                                               end
-                                               #(* % unit-price-limit))
-                      buyer (d/entity after (:db/id carpenter))]
-                  ;; Personal needs can take priority immediately after
-                  ;; this trade.
-                  (if (:plank-order-failed? (:citizen/trade-memory buyer))
-                    (cancel after buyer purse kind project stop)
-                    [after stop])))))
+  ([town carpenter action time end]
+   (step-purchase town carpenter action time end nil))
+  ([town carpenter
+    {:keys [commission customer wanted unit-price-limit], :as action} time end
+    estimate]
+   (let [purse (when customer (d/entity town [:household/id customer]))
+         {:keys [kind], :as project} (order purse)
+         interrupted #(trade/cancel-inquiry town carpenter action time)]
+     (cond (or (not project)
+               (not= commission (:object project))
+               (not= (:citizen/id carpenter) (:carpenter project))
+               (not= wanted (planks-to-buy town carpenter project time)))
+             [(d/db-with (interrupted) [(clear-action carpenter)]) time]
+           (not (and (needed? purse project) (valid-site? town purse project)))
+             (cancel (interrupted) carpenter purse kind project time)
+           :else (let [[after stop] (trade/step town
+                                                carpenter
+                                                action
+                                                time
+                                                end
+                                                #(* % unit-price-limit)
+                                                estimate)
+                       buyer (d/entity after (:db/id carpenter))]
+                   ;; Personal needs can take priority immediately after
+                   ;; this trade.
+                   (if (:plank-order-failed? (:citizen/trade-memory buyer))
+                     (cancel after buyer purse kind project stop)
+                     [after stop]))))))
 
 (defn- work-position
   [town kind position]

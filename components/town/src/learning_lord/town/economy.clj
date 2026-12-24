@@ -1,5 +1,6 @@
 (ns learning-lord.town.economy
-  (:require [learning-lord.town.demand :as demand]
+  (:require [learning-lord.town.availability :as availability]
+            [learning-lord.town.demand :as demand]
             [learning-lord.town.water :as water]
             [learning-lord.town.trade-experience :as experience]
             [learning-lord.town.demand-sales :as sales]
@@ -274,10 +275,11 @@
                             wanted (long (Math/ceil (double (/ needed kcal))))
                             action (purchase town citizen time good wanted)]
                       :when action]
-                  [[(/ (or (:quote action) (personal-limit citizen good)) kcal)
+                  [[(boolean (:warned? action))
+                    (/ (or (:quote action) (personal-limit citizen good)) kcal)
                     (navigation/path-distance room position (:position action))
                     good] action])]
-    (or (when-let [[[cost] action] (first (sort-by first choices))]
+    (or (when-let [[[_ cost] action] (first (sort-by first choices))]
           (let [rate (domestic/hourly-value town citizen)]
             (if (and (pos? rate)
                      (pos? cost)
@@ -690,6 +692,95 @@
               :score score
               :production-target good))))
       options)))
+
+(defn- intended-batch
+  [town member good time]
+  (when (knowledge/known? member good)
+    (if-let [yield (farming/yields good)]
+      (when-let [well (water/target town
+                                    member
+                                    (:citizen/position member)
+                                    (household/room-geometry town))]
+        (when (and (some (fn [[section {:keys [state]}]]
+                           (and (nil? (:crop state))
+                                (not= section
+                                      (:section (:citizen/action member)))))
+                         (:citizen/fields member))
+                   (= good
+                      (first (crop-order town
+                                         member
+                                         time
+                                         (hauling-hours town member well)))))
+          [(+ time
+              (skills/farm-ms member :sow)
+              farming/maturity-ms
+              (skills/farm-ms member :harvest)) member good yield]))
+      (let [context (production-context town member time)
+            timber? (= :woodcutter (:profession (production/recipes good)))
+            target (if timber?
+                     (:production-target
+                       (woodcutter-job town member context time))
+                     (first (:ranked (workshop-options town member context))))]
+        (when (and (= target good)
+                   (or timber?
+                       (empty? (production/missing-inputs
+                                 good
+                                 (production/input-stock context
+                                                         good
+                                                         (:tomorrow context)))))
+                   (empty? (production/missing-inputs
+                             good
+                             (household/stock town member))))
+          [(+ time (skills/hours-ms (production/good-hours member good))) member
+           good (:quantity (production/recipes good))])))))
+
+(defn- first-surplus
+  [town seller good batches]
+  (loop [db town
+         carry {}
+         [[at worker product quantity] & more] (sort-by first batches)]
+    (when at
+      (let [[next-carry n]
+              ((tax/forecast-output town worker) carry product quantity)
+            ;; An estimate can include several harvests before the food
+            ;; floor is met.
+            person (d/entity db (:db/id worker))
+            db (d/db-with db
+                          [[:db/add (:db/id person) :citizen/inventory
+                            (update (:citizen/inventory person {})
+                                    product
+                                    (fnil + 0)
+                                    n)]])
+            vendor (d/entity db (:db/id seller))]
+        (if (and (pos? n)
+                 (pos? (:available
+                         (availability/sale-stock db vendor good :choose nil))))
+          (long (Math/ceil (double at)))
+          (recur db next-carry more))))))
+
+(defn restock-estimate
+  "Estimate the next saleable batch from the seller's household plans."
+  [town seller good time]
+  (when (production/recipes good)
+    (let [members (household/members town (:citizen/household seller))
+          batches (if (farming/yields good)
+                    (farming/expected-harvests town members time)
+                    (for [member members
+                          :let [{:keys [kind complete-ms], recipe :good}
+                                  (:citizen/action member)]
+                          :when (and (= :craft kind)
+                                     complete-ms
+                                     (= good (production/output recipe)))]
+                      [complete-ms member good
+                       (:quantity (production/recipes recipe))]))]
+      (first-surplus
+        town
+        seller
+        good
+        (concat batches
+                (when-not (= :craft (:kind (:citizen/action seller)))
+                  (when-let [intended (intended-batch town seller good time)]
+                    [intended])))))))
 
 (defn opportunity-rate
   "Expected return from the next productive alternative with inputs on hand."
@@ -1165,7 +1256,8 @@
                     check? (assoc :wanted (min wanted required)))
                   time
                   end
-                  ceiling))))
+                  ceiling
+                  restock-estimate))))
 
 (defn step
   [town citizen {:keys [kind good plan activity], :as action} time end
@@ -1173,7 +1265,12 @@
   (case kind
     :collect (trade/collect town citizen action time end move-towards)
     :trade (if (= :buying-planks activity)
-             (construction/step-purchase town citizen action time end)
+             (construction/step-purchase town
+                                         citizen
+                                         action
+                                         time
+                                         end
+                                         restock-estimate)
              (shop town citizen action time end))
     :install-ware
       (let [point (household/home-point town citizen)

@@ -1,6 +1,7 @@
 (ns learning-lord.town.questions
   (:require [clojure.string :as str]
             [datascript.core :as d]
+            [learning-lord.town.availability :as availability]
             [learning-lord.town.calendar :as calendar]
             [learning-lord.town.household :as household]
             [learning-lord.town.speech :as speech]
@@ -230,29 +231,34 @@
 (defn- evidence
   [citizen {:keys [question-type good about excluding speaker]} time]
   (let [accounts
-          (for [memory (experience/recent citizen time)
+          (for [memory (concat (experience/recent citizen time)
+                               (availability/current-restocks citizen time))
                 :when (= good (:memory/good memory))
                 :let [event (speech/account memory time)]
                 :when (and event
                            (not= speaker (seller event))
-                           (not= speaker
-                                 (if (= :buyer (:role event))
-                                   (or (:originator event) (:speaker event))
-                                   (:partner event)))
+                           (or (nil? (:partner event))
+                               (not= speaker
+                                     (if (= :buyer (:role event))
+                                       (or (:originator event) (:speaker event))
+                                       (:partner event))))
                            (not= excluding (seller event))
                            (if (= :price question-type)
                              (and (:coins event)
                                   (or (nil? about)
                                       (= about (:interaction event))))
-                             (#{:deal :quote :out-of-stock} (:kind event))))]
+                             (#{:deal :quote :out-of-stock :restock}
+                              (:kind event))))]
             event)
-        recent (sort-by (juxt :occurred-ms :interaction) accounts)]
+        recent (sort-by (juxt :occurred-ms (comp nil? :informant) :interaction)
+                        accounts)]
     (if (= :price question-type)
       (last recent)
       (let [latest (vals (into {} (map (juxt seller identity)) recent))
-            direct? (if (= :availability question-type)
-                      #(= :deal (:kind %))
-                      #(not= :out-of-stock (:kind %)))]
+            positive (if (= :availability question-type)
+                       #{:deal :restock}
+                       #{:deal :quote :restock})
+            direct? #(boolean (and (not (:sold-out? %)) (positive (:kind %))))]
         (last (sort-by (juxt direct? :occurred-ms :interaction) latest))))))
 
 (defn answer
@@ -274,9 +280,10 @@
              :price (:coins turn)
              (:supplier :availability)
                (and (or (= :deal (:kind turn))
+                        (= :restock (:kind turn))
                         (and (= :supplier (:question/type q))
                              (= :quote (:kind turn))))
-                    (#{:deal :quote}
+                    (#{:deal :quote :restock}
                      (get (experience/supplier-reports owner time (:good turn))
                           (seller turn)))))))))
 

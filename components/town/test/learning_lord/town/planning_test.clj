@@ -238,7 +238,7 @@
         job (planning/work db (person db :hugh) 0)]
     (is (= :trade (:kind job)))
     (is (nil? (:domestic job)))
-    (with-redefs [learning-lord.town.trade/step (fn [_ _ _ _ _ ceiling]
+    (with-redefs [learning-lord.town.trade/step (fn [_ _ _ _ _ ceiling _]
                                                   (ceiling 10))]
       (is (= 3 (economy/step db (person db :hugh) job 0 1 nil))))))
 

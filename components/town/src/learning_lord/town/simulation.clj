@@ -1,5 +1,6 @@
 (ns learning-lord.town.simulation
-  (:require [learning-lord.town.demand-sales :as sales]
+  (:require [learning-lord.town.availability :as availability]
+            [learning-lord.town.demand-sales :as sales]
             [learning-lord.town.exploration :as exploration]
             [learning-lord.town.planning :as planning]
             [learning-lord.town.water :as water]
@@ -792,7 +793,9 @@
             [(update-citizen town citizen {:citizen/activity :at-market})
              (min stop (or complete-ms open-ms))]
           :else
-            (let [choice
+            (let [town (availability/see-stalls town citizen time)
+                  citizen (d/entity town id)
+                  choice
                     (if order
                       (when-let [offer (trade/market-decision town
                                                               citizen
@@ -1553,6 +1556,7 @@
         served (cond-> (instruction/finish (serve-breakfasts snapshot stop)
                                            stop)
                  (not midnight?) (start-draws stop))
+        served (availability/restocks town served stop)
         town (if (and (> stop start) (not midnight?))
                (conversation/advance served active stop urgent?)
                (conversation/progress-active served active stop urgent?))

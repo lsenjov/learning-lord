@@ -44,12 +44,15 @@
            title)])
 
 (defn- turn-rows
-  [entry]
-  (mapv (fn [{:keys [time-ms side action coins final?]}]
-          [(inspection/clock-text time-ms) (title side) (title action)
-           (when coins (str (theme/amount coins) " coins"))
-           (when final? "Final")])
-    (:turns entry)))
+  [{:keys [restock-ms turns], :as entry}]
+  (cond-> (mapv (fn [{:keys [time-ms side action coins final?]}]
+                  [(inspection/clock-text time-ms) (title side) (title action)
+                   (when coins (str (theme/amount coins) " coins"))
+                   (when final? "Final")])
+            turns)
+    restock-ms (conj [(inspection/clock-text (:time-ms entry)) "Seller"
+                      "Restock estimate" nil
+                      (inspection/clock-text restock-ms)])))
 
 (defn- newest-first [db] (vec (sort-by :time-ms > (reverse (town/ledger db)))))
 

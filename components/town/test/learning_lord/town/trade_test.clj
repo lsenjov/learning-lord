@@ -48,17 +48,19 @@
    (haggle town
            (trade/decision town (citizen town :weaver) 0 :flax 1000)
            ceiling))
-  ([town action ceiling]
+  ([town action ceiling] (haggle town action ceiling 0 nil))
+  ([town action ceiling start estimate]
    (loop [town town
           action action
-          time 0]
+          time start]
      (if action
        (let [[town time] (trade/step town
                                      (citizen town :weaver)
                                      action
                                      time
-                                     60000
-                                     (constantly ceiling))]
+                                     (+ start 60000)
+                                     (constantly ceiling)
+                                     estimate)]
          (recur town (:citizen/action (citizen town :weaver)) time))
        town))))
 
@@ -105,7 +107,8 @@
     (is (empty? (:observation/_citizen seller)))
     (is (nil? (trade/decision result buyer 60000 :flax 1000)))
     (let [awake (trade/wake result buyer)]
-      (is (trade/decision awake (citizen awake :weaver) 60000 :flax 1000)))))
+      (is (nil?
+            (trade/decision awake (citizen awake :weaver) 60000 :flax 1000))))))
 
 (deftest sale-during-sleep-supersedes-bedtime-price-learning
   (let [db (d/db-with (fixture)
@@ -607,19 +610,25 @@
 (deftest a-failed-lead-reopens-the-same-question-and-a-purchase-closes-it
   (let [empty-shop (d/db-with (fixture)
                               [{:citizen/id :farmer, :citizen/inventory {}}])
-        first-try (haggle empty-shop 200)
+        action {:good :flax, :seller :farmer, :wanted 1000}
+        first-try (haggle empty-shop action 200 0 (constantly calendar/day-ms))
         question (first (:question/_active-for (citizen first-try :weaver)))
         heard (d/db-with first-try
                          [[:db/add (:db/id question) :question/status
                            :answered]])
-        action {:good :flax, :seller :farmer, :wanted 1000}
-        failed (haggle heard action 200)
+        failed (haggle (trade/wake heard (citizen heard :weaver))
+                       action
+                       200
+                       calendar/day-ms
+                       (constantly (* 2 calendar/day-ms)))
         active (:question/_active-for (citizen failed :weaver))
-        supplied (haggle (d/db-with failed
+        supplied (haggle (d/db-with (trade/wake failed (citizen failed :weaver))
                                     [{:citizen/id :farmer,
                                       :citizen/inventory {:flax 1000}}])
                          action
-                         200)]
+                         200
+                         (* 2 calendar/day-ms)
+                         nil)]
     (is (= :supplier (:question/type question)))
     (is (= (interaction-id (first (trade-memories first-try :weaver)))
            (:interaction (first (:question/causes question)))))
@@ -650,17 +659,21 @@
                       [{:citizen/id :farmer, :citizen/inventory {}}
                        {:citizen/id :weaver, :citizen/inventory {:flax 700}}])
         order {:seller :farmer, :good :flax, :wanted 300}
-        missing (haggle db order 100)
-        partial (haggle (d/db-with missing
-                                   [{:citizen/id :farmer,
-                                     :citizen/inventory {:flax 1}}])
+        missing (haggle db order 100 0 (constantly calendar/day-ms))
+        partial (haggle (d/db-with
+                          (trade/wake missing (citizen missing :weaver))
+                          [{:citizen/id :farmer, :citizen/inventory {:flax 1}}])
                         order
-                        100)
-        smaller (haggle (d/db-with partial
-                                   [{:citizen/id :farmer,
-                                     :citizen/inventory {:flax 1}}])
+                        100
+                        calendar/day-ms
+                        (constantly (* 2 calendar/day-ms)))
+        smaller (haggle (d/db-with
+                          (trade/wake partial (citizen partial :weaver))
+                          [{:citizen/id :farmer, :citizen/inventory {:flax 1}}])
                         (assoc order :wanted 1)
-                        100)
+                        100
+                        (* 2 calendar/day-ms)
+                        nil)
         q (first (:question/_active-for (citizen partial :weaver)))]
     (is (= 701 (get (:citizen/inventory (citizen partial :weaver)) :flax)))
     (is (= 1000 (:question/target-stock q)))
@@ -669,7 +682,9 @@
     (is (= :open (:question/status q)))
     (is (empty? (:questions (learning/learn (d/db-with partial
                                                        [{:town/id :town,
-                                                         :town/time-ms 180000}])
+                                                         :town/time-ms
+                                                           (+ calendar/day-ms
+                                                              180000)}])
                                             :weaver))))))
 
 (deftest domestic-inputs-are-charged-to-the-household-need
@@ -750,15 +765,16 @@
                                  {:coins 100, :quantity 1})]])
         worker (citizen expensive :robert)
         forecast (#'economy/proceeds expensive worker)
-        recovered (-> expensive
-                      (d/db-with [{:household/id :alice, :household/coins buyer}
-                                  {:citizen/id :alice,
-                                   :citizen/trade-memory
-                                     {:expected {:buy {:garment {:coins 1500,
-                                                                 :quantity
-                                                                   1}}}}}])
-                      (offer 2000)
-                      finish-offer)
+        recovered (with-redefs [market-time (+ market-time calendar/day-ms)]
+                    (-> expensive
+                        (d/db-with
+                          [{:household/id :alice, :household/coins buyer}
+                           {:citizen/id :alice,
+                            :citizen/trade-memory
+                              {:expected {:buy {:garment {:coins 1500,
+                                                          :quantity 1}}}}}])
+                        (offer 2000)
+                        finish-offer))
         restored (citizen recovered :robert)]
     (is (= :rejected (:outcome (peek (trade/ledger rejected)))))
     (is (= 3800 (:garment (:citizen/costs (citizen rejected :robert)))))
@@ -784,9 +800,10 @@
     (is (= :accepted (:outcome (peek (trade/ledger recovered)))))
     (is (not (:clearance? (peek (trade/ledger recovered)))))
     (is (> (:garment (#'economy/proceeds recovered restored)) 357))
-    (is (zero? (experience/clearance-discount restored
-                                              :garment
-                                              (+ market-time 60000))))))
+    (is (zero? (experience/clearance-discount
+                 restored
+                 :garment
+                 (+ market-time calendar/day-ms 60000))))))
 
 (deftest clearance-protects-reserves-at-quotation-and-settlement
   (let [db (unsold :robert :garment 8 3800)

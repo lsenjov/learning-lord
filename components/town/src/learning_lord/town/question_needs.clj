@@ -46,9 +46,11 @@
   (let [good (:question/good q)]
     (cond (and (= :answered (:question/status q))
                (#{:supplier :availability} (:question/type q))
-               (not-any?
-                 (if (= :supplier (:question/type q)) #{:deal :quote} #{:deal})
-                 (vals (experience/supplier-reports citizen time good))))
+               (not-any? (if (= :supplier (:question/type q))
+                           #{:deal :quote :restock}
+                           #{:deal :restock})
+                         (vals
+                           (experience/supplier-reports citizen time good))))
             [[:db/add (:db/id q) :question/status :open]]
           (= :supplier (:question/type q))
             (when-let [cause (repeated-failure (get purchases good) q)]

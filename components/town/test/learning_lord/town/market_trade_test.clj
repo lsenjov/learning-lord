@@ -55,7 +55,7 @@
            action))))
 
 (deftest market-decision-respects-blocks
-  (let [buyer-memory {:blocked #{[:seller :flax]}}
+  (let [buyer-memory {:asked-on {[:seller :flax] 1}}
         blocked (town buyer-memory nil)]
     (is (nil? (trade/market-decision blocked
                                      (d/entity blocked [:citizen/id :buyer])
@@ -193,3 +193,26 @@
     (is (= 10
            (get-in (d/entity after [:citizen/id :buyer])
                    [:citizen/action :quantity])))))
+
+(deftest selling-out-at-the-stall-with-more-to-sell-in-person
+  (let [db (d/db-with (town {} nil)
+                      [{:place/id :seller-chest, :chest/costs {}}
+                       {:citizen/id :seller, :citizen/inventory {:flax 10}}])
+        action {:kind :trade,
+                :market? true,
+                :seller :seller,
+                :good :flax,
+                :quantity 100,
+                :chest :seller-chest,
+                :turns [{:side :seller, :coins 100}]}
+        sold (#'trade/close-trade
+              db
+              (d/entity db [:citizen/id :buyer])
+              (d/entity db [:citizen/id :seller])
+              action
+              market-time
+              :accepted
+              nil)
+        entry (first (trade/ledger sold))]
+    (is (:sold-out? entry))
+    (is (= (* 4 3600000) (:restock-ms entry)))))

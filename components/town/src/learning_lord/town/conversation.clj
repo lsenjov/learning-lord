@@ -8,6 +8,7 @@
             [datascript.core :as d]
             [learning-lord.town.woodland :as woodland]
             [learning-lord.town.calendar :as calendar]
+            [learning-lord.town.availability :as availability]
             [learning-lord.town.household :as household]
             [learning-lord.town.navigation :as navigation]
             [learning-lord.town.questions :as questions]
@@ -285,13 +286,25 @@
                                           (zipmap others (repeat time)))]])))
                      citizens))))
 
+(defn- recheck
+  [town {:keys [kind speaker originator interaction answer-to], :as pending}
+   time]
+  (if (and (= kind :restock) (= speaker originator))
+    (let [seller (d/entity town [:citizen/id speaker])]
+      (cond (some #(= interaction (:db/id %))
+                  (availability/current-restocks seller time))
+              (assoc pending :occurred-ms time)
+            answer-to {:kind :unknown, :speaker speaker, :answer-to answer-to}
+            :else (speech/acknowledgement speaker)))
+    pending))
+
 (defn- complete
   [town record citizens time ending]
   (let [id (:db/id record)
         state (:conversation/state record)
-        utterance (speech/utterance (:pending state)
-                                    time
-                                    (peek (:conversation/turns record)))
+        pending (recheck town (:pending state) time)
+        utterance
+          (speech/utterance pending time (peek (:conversation/turns record)))
         reports (speech/reports citizens utterance id time)
         names (into {} (map (juxt :db/id :citizen/id)) citizens)
         turn (assoc utterance
@@ -303,6 +316,7 @@
         turns (conj (:conversation/turns record) turn)
         town (d/db-with town
                         (conj reports [:db/add id :conversation/turns turns]))
+        town (availability/hear town reports)
         town
           (case (:kind turn)
             :outcome (planning/hear town turn id time)

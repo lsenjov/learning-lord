@@ -1,0 +1,303 @@
+(ns learning-lord.town.availability
+  (:require [datascript.core :as d]
+            [learning-lord.town.calendar :as calendar]
+            [learning-lord.town.food :as food]
+            [learning-lord.town.goods :as goods]
+            [learning-lord.town.household :as homes]
+            [learning-lord.town.knowledge :as knowledge]
+            [learning-lord.town.market :as market]
+            [learning-lord.town.memory :as memory]
+            [learning-lord.town.production :as production]))
+
+(def stock-floor-kcal 4800)
+
+(defn supplier-profession
+  [good]
+  (let [recipe (production/recipes good)]
+    (when (:tradable? recipe true)
+      (or (:profession recipe)
+          (when (pos? (food/kcal-per-unit good)) :farmer)))))
+
+(defn seller-knows-good?
+  [seller good]
+  (or (knowledge/known? seller good)
+      (and (= :farmer (:citizen/profession seller))
+           (food/harvest good)
+           (knowledge/known? seller :forage))))
+
+(defn committed?
+  [town seller good time]
+  (let [purse (homes/purse town seller)
+        members (homes/members town (:citizen/household seller))]
+    (or (some (fn [plan]
+                (let [goal (:goal (:commitment/spec plan))]
+                  (or (= goal good)
+                      (and (= goal :food) (pos? (food/kcal-per-unit good))))))
+              (:commitment/_active-for purse))
+        (and (= good :garment)
+             (some #(goods/clothing-due? (:citizen/clothing-until-ms %) time)
+                   members))
+        (and (#{:bowl :water-jug} good)
+             (some #{good} (homes/ware-needs town seller)))
+        (and (= good :planks)
+             (let [workers (set (map :citizen/id members))]
+               (some #(workers (:carpenter (:v %)))
+                     (concat (d/datoms town :aevt :household/order)
+                             (d/datoms town :aevt :household/bed-order))))))))
+
+(defn sale-stock
+  [town seller good source market-time]
+  (let [stores (homes/stores town seller)
+        store (if (= source :choose)
+                (first (sort-by #(- (get (:chest/inventory %) good 0)) stores))
+                (some #(when (= source (:place/id %)) %) stores))
+        stock (:chest/inventory store)
+        kcal (food/kcal-per-unit good)
+        limit
+          (when (and (or market-time (= :farmer (:citizen/profession seller)))
+                     (pos? kcal))
+            (let [members (homes/members town (:citizen/household seller))
+                  held (+ (reduce +
+                            (map #(food/carried-kcal (:citizen/inventory %))
+                              members))
+                          (reduce +
+                            (map #(food/carried-kcal (:chest/inventory %))
+                              stores)))]
+              (max 0
+                   (quot (- held (* stock-floor-kcal (count members))) kcal))))
+        n (if (and market-time (committed? town seller good market-time))
+            0
+            (min (get stock good 0) (or limit Long/MAX_VALUE)))
+        total
+          (min (or limit Long/MAX_VALUE)
+               (+ (if market-time 0 (get (:citizen/inventory seller {}) good 0))
+                  (reduce + (map #(get (:chest/inventory %) good 0) stores))))]
+    (if (pos? n)
+      {:chest (:place/id store),
+       :stock stock,
+       :costs (:chest/costs store),
+       :total total,
+       :available n}
+      (when-not market-time
+        {:stock (:citizen/inventory seller {}),
+         :costs (:citizen/costs seller {}),
+         :total total,
+         :available (min total (get (:citizen/inventory seller {}) good 0))}))))
+
+(defn on-sale?
+  [town seller good]
+  ;; News describes ordinary direct offers. Only stalls and discounts
+  ;; exclude commitments.
+  (and (supplier-profession good)
+       (seller-knows-good? seller good)
+       (pos? (:available (sale-stock town seller good :choose nil)))))
+
+(defn current-restocks
+  [citizen time]
+  (let [db (d/entity-db citizen)]
+    (when (:memory/restock-for (d/schema db))
+      (filter #(and (<= (:memory/occurred-ms %) time)
+                    (on-sale? db citizen (:memory/good %)))
+        (:memory/_restock-for citizen)))))
+
+(defn- restock-tx
+  [before after seller time]
+  (let [id (:db/id seller)
+        prior (d/entity before id)
+        current (into {}
+                      (map (juxt :memory/good :db/id))
+                      (:memory/_restock-for seller))]
+    (mapcat (fn [[good n]]
+              (when (and (pos? n)
+                         (on-sale? after seller good)
+                         (not (and prior (on-sale? before prior good))))
+                (let [event (str "restock-" id "-" good)]
+                  (cond-> [{:db/id event,
+                            :memory/type :restock,
+                            :memory/interaction event,
+                            :memory/citizen id,
+                            :memory/restock-for id,
+                            :memory/originator (:citizen/id seller),
+                            :memory/good good,
+                            :memory/trade-at [id time],
+                            :memory/occurred-ms time,
+                            :memory/learned-ms time}]
+                    (current good) (conj [:db/retract (current good)
+                                          :memory/restock-for id])))))
+      (homes/stock after seller))))
+
+(defn restocks
+  "Only committed simulation slices can create news."
+  [before after time]
+  (if (or (identical? before after)
+          (every? #(= (d/datoms before :aevt %) (d/datoms after :aevt %))
+                  [:citizen/inventory :chest/inventory :citizen/knowledge]))
+    after
+    (let [db (memory/with-schema after)
+          tx (into []
+                   (mapcat #(restock-tx before db (d/entity db (:e %)) time))
+                   (d/datoms db :aevt :citizen/id))]
+      (if (seq tx) (d/db-with db tx) after))))
+
+(def week-ms (* 7 calendar/day-ms))
+
+(defn recent
+  [citizen time]
+  (let [db (d/entity-db citizen)
+        id (:db/id citizen)]
+    (when (:memory/trade-at (d/schema db))
+      (for [datom (d/index-range db
+                                 :memory/trade-at
+                                 [id (- time week-ms)]
+                                 [id time])
+            :let [m (d/entity db (:e datom))]
+            :when (and (not= :restock (:memory/type m))
+                       (<= (:memory/learned-ms m 0) time))]
+        m))))
+
+(defn- observe
+  [beliefs
+   {:memory/keys [type role outcome partner originator good occurred-ms
+                  interaction fact negotiated offered learned-ms last-ask]}]
+  (let [direct? (and (= type :trade) (= role :buyer))
+        entry (:trade/entry interaction)
+        sold-out? (if direct? (:sold-out? entry) (:sold-out? fact))
+        kind (cond sold-out? :out-of-stock
+                   direct? (cond (= outcome :out-of-stock) :out-of-stock
+                                 (= outcome :accepted) :deal
+                                 (or (pos? (or offered 0))
+                                     (pos? (or negotiated 0)))
+                                   :quote)
+                   (= type :report) (:kind fact))
+        seller (if direct?
+                 partner
+                 (if (= :seller (:role fact)) originator (:partner fact)))
+        observed (if (= :quote kind)
+                   (or (:time-ms last-ask) (:quoted-ms fact) occurred-ms)
+                   occurred-ms)
+        order [observed direct? (:db/id interaction)]
+        old (get-in beliefs [good seller])]
+    (if (and seller
+             (#{:deal :quote :out-of-stock :restock} kind)
+             (or (not (:order old)) (pos? (compare order (:order old)))))
+      (let [positive? (not= :out-of-stock kind)
+            latest (assoc old
+                     :order order
+                     :kind kind
+                     :learned-ms learned-ms)]
+        (assoc-in beliefs
+          [good seller]
+          (cond-> latest
+            positive? (dissoc :wait-until)
+            (and direct? (not positive?)) (assoc :wait-until
+                                            (or (:restock-ms entry) ##Inf)))))
+      beliefs)))
+
+(defn- rebuild
+  [citizen time]
+  (reduce observe
+    (:citizen/availability citizen {})
+    (sort-by :memory/occurred-ms (recent citizen time))))
+
+(defn- beliefs
+  [citizen time]
+  (or (:citizen/availability citizen) (rebuild citizen time)))
+
+(defn reports
+  [citizen time good]
+  (into {}
+        (for [[seller {:keys [order kind learned-ms]}]
+                (get (beliefs citizen time) good)
+              :let [[observed direct?] order]
+              :when (and (not direct?)
+                         (<= learned-ms time)
+                         (<= (- time week-ms) observed))]
+          [seller kind])))
+
+(defn ask
+  [town buyer seller good time]
+  ;; Even an interrupted inquiry counts, regardless of what the buyer
+  ;; learned.
+  (d/db-with town
+             [[:db/add (:db/id buyer) :citizen/trade-memory
+               (assoc-in (:citizen/trade-memory buyer {})
+                 [:asked-on [(:citizen/id seller) good]]
+                 (calendar/calendar-day time))]]))
+
+(defn eligible?
+  [citizen seller good time visible?]
+  (let [wait-until (get-in (beliefs citizen time) [good seller :wait-until])
+        asked-day (get-in citizen
+                          [:citizen/trade-memory :asked-on [seller good]])]
+    (and (not= asked-day (calendar/calendar-day time))
+         (or visible? (not wait-until) (<= wait-until time)))))
+
+(defn record
+  [town m]
+  (let [buyer (:memory/citizen m)
+        state (if-let [prior (:citizen/availability buyer)]
+                (observe prior m)
+                (rebuild buyer (:memory/learned-ms m)))]
+    (if (= state (:citizen/availability buyer))
+      town
+      (d/db-with town [[:db/add (:db/id buyer) :citizen/availability state]]))))
+
+(defn hear
+  [town reports]
+  (reduce (fn [db {:memory/keys [citizen interaction], :as report}]
+            (if interaction
+              (record db
+                      (assoc report
+                        :memory/citizen (d/entity db citizen)
+                        :memory/interaction (d/entity db interaction)))
+              db))
+    town
+    reports))
+
+(defn- merge-learning
+  [db id summary]
+  (let [live (:citizen/availability (d/entity db id) {})
+        merged (merge-with #(merge-with
+                              (fn [a b]
+                                (if (pos? (compare (:order a) (:order b))) a b))
+                              %1
+                              %2)
+                           summary
+                           live)]
+    (when (not= (:citizen/availability (d/entity db id)) merged)
+      [[:db/add id :citizen/availability merged]])))
+
+(defn learn
+  [town id]
+  (let [citizen (d/entity town [:citizen/id id])
+        time (:town/time-ms (d/entity town [:town/id :town]) 0)
+        summary (rebuild citizen time)]
+    (when (not= (:citizen/availability citizen) summary)
+      [[:db.fn/call merge-learning (:db/id citizen) summary]])))
+
+(defn see-stalls
+  "A displayed lot can contradict a previous refusal, even before buying."
+  [town buyer time]
+  (let [known (:citizen/availability buyer)
+        visible (for [[good sellers] known
+                      [seller belief] sellers
+                      :when (= :out-of-stock (:kind belief))
+                      :let [other (d/entity town [:citizen/id seller])]
+                      :when (and other
+                                 (market/representative? town other time)
+                                 (sale-stock town other good :choose time))]
+                  [good seller])]
+    (if (and (market/present? town buyer time) (seq visible))
+      (d/db-with town
+                 [[:db/add (:db/id buyer) :citizen/availability
+                   (reduce (fn [state path]
+                             (update-in state
+                                        path
+                                        #(-> %
+                                             (dissoc :wait-until)
+                                             (assoc :order [time true 0]
+                                                    :learned-ms time
+                                                    :kind :display))))
+                     known
+                     visible)]])
+      town)))
