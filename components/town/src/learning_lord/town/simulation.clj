@@ -1,5 +1,6 @@
 (ns learning-lord.town.simulation
   (:require [learning-lord.town.availability :as availability]
+            [learning-lord.town.gathering :as gathering]
             [learning-lord.town.demand-sales :as sales]
             [learning-lord.town.exploration :as exploration]
             [learning-lord.town.planning :as planning]
@@ -301,6 +302,8 @@
                                                          :wake-ms wake}
                                (>= time sleep) {:status :needs-sleep}
                                :else {:due-ms sleep})}}
+        (:citizen/social-visits citizen) (assoc :gatherings
+                                           (gathering/estimates citizen))
         (:citizen/woodland citizen) (assoc :woodland
                                       (:citizen/woodland citizen))
         (= :eating-breakfast (:citizen/activity citizen))
@@ -1715,7 +1718,12 @@
                   (min end
                        (+ time max-step-ms)
                        (+ time (- day-ms (mod (civil-time-ms time) day-ms)))))]
-          (recur next-town next-time))))))
+          ;; Sampling a tentative walk or splitting a slice can change
+          ;; handoffs.
+          (recur (cond-> next-town
+                   (< (quot time 1000) (quot next-time 1000)) (gathering/sample
+                                                                next-time))
+                 next-time))))))
 
 ;; Only the exact snapshot returned by a quiet step can reuse its decisions.
 (def ^:private quiet-clock (atom nil))
