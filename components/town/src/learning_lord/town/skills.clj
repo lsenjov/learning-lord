@@ -235,6 +235,25 @@
                   due (assoc :practice/due [id due]))]
     (into [summary] (map #(vector :db/retractEntity (:db/id %)) sources))))
 
+(defn- add-practice
+  [prior items]
+  (reduce (fn [out [[_ activity mode] {:keys [duration-ms]}]]
+            (if (#{:independent :supervised :experimentation :failed} mode)
+              (update out activity (fnil + 0) duration-ms)
+              out))
+    prior
+    (mapcat totals items)))
+
+(defn- prior-practice
+  [citizen]
+  (or (:citizen/activity-experience citizen)
+      ;; Older saves retain both recent details and compacted practice.
+      (add-practice {}
+                    (filter #(and (#{:practice :practice-summary}
+                                   (:memory/type %))
+                                  (not (:practice/pending? %)))
+                      (:memory/_citizen citizen)))))
+
 (defn learn
   [town citizen-id]
   (let [citizen (d/entity town [:citizen/id citizen-id])
@@ -243,6 +262,7 @@
                 (:town/time-ms (d/entity town [:town/id :town]) 0))
         details (:practice/_detail-for citizen)
         pending (filter :practice/pending? details)
+        activity-experience (add-practice (prior-practice citizen) pending)
         updated (learn-skills citizen pending)
         old (filter #(<= (+ (:day (:practice/data %)) detail-days) today)
               details)
@@ -251,11 +271,32 @@
         groups (group-by #(period today %) (concat old due))]
     (into (cond-> []
             (not= updated (records citizen)) (conj [:db/add id :citizen/skills
-                                                    updated]))
+                                                    updated])
+            (not= activity-experience (:citizen/activity-experience citizen))
+              (conj [:db/add id :citizen/activity-experience
+                     activity-experience]))
           (concat (for [item pending]
                     [:db/retract (:db/id item) :practice/pending?])
                   (mapcat (fn [[bucket items]] (summarize town id bucket items))
                     groups)))))
+
+(def ^:private activity-skills
+  (let [projects [:bed :table :chair :chest :wardrobe :loom :sawbench :building
+                  :extension :well]]
+    (merge recipes
+           farm-skills
+           {:fill :irrigation}
+           (zipmap projects (map project-skill projects)))))
+
+(defn activity-experience
+  [citizen]
+  (let [prior (records citizen)
+        starting (into {}
+                       (for [[activity skill] activity-skills
+                             :let [amount (get-in prior [skill :starting-ms] 0)]
+                             :when (pos? amount)]
+                         [activity amount]))]
+    (merge-with + starting (prior-practice citizen))))
 
 (def ^:private labels
   {:potatoes "Growing potatoes",

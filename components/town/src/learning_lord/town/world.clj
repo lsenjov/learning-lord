@@ -1,6 +1,7 @@
 (ns learning-lord.town.world
   (:require [learning-lord.town.knowledge :as knowledge]
             [learning-lord.town.skills :as skills]
+            [learning-lord.town.personality :as personality]
             [datascript.core :as d]
             [learning-lord.town.woodland :as woodland]
             [learning-lord.town.farming :as farming]
@@ -142,11 +143,17 @@
       town)))
 
 (defn initial-town
-  [scenario sight thirsty-water-ml day-ms]
-  (let [layout (if (= scenario :households) expanded-layout compact-layout)
-        town (initial-landmarks layout sight thirsty-water-ml)]
+  [scenario sight thirsty-water-ml day-ms & [seed]]
+  (let [seed (or seed 0)
+        layout (if (= scenario :households) expanded-layout compact-layout)
+        town (d/db-with (initial-landmarks layout sight thirsty-water-ml)
+                        [{:db/id [:town/id :town], :town/seed seed}])]
     (if (= scenario :exploration)
-      town
+      (d/db-with town
+                 (for [citizen [:joan :will]]
+                   {:citizen/id citizen,
+                    :citizen/activity-experience {},
+                    :citizen/traits (personality/traits seed citizen)}))
       (let [residents (cond-> [[:joan :farmer (:joan layout) 2]
                                [:will :farmer (:will layout) 5]
                                [:alice :weaver (:alice layout) 8]
@@ -193,6 +200,8 @@
                          :citizen/household name
                          :citizen/knowledge (knowledge/initial profession)
                          :citizen/skills (skills/initial profession)
+                         :citizen/activity-experience {}
+                         :citizen/traits (personality/traits seed name)
                          :citizen/profession profession
                          :citizen/fields
                            (into {}

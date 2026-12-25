@@ -55,6 +55,38 @@
            [:independent :supervised :experimentation :failed :instruction
             :observation :teaching :conversation]))))
 
+(deftest activity-experience-is-variant-specific-hands-on-time
+  (let [db (town/initial-town)
+        db (d/db-with db
+                      [{:citizen/id :alice,
+                        :citizen/skills (skills/initial :potter)}
+                       {:memory/citizen [:citizen/id :alice],
+                        :memory/type :practice,
+                        :practice/detail-for [:citizen/id :alice],
+                        :practice/pending? true,
+                        :practice/data {:skill :pottery,
+                                        :activity :bowl,
+                                        :mode :independent,
+                                        :duration-ms 3000,
+                                        :experience-ms 3000,
+                                        :day 1}}
+                       {:memory/citizen [:citizen/id :alice],
+                        :memory/type :practice,
+                        :practice/detail-for [:citizen/id :alice],
+                        :practice/pending? true,
+                        :practice/data {:skill :pottery,
+                                        :activity :water-jug,
+                                        :mode :instruction,
+                                        :duration-ms 5000,
+                                        :experience-ms 2500,
+                                        :day 1}}])
+        learned (d/db-with db (skills/learn db :alice))
+        citizen (citizen learned :alice)
+        experience (skills/activity-experience citizen)]
+    (is (= (+ (skills/hours-ms 200) 3000) (:bowl experience)))
+    (is (= (skills/hours-ms 200) (:water-jug experience)))
+    (is (= 3000 (get-in citizen [:citizen/activity-experience :bowl])))))
+
 (defn- spinner
   [hours]
   (let [db (town/initial-town :economy)]
@@ -171,3 +203,30 @@
         (is (empty? (:recent (skill db :alice :spinning))))
         (is (= 3600000 (:acquired-ms (skill db :alice :spinning))))))
     (is (empty? (d/datoms yearly :aevt :practice/due)))))
+
+(deftest older-saves-retain-practice-across-compaction
+  (let [alice [:citizen/id :alice]
+        practice {:memory/citizen alice,
+                  :memory/type :practice,
+                  :practice/detail-for alice,
+                  :practice/data {:skill :pottery,
+                                  :activity :bowl,
+                                  :mode :independent,
+                                  :duration-ms 1000,
+                                  :experience-ms 1000,
+                                  :day 2}}
+        db (d/db-with (town/initial-town)
+                      [[:db/retract alice :citizen/activity-experience]
+                       {:town/id :town, :town/time-ms (* 10 calendar/day-ms)}
+                       {:memory/citizen alice,
+                        :memory/type :practice-summary,
+                        :practice/totals {[:pottery :bowl :independent]
+                                            {:duration-ms 9000}}} practice
+                       (assoc practice :practice/pending? true)])
+        learned (d/db-with db (skills/learn db :alice))
+        total #(:bowl (skills/activity-experience (citizen % :alice)))]
+    (is (= 10000 (total db)))
+    (is (empty? (:practice/_detail-for (citizen learned :alice))))
+    (is (= 11000
+           (total learned)
+           (total (d/db-with learned (skills/learn learned :alice)))))))

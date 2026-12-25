@@ -2,6 +2,7 @@
   (:require [learning-lord.town.world :as world]
             [learning-lord.town.knowledge :as knowledge]
             [learning-lord.town.skills :as skills]
+            [learning-lord.town.personality :as personality]
             [datascript.core :as d]
             [learning-lord.town.buildings :as buildings]
             [learning-lord.town.food :as food]
@@ -32,12 +33,14 @@
              [x y]))))
 
 (defn- resident
-  [id owner home profession position time]
+  [id owner home profession position time seed]
   {:citizen/id id,
    :citizen/home home,
    :citizen/household owner,
    :citizen/knowledge (knowledge/initial profession),
    :citizen/skills (skills/initial profession),
+   :citizen/activity-experience {},
+   :citizen/traits (personality/traits seed id),
    :citizen/profession profession,
    :citizen/position position,
    :citizen/inventory {:roots 8000, :berries 8000},
@@ -79,17 +82,22 @@
                                    {})))
         ids (mapv #(keyword (str (name owner) "-" (inc %)))
               (range member-count))
-        base
-          (d/db-with
-            town
-            (concat
-              [{:place/id home,
-                :place/kind :home,
-                :place/profession profession,
-                :place/position center}]
-              (household/furnish owner home center profession)
-              (for [id ids]
-                (resident id owner home profession center (sim/time-ms town)))))
+        base (d/db-with town
+                        (concat [{:place/id home,
+                                  :place/kind :home,
+                                  :place/profession profession,
+                                  :place/position center}]
+                                (household/furnish owner home center profession)
+                                (for [id ids]
+                                  (resident id
+                                            owner
+                                            home
+                                            profession
+                                            center
+                                            (sim/time-ms town)
+                                            (:town/seed
+                                              (d/entity town [:town/id :town])
+                                              0)))))
         base (cond-> base
                (= :woodcutter profession) (add-station owner :sawbench)
                (= :potter profession) (world/with-clay)

@@ -1,37 +1,39 @@
 (ns learning-lord.town.simulation
-  (:require [learning-lord.town.availability :as availability]
-            [learning-lord.town.gathering :as gathering]
-            [learning-lord.town.demand-sales :as sales]
-            [learning-lord.town.exploration :as exploration]
-            [learning-lord.town.planning :as planning]
-            [learning-lord.town.water :as water]
-            [learning-lord.town.commitments :as commitments]
-            [learning-lord.town.instruction :as instruction]
-            [learning-lord.town.knowledge :as knowledge]
-            [learning-lord.town.skills :as skills]
-            [clojure.java.io :as io]
-            [learning-lord.town.calendar :as calendar]
-            [learning-lord.town.tax :as tax]
-            [learning-lord.town.growth :as growth]
-            [datascript.core :as d]
-            [learning-lord.town.woodland :as woodland]
-            [learning-lord.town.construction :as construction]
-            [learning-lord.town.conversation :as conversation]
-            [learning-lord.town.food :as food]
-            [learning-lord.town.learning :as learning]
-            [learning-lord.town.memory :as memory]
-            [learning-lord.town.market :as market]
-            [learning-lord.town.navigation :as navigation]
-            [learning-lord.town.farming :as farming]
-            [learning-lord.town.goods :as goods]
-            [learning-lord.town.household :as household]
-            [learning-lord.town.economy :as economy]
-            [learning-lord.town.trade :as trade]
-            [learning-lord.town.questions :as questions]
-            [learning-lord.town.workload :as workload]
-            [learning-lord.town.report :as report]
-            [learning-lord.town.world :as world]
-            [learning-lord.town.files :as files]))
+  (:require
+    [learning-lord.town.availability :as availability]
+    [learning-lord.town.gathering :as gathering]
+    [learning-lord.town.demand-sales :as sales]
+    [learning-lord.town.exploration :as exploration]
+    [learning-lord.town.planning :as planning]
+    [learning-lord.town.water :as water]
+    [learning-lord.town.commitments :as commitments]
+    [learning-lord.town.instruction :as instruction]
+    [learning-lord.town.knowledge :as knowledge]
+    [learning-lord.town.skills :as skills]
+    [learning-lord.town.personality :as personality]
+    [clojure.java.io :as io]
+    [learning-lord.town.calendar :as calendar]
+    [learning-lord.town.tax :as tax]
+    [learning-lord.town.growth :as growth]
+    [datascript.core :as d]
+    [learning-lord.town.woodland :as woodland]
+    [learning-lord.town.construction :as construction]
+    [learning-lord.town.conversation :as conversation]
+    [learning-lord.town.food :as food]
+    [learning-lord.town.learning :as learning]
+    [learning-lord.town.memory :as memory]
+    [learning-lord.town.market :as market]
+    [learning-lord.town.navigation :as navigation]
+    [learning-lord.town.farming :as farming]
+    [learning-lord.town.goods :as goods]
+    [learning-lord.town.household :as household]
+    [learning-lord.town.economy :as economy]
+    [learning-lord.town.trade :as trade]
+    [learning-lord.town.questions :as questions]
+    [learning-lord.town.workload :as workload]
+    [learning-lord.town.report :as report]
+    [learning-lord.town.world :as world]
+    [learning-lord.town.files :as files]))
 
 (defn dimensions [town] (:town/dimensions (d/entity town [:town/id :town])))
 
@@ -104,7 +106,9 @@
 
 (defn initial-town
   ([] (initial-town :households))
-  ([scenario] (world/initial-town scenario sight thirsty-water-ml day-ms)))
+  ([scenario] (initial-town scenario 0))
+  ([scenario seed]
+   (world/initial-town scenario sight thirsty-water-ml day-ms seed)))
 
 (defn time-ms
   "Return elapsed simulation time in milliseconds."
@@ -289,6 +293,8 @@
           sleep (sleep-deadline citizen time)
           wake (:citizen/wake-ms citizen)]
       (cond-> {:profession (:citizen/profession citizen),
+               :traits (personality/traits citizen),
+               :activity-experience (skills/activity-experience citizen),
                :inventory (:citizen/inventory citizen {}),
                :needs
                  {:thirst
