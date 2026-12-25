@@ -117,22 +117,6 @@
 
 (def negotiating trade/negotiating)
 
-(defn first-contact
-  "Return the first negotiation that interrupts a conversation in this slice."
-  [town start]
-  (reduce (fn [earliest {:keys [e v]}]
-            (let [{:keys [contact-ms seller next-turn]} v]
-              (if (and next-turn
-                       contact-ms
-                       (<= start contact-ms)
-                       (or (:citizen/conversation (d/entity town e))
-                           (:citizen/conversation
-                             (d/entity town [:citizen/id seller]))))
-                (min (or earliest contact-ms) contact-ms)
-                earliest)))
-    nil
-    (d/datoms town :aevt :citizen/action)))
-
 (defn- recent?
   [time [a b]]
   (< time

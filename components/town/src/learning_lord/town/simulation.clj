@@ -12,6 +12,7 @@
     [learning-lord.town.skills :as skills]
     [learning-lord.town.personality :as personality]
     [learning-lord.town.needs :as needs]
+    [learning-lord.town.engagement :as engagement]
     [clojure.java.io :as io]
     [learning-lord.town.calendar :as calendar]
     [learning-lord.town.tax :as tax]
@@ -735,7 +736,13 @@
                  (or (:activity (:citizen/practice citizen))
                      (when at-market? [:place :market-square])
                      activity))]
-    (if-let [state (needs/transition citizen time source #{} sleep?)]
+    (if-let [state
+               (needs/transition
+                 citizen
+                 time
+                 source
+                 (if sleep? #{} (get-in citizen [:citizen/needs :partners] #{}))
+                 sleep?)]
       (d/db-with town [[:db/add (:db/id citizen) :citizen/needs state]])
       town)))
 
@@ -1235,7 +1242,7 @@
              log-error)))))
 
 (defn- advance-citizen
-  [town entity-id start end]
+  [town entity-id start end & [boundary]]
   (loop [town town
          time start
          instant-actions []]
@@ -1322,6 +1329,15 @@
                             next-town)
                 next-town
                   (planning/complete-action town next-town citizen next-time)]
+            ;; Turns may start or be cancelled between scheduled deadlines.
+            ;; Replay both parties to the first change before crediting
+            ;; time.
+            (when (and boundary
+                       (= :trade (:kind action))
+                       (not= (boolean (:next-turn action))
+                             (boolean (get-in (d/entity next-town entity-id)
+                                              [:citizen/action :next-turn]))))
+              (vswap! boundary #(min (or % next-time) next-time)))
             (if (and (= time end) (identical? next-town town))
               town
               (recur (track-time next-town
@@ -1507,9 +1523,8 @@
     arrivals))
 
 (defn- advance-to-event
-  [town citizens start end active]
-  (let [contact #(when (seq active) (conversation/first-contact % start))
-        ;; A draw can start only after all arrivals at that instant are
+  [town citizens start end]
+  (let [;; A draw can start only after all arrivals at that instant are
         ;; known.
         arrival (fn [snapshot]
                   (first (sort (for [{:keys [e v]} (draws snapshot)
@@ -1521,9 +1536,12 @@
                                                           (d/entity town e)))))]
                                  at))))
         walk (fn [stop]
-               (reduce #(advance-citizen %1 %2 start stop)
-                 (schedule-breakfasts town start stop)
-                 citizens))
+               (let [boundary (volatile! nil)
+                     snapshot (reduce
+                                #(advance-citizen %1 %2 start stop boundary)
+                                (schedule-breakfasts town start stop)
+                                citizens)]
+                 [snapshot @boundary]))
         arrivals (fn [snapshot]
                    (sort-by
                      (juxt :v :e)
@@ -1531,10 +1549,9 @@
     ;; Movement order must not delay another citizen's sleep or a
     ;; negotiation interrupting a conversation.
     (loop [stop end]
-      (let [snapshot (walk stop)
+      (let [[snapshot contact] (walk stop)
             pending (arrivals snapshot)
-            earliest (some->> [(:v (first pending)) (contact snapshot)
-                               (arrival snapshot)
+            earliest (some->> [(:v (first pending)) contact (arrival snapshot)
                                (woodland/first-check town snapshot start)]
                               (keep identity)
                               seq
@@ -1548,39 +1565,52 @@
               (= earliest stop) [(commit-sleep-arrivals snapshot pending) stop]
               (> earliest start) (recur earliest)
               :else
-                (let [snapshot-at-start (walk start)
+                (let [[snapshot-at-start immediate-contact] (walk start)
                       immediate (arrivals snapshot-at-start)]
                   (if (or (seq immediate)
-                          (contact snapshot-at-start)
+                          immediate-contact
                           (arrival snapshot-at-start)
                           (woodland/first-check town snapshot-at-start start))
                     [(commit-sleep-arrivals snapshot-at-start immediate) start]
                     ;; An action can resolve differently when its slice
                     ;; shrinks.
+                    ;; A seller moving behind a wall can invalidate contact
+                    ;; only in the tentative endpoint. Halve the walk until
+                    ;; both snapshots agree instead of retrying every ms.
                     (if (> stop (inc start))
-                      (recur (inc start))
+                      (recur (if contact
+                               (+ start (quot (- stop start) 2))
+                               (inc start)))
                       [(commit-sleep-arrivals snapshot pending) stop]))))))))
 
 (defn- advance-slice
   [town citizens start end]
-  (let [town (instruction/schedule town
-                                   citizens
-                                   start
-                                   urgent?
-                                   economy/craft-location)
+  (let [scheduled (instruction/schedule town
+                                        citizens
+                                        start
+                                        urgent?
+                                        economy/craft-location)
+        town (if (identical? town scheduled)
+               town
+               (engagement/sync-partners scheduled start))
         end (reduce (fn [limit {:keys [v]}] (min limit (:complete-ms v limit)))
               (instruction/deadline town start end)
               (draws town))
+        end (reduce (fn [limit {:keys [v]}]
+                      (if (< start v) (min limit v) limit))
+              end
+              (d/datoms town :aevt :citizen/wake-ms))
         ;; A later departure must not erase a sale due earlier in this
         ;; slice.
         buyers (when (seq (d/datoms town :aevt :citizen/market))
                  (for [{:keys [e v]} (d/datoms town :aevt :citizen/action)
                        :when (and (:market? v) (:next-turn v))]
                    [e (:next-turn v)]))
-        end (reduce (fn [stop [_ turn]]
-                      (if (< start turn) (min stop turn) stop))
+        end (reduce (fn [stop {:keys [v]}]
+                      (let [turn (:next-turn v)]
+                        (if (and turn (< start turn)) (min stop turn) stop)))
               end
-              buyers)
+              (d/datoms town :aevt :citizen/action))
         citizens (if (seq buyers)
                    (let [active (set (map first buyers))]
                      (concat (filter active citizens) (remove active citizens)))
@@ -1591,7 +1621,7 @@
               (min end (+ start interval-ms))
               end)
         end (conversation/deadline town active start end false next-decision)
-        [snapshot stop] (advance-to-event town citizens start end active)
+        [snapshot stop] (advance-to-event town citizens start end)
         midnight? (and (> stop start) (zero? (mod (civil-time-ms stop) day-ms)))
         ;; Midnight defers decisions until rates are published. Collect
         ;; those arrivals at the same instant before breaking any ties.
@@ -1611,8 +1641,10 @@
     (if midnight?
       ;; Offer new conversations only once the next drawer is known.
       (let [[settled _] (advance-slice town citizens stop stop)]
-        [(conversation/advance settled [] stop urgent?) stop])
-      [town stop])))
+        [(engagement/sync-partners
+           (conversation/advance settled [] stop urgent?)
+           stop) stop])
+      [(engagement/sync-partners town stop) stop])))
 
 (defn- migrate-food
   [town citizens start]
@@ -1745,7 +1777,8 @@
                     ;; talking.
                     (conversation/progress-active (conversation/active town)
                                                   start
-                                                  urgent?))
+                                                  urgent?)
+                    (engagement/sync-partners start))
            time start]
       (if (= time end)
         town

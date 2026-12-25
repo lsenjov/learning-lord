@@ -59,6 +59,13 @@
         report (first (reports heard :will))
         original (first (:memory/_citizen (person db :joan)))
         historical (d/db-with finished [[:db/retractEntity (:db/id original)]])]
+    (doseq [[id other] [[:joan :will] [:will :joan]]]
+      (let [motivation #(:motivation (town/inspect-citizen % id))]
+        (is (pos? (:social-ms (motivation started))))
+        (is (zero? (:social-ms (motivation finished))))
+        (is (= 20000
+               (get-in (motivation finished) [:exposure-ms [:person other]])))
+        (is (empty? (:partners (motivation finished))))))
     (is (= :ongoing (:status (detail before))))
     (is (empty? (:turns (detail before))))
     (is (empty? (reports before :will)))
@@ -248,6 +255,10 @@
                                              :wanted 100,
                                              :activity :shopping}}])]
         (doseq [later [(town/advance db 1000) (nth (iterate town/tick db) 10)]]
+          (doseq [[id other] [[:hugh :joan] [:joan :hugh]]]
+            (is (= (- 61000 contact)
+                   (get-in (town/inspect-citizen later id)
+                           [:motivation :exposure-ms [:person other]]))))
           (is (= contact
                  (get-in (person later :hugh) [:citizen/action :contact-ms])
                  (:end-ms (detail later))))
@@ -321,3 +332,44 @@
     (is (= 135000
            (get-in (person drawing :joan) [:citizen/action :complete-ms])))
     (is (nil? (:citizen/action (person drawing :will))))))
+
+(deftest lost-contact-stops-credit-at-cancellation
+  (let [ready (d/db-with (together)
+                         [{:citizen/id :hugh,
+                           :citizen/position [90.0 145.0],
+                           :citizen/hydration [900 0],
+                           :citizen/profession :weaver,
+                           :citizen/activity :shopping,
+                           :citizen/action {:kind :trade,
+                                            :seller :joan,
+                                            :good :flax,
+                                            :wanted 100,
+                                            :activity :shopping}}])
+        trading (town/advance ready 100)
+        apart (d/db-with trading
+                         [{:citizen/id :joan,
+                           :citizen/position [290.0 145.0]}])]
+    (doseq [db [(town/advance apart 1000) (nth (iterate town/tick apart) 10)]
+            [id other] [[:joan :hugh] [:hugh :joan]]]
+      (is (= 100
+             (get-in (town/inspect-citizen db id)
+                     [:motivation :exposure-ms [:person other]]))))))
+
+(deftest only-awake-parties-can-reciprocate
+  (let [db (d/db-with (together)
+                      [{:citizen/id :joan, :citizen/wake-ms 500}
+                       {:citizen/id :hugh,
+                        :citizen/position [90.0 145.0],
+                        :citizen/hydration [900 0],
+                        :citizen/profession :weaver,
+                        :citizen/activity :shopping,
+                        :citizen/action {:kind :trade,
+                                         :seller :joan,
+                                         :good :flax,
+                                         :wanted 100,
+                                         :activity :shopping}}])]
+    (doseq [later [(town/advance db 1000) (nth (iterate town/tick db) 10)]
+            [id other] [[:joan :hugh] [:hugh :joan]]]
+      (is (= 500
+             (get-in (town/inspect-citizen later id)
+                     [:motivation :exposure-ms [:person other]]))))))

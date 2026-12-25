@@ -169,7 +169,9 @@
                   :citizen/activity :sleeping,
                   :citizen/workload {:since 0, :activity :idle}}]]]
       (let [start (d/db-with base tx)]
-        (is (= (town/advance start 5000) (seconds start 5)) (pr-str tx))))))
+        (is (= (town/finish-learning (town/advance start 5000))
+               (town/finish-learning (seconds start 5)))
+            (pr-str tx))))))
 
 (deftest worn-clothes-are-replaced-at-the-next-idle-check
   (let [ready (d/db-with (resting)

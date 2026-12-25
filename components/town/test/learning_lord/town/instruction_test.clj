@@ -39,6 +39,10 @@
         dialogue (town/conversation done
                                     (:id (first (town/conversations done
                                                                     :alice))))]
+    (doseq [[id other] [[:alice :edith] [:edith :alice]]]
+      (is (= 3630000
+             (get-in (town/inspect-citizen done id)
+                     [:motivation :exposure-ms [:person other]]))))
     (is (= 500 (coins talking :alice)))
     (is (= 460 (coins studying :alice)))
     (is (= (+ 40 (coins db :edith)) (coins done :edith)))
@@ -89,6 +93,12 @@
                             :citizen/inventory {:thread 1, :clothing-block 6},
                             :citizen/knowledge {:garment {:state :aware}}}]))
         finished (instruction/finish experimenting 3900000)]
+    (let [later (town/advance observing 1000)]
+      (doseq [id [:alice :edith]]
+        (is (pos? (get-in (town/inspect-citizen later id)
+                          [:motivation :social-ms])))
+        (is (empty? (get-in (town/inspect-citizen later id)
+                            [:motivation :partners])))))
     (is (= action (:citizen/action (person observed :edith))))
     (is (= 450000 (knowledge/pending (person observed :alice) :garment)))
     (is (zero? (get (:citizen/inventory (person finished :alice))
