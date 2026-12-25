@@ -11,6 +11,7 @@
     [learning-lord.town.knowledge :as knowledge]
     [learning-lord.town.skills :as skills]
     [learning-lord.town.personality :as personality]
+    [learning-lord.town.needs :as needs]
     [clojure.java.io :as io]
     [learning-lord.town.calendar :as calendar]
     [learning-lord.town.tax :as tax]
@@ -295,6 +296,7 @@
       (cond-> {:profession (:citizen/profession citizen),
                :traits (personality/traits citizen),
                :activity-experience (skills/activity-experience citizen),
+               :motivation (needs/current citizen time),
                :inventory (:citizen/inventory citizen {}),
                :needs
                  {:thirst
@@ -715,6 +717,28 @@
        complete-ms])
     [town end]))
 
+(defn- begin-experience
+  [town citizen time activity]
+  (let [sleep? (= :sleeping activity)
+        {:keys [arrival-ms serve-ms position open-ms], :as action}
+          (:citizen/action citizen)
+        at-market? (and (= :market activity)
+                        (= position (:citizen/position citizen)))
+        source (when-not (or sleep?
+                             (and (= :breakfast activity)
+                                  (<= arrival-ms time)
+                                  (< time serve-ms))
+                             (and at-market? (< time (or open-ms 0)))
+                             (#{:idle :talking} activity)
+                             (water/waiting? action)
+                             (:waiting-for-site? action))
+                 (or (:activity (:citizen/practice citizen))
+                     (when at-market? [:place :market-square])
+                     activity))]
+    (if-let [state (needs/transition citizen time source #{} sleep?)]
+      (d/db-with town [[:db/add (:db/id citizen) :citizen/needs state]])
+      town)))
+
 (defn- arrive
   [town citizen target time]
   (let [{:citizen/keys [id position]} citizen
@@ -741,6 +765,7 @@
                   outcome (:outcome target)
                   floor? (= :floor (:surface outcome))]
               (cond-> (-> town
+                          (begin-experience citizen time :sleeping)
                           (planning/bedtime citizen time)
                           (update-citizen
                             citizen
@@ -993,7 +1018,9 @@
    end]
   (if (>= time complete-ms)
     [(d/db-with town [[:db/retract (:db/id citizen) :citizen/action]]) time]
-    (let [until (min end complete-ms)
+    (let [until (cond-> (min end complete-ms)
+                  (< time arrival-ms) (min arrival-ms)
+                  (< time serve-ms) (min serve-ms))
           here (if (>= until arrival-ms)
                  position
                  (navigation/walk from
@@ -1123,7 +1150,9 @@
 
 (defn- track-time
   [town citizen start end activity]
-  (let [fields? (seq (:citizen/fields citizen))
+  (let [town
+          (if (< start end) (begin-experience town citizen start activity) town)
+        fields? (seq (:citizen/fields citizen))
         capacity? (and (< start end)
                        (:citizen/household citizen)
                        (or fields?
@@ -1222,9 +1251,12 @@
           (let [town (track-time town citizen time (min end wake-ms) :sleeping)]
             (if (<= wake-ms end) (recur town wake-ms []) town))
         wake-ms (let [learned (learning/finish town (:citizen/id citizen))
-                      awake (d/db-with learned
-                                       [[:db/retract entity-id
-                                         :citizen/wake-ms]])]
+                      awake (d/db-with
+                              (begin-experience learned
+                                                (d/entity learned entity-id)
+                                                time
+                                                :idle)
+                              [[:db/retract entity-id :citizen/wake-ms]])]
                   (recur (trade/wake awake (d/entity awake entity-id))
                          time
                          (conj instant-actions :wake)))
@@ -1327,7 +1359,8 @@
                      [])
               town))
         (and idle-until-ms (< time idle-until-ms))
-          (let [town (if (zero? (mod (civil-time-ms time) day-ms))
+          (let [town (begin-experience town citizen time :idle)
+                town (if (zero? (mod (civil-time-ms time) day-ms))
                        ;; Midnight closes all open capacity and workload
                        ;; intervals.
                        (track-time town citizen time idle-until-ms :idle)
