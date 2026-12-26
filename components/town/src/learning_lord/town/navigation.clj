@@ -295,56 +295,16 @@
         last-length (distance last-start destination)]
     (- (route-length from waypoints) (min stop-distance last-length))))
 
-(defn- revision
-  [room]
-  ;; A tentative snapshot can evict the geometry cache during a walk.
-  (if room
-    (or (::revision (meta room))
-        (binding [*print-level* nil
-                  *print-length* nil
-                  *print-meta* false
-                  *print-readably* true]
-          (java.util.UUID/nameUUIDFromBytes
-            (.getBytes (pr-str room) java.nio.charset.StandardCharsets/UTF_8))))
-    :outside))
-
-(defn with-revision [room] (vary-meta room assoc ::revision (revision room)))
-
-(defn walking-route
-  [room {position :citizen/position, saved :citizen/route} destination]
-  (if (and (= position (:from saved))
-           (= destination (peek (:waypoints saved)))
-           (= (revision room) (:revision saved)))
-    (:waypoints saved)
-    (route room position destination)))
-
-(defn walk-step
-  "Return the new position and the remaining waypoints."
+(defn walk
   [from waypoints travel]
   (loop [[x y :as from] from
-         points waypoints
+         [to & remaining] waypoints
          travel travel]
-    (if (or (empty? points) (not (pos? travel)))
-      [from points]
-      (let [[tx ty :as to] (first points)
-            length (distance from to)]
+    (if (or (nil? to) (not (pos? travel)))
+      from
+      (let [length (distance from to)]
         (if (>= (+ travel 1e-9) length)
-          (recur to (subvec points 1) (- travel length))
-          (let [fraction (/ travel length)]
-            [[(+ x (* fraction (- tx x))) (+ y (* fraction (- ty y)))]
-             points]))))))
-
-(defn walk [from waypoints travel] (first (walk-step from waypoints travel)))
-
-(defn movement-tx
-  [citizen room position remaining attributes]
-  (let [id (:db/id citizen)
-        saved
-          (when (seq remaining)
-            {:from position, :waypoints remaining, :revision (revision room)})]
-    (cond-> [(cond-> (assoc attributes
-                       :db/id id
-                       :citizen/position position)
-               saved (assoc :citizen/route saved))]
-      (and (not saved) (:citizen/route citizen)) (conj [:db/retract id
-                                                        :citizen/route]))))
+          (recur to remaining (- travel length))
+          (let [[tx ty] to
+                fraction (/ travel length)]
+            [(+ x (* fraction (- tx x))) (+ y (* fraction (- ty y)))]))))))

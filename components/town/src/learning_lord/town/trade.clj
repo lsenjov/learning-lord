@@ -722,16 +722,9 @@
                                 :next-turn (+ time turn-ms)
                                 :turns []))))))
 
-(defn- finish-approach
-  [town buyer]
-  (if (:citizen/route buyer)
-    (d/db-with town [[:db/retract (:db/id buyer) :citizen/route]])
-    town))
-
 (defn- begin
   [town buyer seller action time end ceiling-fn]
-  (let [town (finish-approach town buyer)
-        market? (and (market/present? town buyer time)
+  (let [market? (and (market/present? town buyer time)
                      (market/representative? town seller time))
         busy (when (or market? (:citizen/market seller) (:citizen/market buyer))
                (negotiating town))]
@@ -804,6 +797,17 @@
       :reject (close-trade town buyer seller action time :rejected estimate)
       (set-action town buyer (update action :next-turn + turn-ms)))))
 
+(defn- move-towards
+  [town citizen route remaining elapsed]
+  (let [travel (min (* speed-per-ms elapsed) remaining)]
+    (if (pos? travel)
+      (d/db-with
+        town
+        [{:db/id (:db/id citizen),
+          :citizen/position
+            (navigation/walk (:citizen/position citizen) route travel)}])
+      town)))
+
 (defn- miss
   [town citizen action]
   (let [{:keys [workshop seller good]} action]
@@ -821,24 +825,6 @@
   (and (<= (navigation/distance first-position second-position)
            (+ talking-distance arrival-tolerance))
        (navigation/direct? room first-position second-position)))
-
-(defn- move-towards
-  [town citizen room route remaining elapsed seller-position]
-  (let [travel (min (* speed-per-ms elapsed) remaining)]
-    (if (pos? travel)
-      (let [[here points]
-              (navigation/walk-step (:citizen/position citizen) route travel)
-            ;; Furniture can block a path without blocking speech.
-            arrived? (or (>= travel remaining)
-                         (and seller-position
-                              (in-talking-range? room here seller-position)))]
-        (d/db-with town
-                   (navigation/movement-tx citizen
-                                           room
-                                           here
-                                           (when-not arrived? points)
-                                           {})))
-      town)))
 
 (defn- nearby-contact
   [town room buyer {:keys [good]} time]
@@ -919,18 +905,16 @@
          [(close-trade town buyer seller action time :lost-contact nil) time]
        next-turn
          (let [action (assoc action :observed-position seller-position)
-               route (navigation/walking-route room buyer seller-position)
+               route (navigation/route room buyer-position seller-position)
                moved (if route
                        (move-towards town
                                      buyer
-                                     room
                                      route
                                      (navigation/approach-distance
                                        buyer-position
                                        route
                                        talking-distance)
-                                     (- stop time)
-                                     seller-position)
+                                     (- stop time))
                        town)
                buyer (d/entity moved (:db/id buyer))]
            [(cond
@@ -960,7 +944,7 @@
                (begin town buyer other action time end ceiling-fn)
                (let [destination (if seen? seller-position position)
                      stop-distance (if seen? talking-distance 0)
-                     route (navigation/walking-route room buyer destination)
+                     route (navigation/route room buyer-position destination)
                      remaining (when route
                                  (navigation/approach-distance buyer-position
                                                                route
@@ -971,13 +955,8 @@
                                     (long (Math/ceil (/ remaining
                                                         speed-per-ms))))
                          stop (min end arrival)]
-                     [(move-towards town
-                                    buyer
-                                    room
-                                    route
-                                    remaining
-                                    (- stop time)
-                                    (when seen? seller-position)) stop]))))))))
+                     [(move-towards town buyer route remaining (- stop time))
+                      stop]))))))))
 
 (defn collect
   [town buyer {:keys [good quantity coins chest position], :as action} time end
