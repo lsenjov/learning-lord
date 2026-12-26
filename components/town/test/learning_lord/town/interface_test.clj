@@ -510,9 +510,12 @@
     (is (= 480 (town/clock-minute next-morning)))
     (is (= 0 (town/clock-minute next-night)))
     (doseq [citizen [:joan :will]]
-      (is (= :idle (activity before-bed citizen)))
+      (doseq [awake [before-bed next-morning]]
+        (is (#{:idle :walking :visiting :socialising :going-home}
+             (activity awake citizen)))
+        (is (false? (get-in (town/inspect-citizen awake citizen)
+                            [:motivation :sleeping?]))))
       (is (= :sleeping (activity first-night citizen)))
-      (is (= :idle (activity next-morning citizen)))
       (is (= :sleeping (activity next-night citizen)))
       (is (= (:position (peasant initial citizen))
              (:position (peasant first-night citizen))

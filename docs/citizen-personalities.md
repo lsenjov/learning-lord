@@ -1,6 +1,25 @@
 # Citizen personalities
 
-Deferred design ideas for when citizens have individual preferences. These are open questions for playtesting.
+Each town has a seed. Starting residents and new arrivals draw five stable
+traits between 0 and 1, concentrated around 0.5. Older residents with missing
+traits use 0.5. Extraversion changes the rate of social need. Openness
+changes how attractive an unfamiliar destination looks. Conscientiousness,
+agreeableness and neuroticism have no effect yet.
+
+Use `town/inspect-citizen` to compare `:traits`, `:activity-experience` and
+`:motivation`. The latter includes `:social-ms` of engagement needed,
+`:boredom` from 0 to 100, daily `:exposure-ms` and current `:stimulation`.
+`:leisure` records the latest choice and its expected benefits and costs.
+`:outcomes` records completed visits and how often engagement occurred.
+`:company` describes a current voluntary interaction.
+
+The provisional model adds one minute of social need per waking hour for
+a neutral citizen, up to four minutes. Reciprocal engagement removes one
+minute per minute, even with several partners. Sleep pauses this need,
+halves boredom and clears daily exposure. Practical experience survives.
+Repeated work can become boring even when the citizen has plenty of company.
+
+## Open questions for playtesting
 
 For now, a household can query the memories of all its members when making a shared decision. Keep track of who observed an event and who experienced its consequences. Two people can remember the same purchase and disagree about whether it was worthwhile. The household counts the payment once. No head of household is required.
 
