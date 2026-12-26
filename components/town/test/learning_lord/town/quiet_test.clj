@@ -4,7 +4,8 @@
             [learning-lord.town.farming :as farming]
             [learning-lord.town.food :as food]
             [learning-lord.town.household :as household]
-            [learning-lord.town.interface :as town]))
+            [learning-lord.town.interface :as town]
+            [learning-lord.town.simulation :as simulation]))
 
 (defn- resting
   []
@@ -22,6 +23,55 @@
 (defn- away
   []
   (d/db-with (resting) [{:citizen/id :joan, :citizen/position [104.0 144.0]}]))
+
+(defn- heading-home
+  []
+  (d/db-with (away) [{:citizen/id :joan, :citizen/activity :going-home}]))
+
+(deftest an-unfinished-walk-reconsiders-on-the-next-step
+  (let [ready (d/db-with (heading-home)
+                         [{:place/id :tree,
+                           :place/kind :tree,
+                           :place/position [19.0 144.0]}])
+        original @#'simulation/work-choice
+        calls (atom [])]
+    (with-redefs [simulation/work-choice (fn [db citizen time]
+                                           (swap! calls conj time)
+                                           (original db citizen time))]
+      (let [walking (town/advance ready 1000)]
+        (is (= [0] @calls))
+        (is (= [102.6 144.0] (:citizen/position (joan walking))))
+        (is (get-in (joan walking) [:citizen/discovered-places :tree]))
+        (is (pos? (get-in (town/inspect-citizen walking :joan)
+                          [:motivation :social-ms])))
+        (town/advance walking 1000)
+        (is (= [0 1000] @calls))))
+    (let [home (joan (town/advance ready 10000))]
+      (is (= [90.0 144.0] (:citizen/position home)))
+      (is (= :idle (:citizen/activity home)))
+      (is (= 10000 (:citizen/idle-since-ms home))))))
+
+(deftest needs-at-the-end-of-a-walking-step-are-immediate
+  (let [walk (fn [attributes]
+               (joan (town/advance (d/db-with (heading-home)
+                                              [(assoc attributes
+                                                 :citizen/id :joan)])
+                                   1000)))
+        hungry (walk {:citizen/energy-deadline-ms 1000})
+        thirsty (walk {:citizen/hydration [900 (- 1000 (* 6 3600000))]})
+        bedtime (* 16 3600000)
+        start (- bedtime 1000)
+        evening (d/db-with (away)
+                           [{:town/id :town, :town/time-ms start}
+                            {:citizen/id :joan,
+                             :citizen/inventory {},
+                             :citizen/hydration [900 start],
+                             :citizen/energy-deadline-ms (+ bedtime 60000)}])]
+    (is (= 4200 (get-in hungry [:citizen/inventory :roots])))
+    (is (= :seeking-water (:citizen/activity thirsty)))
+    (is (= :seeking-food (:citizen/activity (joan (town/advance evening 999)))))
+    (is (= :going-home
+           (:citizen/activity (joan (town/advance evening 1000)))))))
 
 (deftest idle-residents-walk-home-after-a-full-wait-and-stay-awake
   (let [start (away)

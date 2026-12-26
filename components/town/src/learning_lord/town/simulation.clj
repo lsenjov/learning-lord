@@ -1562,16 +1562,26 @@
                 (let [town (update-citizen town
                                            citizen
                                            {:citizen/activity activity})
-                      [next-town next-time]
-                        (move-towards town citizen destination time deadline)]
-                  (recur
-                    (track-time next-town
-                                citizen
-                                time
-                                next-time
-                                (or (:purpose target) activity))
-                    next-time
-                    (if (= time next-time) (conj instant-actions activity) [])))
+                      [moved next-time]
+                        (move-towards town citizen destination time deadline)
+                      here (:citizen/position (d/entity moved entity-id))
+                      tracked (track-time moved
+                                          citizen
+                                          time
+                                          next-time
+                                          (or (:purpose target) activity))]
+                  ;; Let other residents advance before reconsidering work.
+                  ;; An urgent walker may have just spotted a resource.
+                  (if (and (= next-time end)
+                           (not= position here)
+                           (not= destination here)
+                           (not (urgent? moved citizen end)))
+                    tracked
+                    (recur tracked
+                           next-time
+                           (if (= time next-time)
+                             (conj instant-actions activity)
+                             []))))
               (< time deadline)
                 (recur (track-time town citizen time deadline activity)
                        deadline

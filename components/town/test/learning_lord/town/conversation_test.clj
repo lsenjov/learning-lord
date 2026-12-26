@@ -50,6 +50,20 @@
   [db citizen]
   (filter #(= :report (:memory/type %)) (:memory/_citizen (person db citizen))))
 
+(deftest a-walker-can-meet-someone-at-the-step-boundary
+  (let [ready (d/db-with (together)
+                         [{:town/id :town, :town/time-ms 89000}
+                          [:db/retract [:citizen/id :joan]
+                           :citizen/idle-until-ms]
+                          {:citizen/id :joan,
+                           :citizen/activity :going-home,
+                           :citizen/inventory {:roots 4800},
+                           :citizen/position [104.0 144.0]}
+                          {:citizen/id :will, :citizen/position [101.5 144.0]}])
+        after (town/advance ready 1000)]
+    (is (= [102.6 144.0] (:citizen/position (person after :joan))))
+    (is (= 90000 (:start-ms (detail after))))))
+
 (deftest turns-use-simulation-time-and-shared-history
   (let [db (together)
         started (town/advance db 60000)
