@@ -1,6 +1,7 @@
 (ns learning-lord.desktop.households-test
   (:require [clojure.string :as str]
             [clojure.test :refer [deftest is]]
+            [datascript.core :as d]
             [learning-lord.desktop.households :as households]
             [learning-lord.town.interface :as town])
   (:import (java.awt Container)
@@ -103,3 +104,36 @@
     (is (some #{"0 days"} text))
     (is (some #{"Goods sold"} text))
     (is (>= (count (filter #{"-"} text)) 34))))
+
+(deftest citizen-information-refreshes-live-motivation
+  (let [db (town/initial-town)
+        current (atom (d/db-with db
+                                 [{:citizen/id :alice,
+                                   :citizen/traits {:openness 0.75,
+                                                    :extraversion 0.5,
+                                                    :agreeableness 0.25,
+                                                    :conscientiousness 0.1,
+                                                    :neuroticism 0.9},
+                                   :citizen/needs
+                                     (assoc (:motivation
+                                              (town/inspect-citizen db :alice))
+                                       :social-ms 150000
+                                       :boredom 25
+                                       :activity [:place :market-square]
+                                       :exposure-ms {[:place :market-square]
+                                                       14400000})}]))
+        {:keys [panel refresh]}
+          (households/record current {:household :alice, :name :alice} identity)
+        initial (set (labels panel))]
+    (doseq [expected ["Social need: 2m 30s" "Boredom: 25.0%"
+                      "Stimulation: 50.0%" "Personality" "Openness: 75.0%"
+                      "Conscientiousness: 10.0%" "Extraversion: 50.0%"
+                      "Agreeableness: 25.0%" "Neuroticism: 90.0%"]]
+      (is (contains? initial expected)))
+    (swap! current d/db-with [{:town/id :town, :town/time-ms 120000}])
+    (refresh)
+    (let [updated (set (labels panel))]
+      (is (contains? updated "Social need: 2m 32s"))
+      (is (contains? updated "Boredom: 24.0%"))
+      (is (contains? updated "Stimulation: 49.8%"))
+      (is (contains? updated "Openness: 75.0%")))))

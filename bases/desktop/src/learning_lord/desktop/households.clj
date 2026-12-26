@@ -85,15 +85,19 @@
    ["Utilisation" :utilisation :percent] ["Hourly return (coins)"]
    ["Productive" :productive-rate] ["Effective" :effective-rate]])
 
+(defn- percent
+  [fraction]
+  (String/format Locale/ROOT
+                 "%.1f%%"
+                 (object-array [(* 100.0 (double fraction))])))
+
 (defn- economy-value
   [value kind]
   (if (nil? value)
     "-"
     (case kind
       :coins (amount value)
-      :percent (String/format Locale/ROOT
-                              "%.1f%%"
-                              (object-array [(* 100.0 (double value))]))
+      :percent (percent value)
       (String/format Locale/ROOT "%.2f" (object-array [(double value)])))))
 
 (defn- economy-view
@@ -170,14 +174,18 @@
 (defn- person-lines
   [db person time]
   (let [{:keys [profession inventory needs breakfast sleep-outcome
-                floor-sleep-nights]}
-          (town/inspect-citizen db (:name person))]
+                floor-sleep-nights traits motivation]}
+          (town/inspect-citizen db (:name person))
+        seconds (quot (long (:social-ms motivation)) 1000)]
     (concat [(str "Profession: " (if profession (title profession) "None"))
              (str "Activity: " (title (:activity person)))]
             (map (fn [[key label]]
                    (str label ": " (need-text (needs key) time)))
               [[:thirst "Thirst"] [:hunger "Hunger"] [:clothing "Clothing"]
                [:sleep "Sleep"]])
+            [(str "Social need: " (quot seconds 60) "m " (mod seconds 60) "s")
+             (str "Boredom: " (percent (/ (:boredom motivation) 100.0)))
+             (str "Stimulation: " (percent (:stimulation motivation)))]
             (when breakfast
               [(if (:chair breakfast)
                  "Eating breakfast seated"
@@ -190,6 +198,10 @@
                     (inspection/clock-text night-ms))])
             (when (some? floor-sleep-nights)
               [(str "Floor nights: " floor-sleep-nights)])
+            ["Personality"]
+            (for [trait [:openness :conscientiousness :extraversion
+                         :agreeableness :neuroticism]]
+              (str (title trait) ": " (percent (traits trait))))
             (cons "Carried goods" (inventory-lines inventory)))))
 
 (defn- badge
