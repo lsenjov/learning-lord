@@ -32,6 +32,48 @@
               :else (not (room/crosses-interior? bounds from to))))
       true)))
 
+(defn wall-near-paths?
+  [{:keys [rooms], :as layout} positions]
+  (let [xs (map first positions)
+        ys (map second positions)
+        left (apply min xs)
+        top (apply min ys)
+        right (apply max xs)
+        bottom (apply max ys)]
+    (some (fn [{[l t r bot] :bounds}]
+            (and (<= l right)
+                 (<= left r)
+                 (<= t bottom)
+                 (<= top bot)
+                 (not (and (< l left right r) (< t top bottom bot)))))
+          (or rooms (when (:bounds layout) [layout])))))
+
+(defn visibility-clearance
+  "Lower bound on movement before a blocked sight line can clear a wall."
+  [{:keys [rooms], :as layout} a b]
+  ;; The segment must sweep past a corner or a doorway edge. The excess
+  ;; length of a detour via that point is at most twice its distance
+  ;; from the segment.
+  (let [length (distance a b)
+        clearance (fn [p] (/ (- (+ (distance a p) (distance b p)) length) 2.0))]
+    (reduce min
+      ##Inf
+      (for [{[l t r bot :as bounds] :bounds, :keys [doors door door-width]}
+              (or rooms (when (:bounds layout) [layout]))
+            :when (room/crosses-interior? bounds a b)
+            :let [edges (for [{[x y] :at, width :width}
+                                (or doors [{:at door, :width door-width}])
+                              :let [half (/ (or width
+                                                (when rooms room/door-width)
+                                                0)
+                                            2.0)]
+                              offset [half (- half)]]
+                          (if (or (== x l) (== x r))
+                            [x (+ y offset)]
+                            [(+ x offset) y]))]
+            p (concat [[l t] [r t] [l bot] [r bot]] edges)]
+        (clearance p)))))
+
 (defn route-length
   [from waypoints]
   (reduce + (map distance (cons from waypoints) waypoints)))

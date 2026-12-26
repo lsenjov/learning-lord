@@ -516,10 +516,12 @@
 
 (defn step-purchase
   ([town carpenter action time end]
-   (step-purchase town carpenter action time end nil))
+   (step-purchase town carpenter action time end nil nil))
+  ([town carpenter action time end estimate]
+   (step-purchase town carpenter action time end estimate nil))
   ([town carpenter
     {:keys [commission customer wanted unit-price-limit good], :as action} time
-    end estimate]
+    end estimate origin]
    (let [purse (when customer (d/entity town [:household/id customer]))
          {:keys [kind], :as project} (order purse)
          interrupted #(trade/cancel-inquiry town carpenter action time)]
@@ -539,7 +541,8 @@
                                                 time
                                                 end
                                                 #(* % unit-price-limit)
-                                                estimate)
+                                                estimate
+                                                origin)
                        buyer (d/entity after (:db/id carpenter))]
                    ;; Personal needs can take priority immediately after
                    ;; this trade.

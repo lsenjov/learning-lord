@@ -1391,8 +1391,16 @@
              details
              log-error)))))
 
+(defn- trade-sight
+  [town entity-id before]
+  (let [moved (d/entity town entity-id)
+        position (:citizen/position moved)]
+    (if (= before position)
+      town
+      (update-citizen town moved (sight town position moved)))))
+
 (defn- advance-citizen
-  [town entity-id start end & [boundary]]
+  [town entity-id start end & [boundary origin pending]]
   (loop [town town
          time start
          instant-actions []]
@@ -1400,6 +1408,9 @@
            :as citizen}
             (d/entity town entity-id)
           practice-change (skills/sync-practice town citizen time)]
+      ;; A participant may finish waiting or change direction mid-walk.
+      (when (and origin (< start time end) (empty? instant-actions))
+        (vswap! pending update-in [:changes entity-id] #(or % time)))
       (when (= (count instant-actions) same-time-iteration-limit)
         (throw (citizen-loop-failure citizen time instant-actions)))
       (cond
@@ -1423,11 +1434,21 @@
         (and (:citizen/stopped-to-talk? citizen)
              (not (urgent? town citizen time)))
           (track-time town citizen time end :talking)
+        (and origin
+             (> time start)
+             (= :trade (:kind action))
+             (not (:market? action)))
+          (do (if (< time end)
+                (vswap! boundary #(min (or % time) time))
+                (vswap! pending update :buyers conj entity-id))
+              town)
         action
           (let [[next-town next-time]
                   (case (cond (water/draw? action) :draw
                               (:market? action) :market-trade
                               :else (:kind action))
+                    :trade
+                      (economy/trade-step town citizen action time end origin)
                     :market-trade
                       (market-trade-step town citizen action time end)
                     :market (market-step town citizen action time end)
@@ -1484,14 +1505,7 @@
                             [moved until])))
                     (economy/step town citizen action time end move-towards))
                 next-town (if (= :trade (:kind action))
-                            (let [moved (d/entity next-town entity-id)
-                                  next-position (:citizen/position moved)]
-                              (if (= position next-position)
-                                next-town
-                                (update-citizen
-                                  next-town
-                                  moved
-                                  (sight next-town next-position moved))))
+                            (trade-sight next-town entity-id position)
                             next-town)
                 next-town
                   (planning/complete-action town next-town citizen next-time)]
@@ -1721,6 +1735,44 @@
     town
     arrivals))
 
+(defn- finish-trade-movement
+  [town moved {:keys [buyers changes]} start stop boundary]
+  (let [room (household/room-geometry moved)
+        pending (volatile! (set buyers))
+        ;; Sellers can be following another seller. Mark the buyer first
+        ;; so mutual negotiations cannot recurse indefinitely.
+        follow
+          (fn follow [db id]
+            (if-not (contains? @pending id)
+              db
+              (let [buyer (d/entity db id)
+                    {:keys [seller next-turn]} (:citizen/action buyer)]
+                (vswap! pending disj id)
+                (if-not next-turn
+                  db
+                  (let [target (:db/id (d/entity db [:citizen/id seller]))
+                        db (follow db target)
+                        destination (:citizen/position (d/entity db target))]
+                    (if (= destination
+                           (:citizen/position (d/entity town target)))
+                      db
+                      (->
+                        (trade/follow db buyer room destination (- stop start))
+                        (trade-sight id (:citizen/position buyer)))))))))
+        followed (reduce follow moved buyers)]
+    (doseq [id buyers]
+      (when-let [at (trade/contact-change town
+                                          followed
+                                          room
+                                          id
+                                          start
+                                          stop
+                                          changes)]
+        (vswap! boundary #(min (or % at) at))))
+    (if (< (or @boundary stop) stop)
+      followed
+      (reduce #(advance-citizen %1 %2 stop stop boundary) followed buyers))))
+
 (defn- advance-to-event
   [town citizens start end]
   (let [;; A draw can start only after all arrivals at that instant are
@@ -1736,10 +1788,26 @@
                                  at))))
         walk (fn [stop]
                (let [boundary (volatile! nil)
-                     snapshot (reduce
-                                #(advance-citizen %1 %2 start stop boundary)
-                                (schedule-breakfasts town start stop)
-                                citizens)]
+                     pending (volatile! {:buyers []})
+                     origin (when (< start stop) town)
+                     moved (reduce #(advance-citizen %1
+                                                     %2
+                                                     start
+                                                     stop
+                                                     boundary
+                                                     origin
+                                                     pending)
+                             (schedule-breakfasts town start stop)
+                             citizens)
+                     snapshot (if (and (seq (:buyers @pending))
+                                       (<= stop (or @boundary stop)))
+                                (finish-trade-movement town
+                                                       moved
+                                                       @pending
+                                                       start
+                                                       stop
+                                                       boundary)
+                                moved)]
                  [snapshot @boundary]))
         arrivals (fn [snapshot]
                    (sort-by
@@ -1774,9 +1842,6 @@
                     [(commit-sleep-arrivals snapshot-at-start immediate) start]
                     ;; An action can resolve differently when its slice
                     ;; shrinks.
-                    ;; A seller moving behind a wall can invalidate contact
-                    ;; only in the tentative endpoint. Halve the walk until
-                    ;; both snapshots agree instead of retrying every ms.
                     (if (> stop (inc start))
                       (recur (if interaction
                                (+ start (quot (- stop start) 2))

@@ -7,6 +7,7 @@
             [learning-lord.town.interface :as town]
             [learning-lord.town.production :as production]
             [learning-lord.town.report :as report]
+            [learning-lord.town.simulation :as sim]
             [learning-lord.town.trade-experience :as experience]
             [learning-lord.town.trade :as trade]
             [learning-lord.town.tax :as tax]))
@@ -42,6 +43,29 @@
                :citizen/position [0 1],
                :citizen/trade-memory {:people {:farmer {:profession :farmer,
                                                         :position [0 0]}}}}]))
+
+(defn- moving-contact-fixture
+  [people]
+  (d/db-with (d/empty-db {:citizen/id {:db/unique :db.unique/identity},
+                          :household/id {:db/unique :db.unique/identity},
+                          :town/id {:db/unique :db.unique/identity},
+                          :place/id {:db/unique :db.unique/identity}})
+             (concat [{:town/id :town, :town/dimensions [1152.0 1056.0]}]
+                     (map (fn [{:keys [id household position action]}]
+                            {:household/id household,
+                             :household/coins 10000,
+                             :citizen/id id,
+                             :citizen/household household,
+                             :citizen/position position,
+                             :citizen/action action})
+                       people))))
+
+(defn- advance-people
+  [town start end people]
+  (let [order (mapv #(:db/id (citizen town %)) people)
+        swapped (vec (reverse order))]
+    (mapv (fn [order] (first (#'sim/advance-to-event town order start end)))
+      [order swapped])))
 
 (defn- haggle
   ([town ceiling]
@@ -339,6 +363,281 @@
       (is (nil? (:memory/offered experience)))
       (is (nil? (:memory/negotiated experience)))
       (is (nil? (:memory/last-ask experience))))))
+
+(deftest moving-trade-contact-uses-both-parties-at-the-same-time
+  (let [town (d/db-with
+               (moving-contact-fixture
+                 [{:id :lucy,
+                   :household :lucy-house,
+                   :position [613.4732139139753 659.0],
+                   :action {:kind :trade,
+                            :activity :shopping,
+                            :good :firewood,
+                            :seller :robert,
+                            :wanted 1,
+                            :position [542.8982264117924 658.4395344850551],
+                            :observed-position [614.5 658.0267860860247],
+                            :started-ms 1704635,
+                            :contact-ms 1704635,
+                            :next-turn 1764635,
+                            :inquiry :out-of-stock}}
+                  {:id :robert,
+                   :household :robert-house,
+                   :position [614.5 658.0267860860247],
+                   :action {:kind :trade,
+                            :activity :shopping,
+                            :good :cloth,
+                            :started-ms 1704636,
+                            :position [614.5 654.5],
+                            :workshop :helen-home,
+                            :wanted 6}}])
+               [{:citizen/id :robert,
+                 :citizen/trade-memory {:people {:lucy {:goods #{}}}}}
+                {:place/id :helen-home,
+                 :place/position [614.5 658.5],
+                 :home/room {:bounds [608.5 650.5 620.5 658.5],
+                             :door [614.5 658.5]}}])
+        results (advance-people town 1756477 1756478 [:lucy :robert])]
+    ;; One millimetre farther left, sight is briefly lost and then
+    ;; restored.
+    (let [offset (d/db-with town
+                            [{:citizen/id :lucy,
+                              :citizen/position [613.4722139139753 659.0]}])]
+      (doseq [result (advance-people offset 1756477 1756577 [:lucy :robert])]
+        (is (= [:lost-contact 1756481]
+               ((juxt :outcome :time-ms) (first (trade/ledger result)))))))
+    (doseq [result results]
+      (is (< (second (:citizen/position (citizen result :robert)))
+             658.0267860860247))
+      (is (> (first (:citizen/position (citizen result :lucy)))
+             613.4732139139753))
+      (is (= :trade (:kind (:citizen/action (citizen result :lucy)))))
+      (is (= 1704635 (:contact-ms (:citizen/action (citizen result :lucy))))))))
+
+(deftest moving-trade-contact-starts-at-first-shared-position
+  (let [town (moving-contact-fixture
+               [{:id :gilbert,
+                 :household :gilbert-house,
+                 :position [342.01340048269856 502.8007777832407],
+                 :action {:kind :trade,
+                          :activity :shopping,
+                          :good :firewood,
+                          :seller :walter,
+                          :started-ms 922754,
+                          :position [430.8681159560068 314.43405797800347],
+                          :wanted 1}}
+                {:id :walter,
+                 :household :walter-house,
+                 :position [342.7098203487408 504.67648956974006],
+                 :action {:kind :trade,
+                          :activity :shopping,
+                          :good :hoe,
+                          :seller :evelyn,
+                          :started-ms 1158000,
+                          :position [362.13118639197273 461.1504081989947],
+                          :wanted 1}}])
+        results (advance-people town 1161134 1161135 [:gilbert :walter])]
+    (doseq [result results]
+      (is (= 1161135
+             (:contact-ms (:citizen/action (citizen result :gilbert))))))))
+
+(deftest contact-during-a-walk-stops-both-people-at-the-same-instant
+  (let [town (moving-contact-fixture [{:id :gilbert,
+                                       :household :gilbert-house,
+                                       :position [100.0 100.0],
+                                       :action {:kind :trade,
+                                                :activity :shopping,
+                                                :good :firewood,
+                                                :seller :walter,
+                                                :wanted 1}}
+                                      {:id :walter,
+                                       :household :walter-house,
+                                       :position [103.0 100.0],
+                                       :action {:kind :household-stock,
+                                                :position [90.0 100.0]}}])
+        ids [:gilbert :walter]]
+    (doseq [result (advance-people town 0 1000 ids)]
+      (is (= 358 (:contact-ms (:citizen/action (citizen result :gilbert)))))
+      (is (= [102.4988 100.0] (:citizen/position (citizen result :walter)))))
+    (let [retreat (d/db-with town
+                             [{:citizen/id :walter,
+                               :citizen/action {:kind :household-stock,
+                                                :position [110.0 100.0]}}])]
+      (doseq [result (advance-people retreat 0 1000 ids)]
+        (is (nil? (:contact-ms (:citizen/action (citizen result :gilbert)))))
+        (is (= [101.4 100.0] (:citizen/position (citizen result :gilbert))))))))
+
+(deftest passing-a-supplier-between-two-out-of-range-positions
+  (let [town (moving-contact-fixture [{:id :gilbert,
+                                       :household :gilbert-house,
+                                       :position [100.0 100.0],
+                                       :action {:kind :trade,
+                                                :activity :shopping,
+                                                :good :firewood,
+                                                :position [110.0 100.0],
+                                                :wanted 1}}
+                                      {:id :walter,
+                                       :household :walter-house,
+                                       :position [101.4 101.9],
+                                       :action {:kind :household-stock,
+                                                :position [90.0 101.9]}}])]
+    (doseq [end [500 1000]
+            result (advance-people town 0 end [:gilbert :walter])]
+      (is (= 277 (:contact-ms (:citizen/action (citizen result :gilbert))))))))
+
+(deftest following-a-seller-who-is-following-another-seller
+  (let [following (fn [seller]
+                    {:kind :trade,
+                     :activity :shopping,
+                     :good :firewood,
+                     :wanted 1,
+                     :seller seller,
+                     :contact-ms 0,
+                     :next-turn 60000,
+                     :inquiry :out-of-stock})
+        town (moving-contact-fixture [{:id :agnes,
+                                       :household :agnes-house,
+                                       :position [100.0 100.0],
+                                       :action (following :cecily)}
+                                      {:id :cecily,
+                                       :household :cecily-house,
+                                       :position [102.0 100.0],
+                                       :action (following :thomas)}
+                                      {:id :thomas,
+                                       :household :thomas-house,
+                                       :position [104.0 100.0],
+                                       :action {:kind :household-stock,
+                                                :position [110.0 100.0]}}])]
+    (doseq [result (advance-people town 0 1000 [:agnes :cecily :thomas])]
+      (is (= [101.4 100.0] (:citizen/position (citizen result :agnes))))
+      (is (= [103.4 100.0] (:citizen/position (citizen result :cecily))))
+      (is (= 0 (:contact-ms (:citizen/action (citizen result :agnes))))))))
+
+(deftest a-busy-market-seller-does-not-trigger-another-arrival
+  (let [town (d/db-with (fixture)
+                        [{:citizen/id :weaver,
+                          :citizen/action {:kind :trade,
+                                           :seller :farmer,
+                                           :good :flax,
+                                           :wanted 1,
+                                           :activity :shopping}}
+                         {:citizen/id :farmer,
+                          :citizen/market {:representative? true}}
+                         {:citizen/id :other,
+                          :citizen/action
+                            {:kind :trade, :seller :farmer, :next-turn 10000}}])
+        buyer (:db/id (citizen town :weaver))
+        [out stop] (#'sim/advance-to-event town [buyer] 0 1000)]
+    (is (= 1000 stop))
+    (is (nil? (:contact-ms (:citizen/action (citizen out :weaver)))))))
+
+(deftest a-wall-keeps-walkers-out-of-contact-until-the-door
+  (let [room {:bounds [0 0 20 10], :door [5 10], :door-width 1.0}
+        start (d/db-with (fixture)
+                         [{:citizen/id :weaver,
+                           :citizen/position [3.5 10.5],
+                           :citizen/action
+                             {:kind :trade, :seller :farmer, :good :flax}}
+                          {:citizen/id :farmer, :citizen/position [3.5 9.5]}])
+        moved (d/db-with start
+                         [{:citizen/id :weaver, :citizen/position [4.9 10.5]}
+                          {:citizen/id :farmer, :citizen/position [4.9 9.5]}])
+        buyer (:db/id (citizen start :weaver))]
+    (is (= 715 (trade/contact-change start moved room buyer 0 1000)))
+    (is (nil? (trade/contact-change start
+                                    moved
+                                    (assoc room :door [15 10])
+                                    buyer
+                                    0
+                                    1000)))))
+
+(deftest a-wall-between-visible-doors-interrupts-an-active-trade
+  (let [room {:rooms [{:bounds [0 0 20 10],
+                       :doors [{:at [5 10], :width 1}
+                               {:at [6.1 10], :width 1}]}]}
+        start (d/db-with (fixture)
+                         [{:citizen/id :weaver,
+                           :citizen/position [5.55 10.5],
+                           :citizen/action {:kind :trade,
+                                            :seller :farmer,
+                                            :good :flax,
+                                            :next-turn 10000}}
+                          {:citizen/id :farmer, :citizen/position [4.9 9.5]}])
+        moved (d/db-with start
+                         [{:citizen/id :farmer, :citizen/position [6.3 9.5]}])]
+    (is (= 393
+           (trade/contact-change start
+                                 moved
+                                 room
+                                 (:db/id (citizen start :weaver))
+                                 0
+                                 1000)))))
+
+(deftest footwear-can-break-contact-before-the-end-of-a-walk
+  (let [item (fn [id good distance]
+               {:household/id id,
+                :household/items {[id 1] {:id [id 1],
+                                          :owner id,
+                                          :holder id,
+                                          :user id,
+                                          :good good,
+                                          :remaining distance}}})
+        start (d/db-with (fixture)
+                         [{:town/id :town, :town/expansion 3}
+                          (item :weaver :shoes 1000) (item :farmer :boots 0.826)
+                          {:citizen/id :weaver,
+                           :citizen/position [0.0 0.0],
+                           :citizen/action {:kind :trade,
+                                            :seller :farmer,
+                                            :good :flax,
+                                            :next-turn 10000}}
+                          {:citizen/id :farmer, :citizen/position [1.95 0.0]}])
+        moved (d/db-with start
+                         [{:citizen/id :weaver, :citizen/position [1.476 0.0]}
+                          {:citizen/id :farmer,
+                           :citizen/position [3.476 0.0]}])]
+    (is (= 447
+           (trade/contact-change start
+                                 moved
+                                 nil
+                                 (:db/id (citizen start :weaver))
+                                 0
+                                 1000)))
+    (let [start (d/db-with start
+                           [(item :weaver :boots 0.1652)
+                            (item :farmer :shoes 1000)])
+          stopped (d/db-with
+                    start
+                    [{:citizen/id :weaver, :citizen/position [1.182 0.0]}
+                     {:citizen/id :farmer, :citizen/position [3.182 0.0]}])]
+      (is (= 538
+             (trade/contact-change start
+                                   stopped
+                                   nil
+                                   (:db/id (citizen start :weaver))
+                                   0
+                                   1000))))))
+
+(deftest contact-before-a-seller-starts-walking
+  (let [town (d/db-with (fixture)
+                        [{:town/id :town, :town/dimensions [1152 1056]}
+                         {:citizen/id :weaver,
+                          :citizen/position [99.44 100.0],
+                          :citizen/action {:kind :trade,
+                                           :activity :shopping,
+                                           :good :flax,
+                                           :position [110.0 100.0],
+                                           :wanted 1}}
+                         {:citizen/id :farmer,
+                          :citizen/position [100.0 101.95],
+                          :citizen/idle-until-ms 500,
+                          :citizen/idle-since-ms 0}])]
+    (with-redefs [sim/work-choice (constantly [:stocking-home
+                                               {:kind :household-stock,
+                                                :position [100.0 110.0]}])]
+      (doseq [result (advance-people town 0 1000 [:weaver :farmer])]
+        (is (= 83 (:contact-ms (:citizen/action (citizen result :weaver)))))
+        (is (= [100.0 101.95] (:citizen/position (citizen result :farmer))))))))
 
 (deftest wallet-limits-lot-before-first-offer
   (let [town (d/db-with (fixture)

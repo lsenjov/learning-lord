@@ -1531,12 +1531,12 @@
 (defn- shop
   [town citizen
    {:keys [good plan production-target next-turn quantity wanted], :as action}
-   time end]
+   time end origin]
   (let [check? (and (or production-target (:domestic-quantity action))
                     (if next-turn
-                      (<= next-turn end)
+                      (<= next-turn (if origin time end))
                       (or (not (:seller action))
-                          (when-let [seller (d/entity town
+                          (when-let [seller (d/entity (or origin town)
                                                       [:citizen/id
                                                        (:seller action)])]
                             (trade/in-talking-range?
@@ -1579,21 +1579,26 @@
                   time
                   end
                   ceiling
-                  restock-estimate))))
+                  restock-estimate
+                  origin))))
+
+(defn trade-step
+  [town citizen {:keys [activity], :as action} time end origin]
+  (if (#{:buying-planks :buying-material} activity)
+    (construction/step-purchase town
+                                citizen
+                                action
+                                time
+                                end
+                                restock-estimate
+                                origin)
+    (shop town citizen action time end origin)))
 
 (defn step
-  [town citizen {:keys [kind good plan activity], :as action} time end
-   move-towards]
+  [town citizen {:keys [kind good plan], :as action} time end move-towards]
   (case kind
     :collect (trade/collect town citizen action time end move-towards)
-    :trade (if (#{:buying-planks :buying-material} activity)
-             (construction/step-purchase town
-                                         citizen
-                                         action
-                                         time
-                                         end
-                                         restock-estimate)
-             (shop town citizen action time end))
+    :trade (trade-step town citizen action time end nil)
     :install-ware
       (let [point (household/home-point town citizen)
             inventory (:citizen/inventory citizen)
