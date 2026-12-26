@@ -4,6 +4,7 @@
             [learning-lord.town.economy :as economy]
             [learning-lord.town.goods :as goods]
             [learning-lord.town.interface :as town]
+            [learning-lord.town.production :as production]
             [learning-lord.town.trade :as trade]))
 
 (defn- citizen [db id] (d/entity db [:citizen/id id]))
@@ -52,8 +53,9 @@
         buyer (citizen db :alice)
         calls (atom [])
         decide #(economy/decision db buyer 100 false)]
-    (with-redefs [trade/decision
-                    (fn [_ _ _ good _] (swap! calls conj good) nil)]
+    (with-redefs [trade/decision (fn [_ _ _ good _] (swap! calls conj good) nil)
+                  production/material-plan
+                    (fn [& _] (throw (ex-info "unexpected forecast" {})))]
       (is (= :explore-commerce (:activity (decide))))
       (is (= {:flax 1, :thread 1} (frequencies @calls))))
     (is (= [:flax 400] ((juxt :good :wanted) (decide))))))
@@ -66,6 +68,34 @@
       (is (= :explore-commerce
              (:activity (economy/decision db (citizen db :matilda) 0 false))))
       (is (= {:firewood 1, :flour 1} (frequencies @calls))))))
+
+(deftest zero-forecast-quantity-falls-through-to-another-material
+  (let [calls (atom [])
+        plan [{:missing {:flax 0, :thread 4}}]
+        supplier (fn [good] (swap! calls conj good) {:kind :trade, :good good})
+        action (#'economy/shop-for-inputs
+                {:flax 1, :thread 1}
+                (delay plan)
+                supplier
+                (delay nil))]
+    (is (= [:flax :thread] @calls))
+    (is (= :thread (:good action)))
+    (is (= 4 (:wanted action)))
+    (is (= plan (:plan action)))))
+
+(deftest firewood-purchase-keeps-its-work-plan
+  (let [db (town/expanded-town 1)]
+    (with-redefs [trade/decision (fn [_ _ _ good quantity]
+                                   (when (= :firewood good)
+                                     {:kind :trade,
+                                      :seller :firewood-seller,
+                                      :good good,
+                                      :wanted quantity}))]
+      (let [action (economy/decision db (citizen db :matilda) 0 false)]
+        (is (= :firewood (:good action)))
+        (is (= :trade (:kind action)))
+        (is (= 1 (:wanted action)))
+        (is (seq (:plan action)))))))
 
 (deftest replace-worn-garment
   (let [db (d/db-with (town/initial-town :economy)

@@ -456,13 +456,6 @@
   [town citizen time target quantity]
   (:action (domestic-choice town citizen time target quantity)))
 
-(defn- fuel-action
-  [town citizen time plan buy]
-  (when-let [action (:action
-                      (choose-domestic town citizen time :firewood 1 buy))]
-    (cond-> (dissoc action :domestic)
-      (= :trade (:kind action)) (assoc :plan plan))))
-
 (defn- workshop-routes
   [worker inventory target try-buying?]
   (loop [capable worker
@@ -568,26 +561,35 @@
                    worker
                    target))}))
 
+(defn- order-input
+  [action quantity]
+  (when (pos? quantity)
+    (cond-> action (= :trade (:kind action)) (assoc :wanted quantity))))
+
 (defn- shop-for-inputs
-  [town citizen time missing plan buy]
-  (let [quantities (shortages plan)]
-    (or (when (:firewood missing) (fuel-action town citizen time plan buy))
-        (some (fn [material]
-                (when-let [action (buy material (get quantities material 0))]
-                  (assoc action :plan plan)))
-              (sort (keys missing))))))
+  [missing plan supplier fuel]
+  (if-let [action (when (:firewood missing) @fuel)]
+    (cond-> (dissoc action :domestic)
+      (= :trade (:kind action)) (assoc :plan @plan))
+    (let [quantities (delay (shortages @plan))]
+      (some (fn [material]
+              (when-let [action (supplier material)]
+                (when-let [order (order-input action
+                                              (get @quantities material 0))]
+                  (assoc order :plan @plan))))
+            (sort (keys missing))))))
 
 (defn- craft-or-shop
   [town citizen time context]
   (let [inventory (:tomorrow context)
         {:keys [worker ranked forecast scores]}
           (workshop-options town citizen context)
+        ;; Positive quantities share a supplier. Only a potential order
+        ;; needs the whole shift's forecast to determine the amount.
         supplier (memoize #(purchase town citizen time % 1))
-        buy (fn [good quantity]
-              (when (pos? quantity)
-                (when-let [action (supplier good)]
-                  (cond-> action
-                    (= :trade (:kind action)) (assoc :wanted quantity)))))
+        offer #(order-input (supplier %1) %2)
+        fuel (delay (:action
+                      (choose-domestic town citizen time :firewood 1 offer)))
         routes (mapcat #(workshop-routes
                           worker
                           (production/input-stock context % inventory)
@@ -600,32 +602,30 @@
                          workshop
                          (get-in (:citizen/trade-memory citizen)
                                  [:people seller])))
-        choose (fn [best [target worker {:keys [good missing]}]]
-                 (let [{:keys [action inputs]}
-                         (if (seq missing)
-                           {:action (shop-for-inputs town
-                                                     citizen
-                                                     time
-                                                     missing
-                                                     (forecast worker target)
-                                                     buy)}
-                           (when (empty? (production/missing-inputs good
-                                                                    @stock))
-                             (craft-plan town citizen good)))
-                       ;; Earlier blocked jobs would fetch these inputs
-                       ;; back. Alternatives can use the same units.
-                       best (if inputs
-                              (update best :inputs #(merge-with max % inputs))
-                              best)]
-                   (if action
-                     (let [choice (cond-> (assoc action :score (scores target))
-                                    (#{:craft :trade} (:kind action))
-                                      (assoc :production-target target))]
-                       (cond (confirmed? choice) (reduced (assoc best
-                                                            :action choice))
-                             (:action best) best
-                             :else (assoc best :action choice)))
-                     best)))
+        choose
+          (fn [best [target worker {:keys [good missing]}]]
+            (let [{:keys [action inputs]}
+                    (if (seq missing)
+                      {:action (shop-for-inputs missing
+                                                (delay (forecast worker target))
+                                                supplier
+                                                fuel)}
+                      (when (empty? (production/missing-inputs good @stock))
+                        (craft-plan town citizen good)))
+                  ;; Earlier blocked jobs would fetch these inputs
+                  ;; back. Alternatives can use the same units.
+                  best (if inputs
+                         (update best :inputs #(merge-with max % inputs))
+                         best)]
+              (if action
+                (let [choice (cond-> (assoc action :score (scores target))
+                               (#{:craft :trade} (:kind action))
+                                 (assoc :production-target target))]
+                  (cond (confirmed? choice) (reduced (assoc best
+                                                       :action choice))
+                        (:action best) best
+                        :else (assoc best :action choice)))
+                best)))
         selected (reduce choose {:inputs {}} routes)]
     {:inputs (:inputs selected),
      :action
