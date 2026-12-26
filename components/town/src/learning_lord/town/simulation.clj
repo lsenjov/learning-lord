@@ -1,5 +1,6 @@
 (ns learning-lord.town.simulation
   (:require
+    [learning-lord.town.equipment :as equipment]
     [learning-lord.town.production :as production]
     [learning-lord.town.availability :as availability]
     [learning-lord.town.gathering :as gathering]
@@ -320,6 +321,9 @@
                                      (:citizen/outcomes citizen {}))
         (:citizen/social-visits citizen) (assoc :gatherings
                                            (gathering/estimates citizen))
+        (:citizen/meals citizen) (assoc :meals (:citizen/meals citizen))
+        (:citizen/resource-memory citizen) (assoc :resources
+                                             (:citizen/resource-memory citizen))
         (:citizen/woodland citizen) (assoc :woodland
                                       (:citizen/woodland citizen))
         (= :eating-breakfast (:citizen/activity citizen))
@@ -611,6 +615,21 @@
             (update-citizen town citizen {:citizen/restocking? restocking?}))
         :else town))
 
+(defn- meal
+  [citizen inventory time]
+  (let [good (first (sort-by #(* (food/kcal-per-unit %)
+                                 (- (get inventory % 0)
+                                    (get (:citizen/inventory citizen) % 0)))
+                             food/edible))
+        meals (:citizen/meals citizen [])
+        variety? (and (seq meals) (not (some #{good} meals)))]
+    (when (> (get (:citizen/inventory citizen) good 0) (get inventory good 0))
+      (cond-> {:citizen/meals (vec (take-last 3 (conj meals good)))}
+        variety? (assoc :citizen/needs
+                   (-> (needs/current citizen time)
+                       (dissoc :stimulation)
+                       (update :boredom #(max 0.0 (- % 5.0)))))))))
+
 (defn- eat
   [town citizen time]
   (let [deadline (energy-deadline town citizen)
@@ -619,11 +638,15 @@
           (food/eat-while-hungry stock deadline time)]
     (if (= deadline replenished-deadline)
       town
-      (update-citizen town
+      (update-citizen (if (household/at-home? town citizen)
+                        (equipment/wear town citizen :bowl 1)
+                        town)
                       citizen
-                      (cond-> {:citizen/inventory inventory,
-                               :citizen/energy-deadline-ms replenished-deadline}
-                        costs (assoc :citizen/costs costs))))))
+                      (merge (meal citizen inventory time)
+                             (cond-> {:citizen/inventory inventory,
+                                      :citizen/energy-deadline-ms
+                                        replenished-deadline}
+                               costs (assoc :citizen/costs costs)))))))
 
 (defn- harvest
   [town citizen forest-id time first-batch? completed?]
@@ -952,16 +975,24 @@
           (= stage :collect)
             [(d/db-with town [(next-leg :fill (:position well))]) time]
           (= stage :fill) [(join-well town citizen action time) time]
-          :else [(d/db-with
-                   town
-                   (cond-> [clear]
-                     (and (= stage :full) (= :work-water (:kind action)))
-                       (conj [:db/add (:db/id purse) :household/production-water
-                              (+ (:household/production-water purse 0)
-                                 (:load action))])
-                     (and (= stage :full) (= :water-run (:kind action)))
-                       (conj [:db/add (:db/id purse) :household/water-ml
-                              water/capacity]))) time])))
+          :else
+            (let [town (case (:kind action)
+                         :water-run (equipment/wear town citizen :water-jug 1)
+                         :work-water
+                           (equipment/wear town citizen :storage-jar 1)
+                         town)]
+              [(d/db-with
+                 town
+                 (cond-> [clear]
+                   (and (= stage :full) (= :work-water (:kind action)))
+                     (conj [:db/add (:db/id purse) :household/production-water
+                            (+ (:household/production-water purse 0)
+                               (:load action))])
+                   (and (= stage :full)
+                        (= :water-run (:kind action))
+                        (:household/jug? (household/purse town citizen)))
+                     (conj [:db/add (:db/id purse) :household/water-ml
+                            water/capacity]))) time]))))
 
 (defn- farm-step
   [town citizen
@@ -1131,14 +1162,19 @@
               missing (cond (not-any? :table places) :table
                             (not-every? :chair places) :chair)
               changes (mapv (fn [attrs citizen kcal]
-                              (assoc attrs
+                              (assoc (merge attrs
+                                            (meal citizen
+                                                  (:citizen/inventory attrs)
+                                                  serve-ms))
                                 :citizen/energy-deadline-ms
                                   (food/replenish (energy-deadline town citizen)
                                                   kcal)))
                         changes
                         residents
                         served)]
-          (-> (d/db-with town changes)
+          (-> (reduce #(equipment/wear %1 %2 :bowl 1)
+                      (d/db-with town changes)
+                      residents)
               (household/record-shortage household-id
                                          missing
                                          (calendar-day serve-ms))

@@ -1,5 +1,7 @@
 (ns learning-lord.town.planning
-  (:require [learning-lord.town.exploration :as exploration]
+  (:require [learning-lord.town.industry :as industry]
+            [learning-lord.town.equipment :as equipment]
+            [learning-lord.town.exploration :as exploration]
             [clojure.string :as str]
             [learning-lord.town.economy :as economy]
             [learning-lord.town.farming :as farming]
@@ -60,18 +62,24 @@
                 :reason "Our clothes are wearing out.",
                 :target (count wearers)}])
             (for [good (household/ware-needs town person)]
-              (if (= good :bowl)
+              (case good
+                :bowl {:goal good,
+                       :task :ware,
+                       :title "Get bowls",
+                       :intent "get more bowls",
+                       :reason "We don't have a bowl each.",
+                       :target members}
+                :water-jug {:goal good,
+                            :task :ware,
+                            :title "Get a water jug",
+                            :intent "get a water jug",
+                            :reason "We have nowhere to keep drinking water.",
+                            :target 1}
                 {:goal good,
                  :task :ware,
-                 :title "Get bowls",
-                 :intent "get more bowls",
-                 :reason "We don't have a bowl each.",
-                 :target members}
-                {:goal good,
-                 :task :ware,
-                 :title "Get a water jug",
-                 :intent "get a water jug",
-                 :reason "We have nowhere to keep drinking water.",
+                 :title (str "Get " (industry/label good)),
+                 :intent (str "get " (name good)),
+                 :reason "We need it for our work.",
                  :target 1}))
             (for [member people
                   :let [stock (household/planning-stock town member)]
@@ -355,6 +363,8 @@
       :food (delivered-food town citizen)
       :bowl (:household/bowls purse 0)
       :water-jug (if (:household/jug? purse) 1 0)
+      (:net :cooking-pot :storage-jar :crucible)
+        (if (equipment/active town citizen goal) 1 0)
       (+
         (- target (stock-target town spec time))
         (get (household/storage-total town citizen :chest/inventory) goal 0)))))

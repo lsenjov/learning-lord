@@ -1,0 +1,115 @@
+(ns learning-lord.town.equipment
+  (:require [datascript.core :as d]
+            [learning-lord.town.goods :as goods]))
+
+(def life
+  {:net [:hours 60],
+   :cooking-pot [:batches 80],
+   :bowl [:meals 120],
+   :water-jug [:refills 100],
+   :storage-jar [:uses 100],
+   :crucible [:uses 100],
+   :blanket [:nights 120],
+   :shoes [:meters 60000],
+   :boots [:meters 150000],
+   :garment [:days 20],
+   :woollen-garment [:days 30],
+   :reinforced-garment [:days 45],
+   :axe [:hours 100],
+   :pickaxe [:hours 100],
+   :hoe [:hours 100],
+   :sickle [:hours 100],
+   :shears [:hours 100],
+   :knife [:hours 100],
+   :hammer [:hours 100],
+   :rope [:uses 100]})
+
+(def ^:private shared-goods
+  #{:cooking-pot :bowl :water-jug :storage-jar :crucible})
+
+(defn- home
+  [town citizen]
+  (when-let [owner (:citizen/household citizen)]
+    (d/entity town [:household/id owner])))
+
+(defn- install
+  [purse user good cost]
+  (let [owner (:household/id purse)
+        n (inc (:household/item-number purse 0))
+        id [owner n]
+        [unit life] (life good)
+        item {:id id,
+              :good good,
+              :owner owner,
+              :holder (or user owner),
+              :user user,
+              :cost cost,
+              :unit unit,
+              :life life,
+              :remaining life}]
+    (-> purse
+        (assoc :household/item-number n)
+        (assoc-in [:household/items id] item))))
+
+(defn- stock
+  [h]
+  (let [p (select-keys h
+                       [:db/id :household/id :household/items
+                        :household/item-number])]
+    (if (:household/items p)
+      p
+      (reduce #(install %1 nil %2 0)
+        p
+        (concat (repeat (:household/bowls h 0) :bowl)
+                (when (:household/jug? h) [:water-jug]))))))
+
+(defn- mirror
+  [p good]
+  (let [n (count (filter #(= (:good %) good) (vals (:household/items p))))]
+    (case good
+      :bowl (assoc p :household/bowls n)
+      :water-jug (assoc p
+                   :household/jug? (pos? n)
+                   :household/water-ml 0)
+      p)))
+
+(defn equip
+  [town citizen good]
+  (let [[inventory costs cost] (goods/remove-stock (:citizen/inventory citizen)
+                                                   (:citizen/costs citizen {})
+                                                   good
+                                                   1)
+        user (when-not (shared-goods good) (:citizen/id citizen))]
+    (d/db-with town
+               [{:db/id (:db/id citizen),
+                 :citizen/inventory inventory,
+                 :citizen/costs costs}
+                (-> (stock (home town citizen))
+                    (install user good cost)
+                    (mirror good))])))
+
+(defn assigned?
+  [citizen item]
+  (and (= (:holder item) (or (:user item) (:owner item)))
+       (or (nil? (:user item)) (= (:citizen/id citizen) (:user item)))))
+
+(defn active
+  [town citizen good]
+  (when-let [h (home town citizen)]
+    (some #(when (and (= good (:good %))
+                      (pos? (:remaining %))
+                      (assigned? citizen %))
+             %)
+          (vals (:household/items (stock h))))))
+
+(defn wear
+  [town citizen good amount]
+  (if-let [{:keys [id remaining]} (active town citizen good)]
+    (let [p (stock (home town citizen))
+          left (max 0 (- remaining amount))
+          p (if (and (zero? left)
+                     (or (shared-goods good) (#{:blanket :net :rope} good)))
+              (mirror (update p :household/items dissoc id) good)
+              (assoc-in p [:household/items id :remaining] left))]
+      (d/db-with town [p]))
+    town))

@@ -314,6 +314,34 @@
                                    (int (- y (* size 0.35)))
                                    (int (* size 1.6))
                                    (int (* size 0.7))))
+      :fishing-spot (do
+                      (.setColor g (Color. 63 132 164))
+                      (.setStroke g (BasicStroke. 1.5))
+                      (.drawOval g (int (- x 5)) (int (- y 5)) 10 10)
+                      (.drawLine g (int (- x 3)) (int y) (int (+ x 3)) (int y)))
+      (:mine :quarry)
+        (do (.setColor
+              g
+              (if (= kind :mine) (Color. 92 86 79) (Color. 151 139 119)))
+            (.fillPolygon
+              g
+              (int-array [(int (- x size)) (int (- x (* size 0.4)))
+                          (int (+ x (* size 0.2))) (int (+ x size))
+                          (int (+ x (* size 0.45))) (int (- x (* size 0.35)))])
+              (int-array [(int (+ y (* size 0.3))) (int (- y size))
+                          (int (+ y (* size 0.1))) (int (- y (* size 0.35)))
+                          (int (+ y size)) (int (+ y (* size 0.5)))])
+              6)
+            (.setColor g ink)
+            (.drawPolygon
+              g
+              (int-array [(int (- x size)) (int (- x (* size 0.4)))
+                          (int (+ x (* size 0.2))) (int (+ x size))
+                          (int (+ x (* size 0.45))) (int (- x (* size 0.35)))])
+              (int-array [(int (+ y (* size 0.3))) (int (- y size))
+                          (int (+ y (* size 0.1))) (int (- y (* size 0.35)))
+                          (int (+ y size)) (int (+ y (* size 0.5)))])
+              6))
       (when (industry/stations kind)
         (.setColor g (Color. 168 125 78))
         (let [r (max 3 (int (* 0.75 scale)))]
@@ -327,8 +355,8 @@
                      (int (+ y r))))))
     (when (and (>= scale 1)
                (or (and (>= scale 6) (industry/stations kind))
-                   (#{:market-square :forest :well :sawbench :kiln
-                      :clay-deposit}
+                   (#{:market-square :forest :well :sawbench :kiln :clay-deposit
+                      :fishing-spot :mine :quarry}
                     kind)))
       (let [label (case kind
                     :market-square "Market square"
@@ -337,6 +365,9 @@
                     :sawbench "Sawbench"
                     :kiln "Kiln"
                     :clay-deposit "Clay"
+                    :fishing-spot "Fishing spot"
+                    :mine "Mine"
+                    :quarry "Quarry"
                     (industry/label kind))]
         (.setFont g (Font. Font/SERIF Font/ITALIC 16))
         (.setColor g ink)
@@ -428,6 +459,15 @@
     (.setPaint g @parchment)
     (.fillRect g 0 0 w h)
     (when-not local? (registration g project dimensions scale))
+    (when-let [spots (seq (filter #(= :fishing-spot (:kind %)) places))]
+      (let [points (mapv (comp project :position)
+                     (sort-by (comp second :position) spots))]
+        (.setStroke g
+                    (BasicStroke. (float (max 4 (* scale 1.8)))
+                                  BasicStroke/CAP_ROUND
+                                  BasicStroke/JOIN_ROUND))
+        (.setColor g (Color. 113 168 190 180))
+        (doseq [[[x y] [u v]] (partition 2 1 points)] (line g x y u v))))
     (doseq [{:keys [owner position], :as place} places]
       (landmark g place project scale)
       (when (and owner (not local?))

@@ -1,5 +1,7 @@
 (ns learning-lord.town.household
-  (:require [learning-lord.town.industry :as industry]
+  (:require [learning-lord.town.knowledge :as knowledge]
+            [learning-lord.town.equipment :as equipment]
+            [learning-lord.town.industry :as industry]
             [learning-lord.town.land :as land]
             [datascript.core :as d]
             [learning-lord.town.buildings :as buildings]
@@ -237,6 +239,16 @@
   (let [purse (purse town citizen)]
     (when (:household/home purse)
       (cond-> []
+        (and (some #(knowledge/known? citizen %)
+                   [:porridge :fish-stew :vegetable-stew :meat-stew])
+             (not (equipment/active town citizen :cooking-pot)))
+          (conj :cooking-pot)
+        (and (knowledge/known? citizen :net-fishing)
+             (not (equipment/active town citizen :net)))
+          (conj :net)
+        (and (:household/production-water purse)
+             (not (equipment/active town citizen :storage-jar)))
+          (conj :storage-jar)
         (not (:household/jug? purse)) (conj :water-jug)
         (< (:household/bowls purse 0)
            (count (members town (:citizen/household citizen))))
@@ -441,6 +453,8 @@
                :inventory (storage-total town citizen :chest/inventory),
                :costs (storage-total town citizen :chest/costs)}
         (:household/jug? purse) (assoc :water-ml (:household/water-ml purse 0))
+        (:household/items purse) (assoc :items
+                                   (vec (vals (:household/items purse))))
         (:household/production-water purse)
           (assoc :production-water (:household/production-water purse))
         (:household/bowls purse) (assoc :bowls (:household/bowls purse))
@@ -743,6 +757,8 @@
    (let [short? (< (pack-kcal citizen) food/meal-kcal)
          food? (or (and short? (or hungry? (at-home? town citizen)))
                    (and (spare-food? citizen)
+                        (<= (:citizen/preparing-until citizen 0)
+                            (:town/time-ms (d/entity town [:town/id :town]) 0))
                         (or (at-home? town citizen)
                             (short-of-meals? town citizen))))]
      (or (when (or food? (pending-good citizen))
@@ -873,6 +889,11 @@
                             {:db/id (:db/id fixture),
                              :chest/inventory store,
                              :chest/costs store-costs}]
+                     (and fetch (pos? (food/kcal-per-unit fetch)))
+                       (conj [:db/add (:db/id citizen) :citizen/preparing-until
+                              (+ 600000
+                                 (:town/time-ms (d/entity town [:town/id :town])
+                                                0))])
                      clear-deposit? (conj [:db/retract (:db/id citizen)
                                            :citizen/deposit]))))
       (d/db-with town [clear]))))

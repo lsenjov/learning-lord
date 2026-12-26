@@ -45,3 +45,10 @@ These numbers supersede the earlier pre-fix, zero-food-sales example.
 The seed-zero grain town advanced 15,000 one-second ticks (4h 10m) in
 86.9 seconds in a separate JVM. All 576 town and desktop tests passed
 before the final focused construction and market regression checks.
+
+## Stage 2 verification
+
+The seed-zero 25-person replay advanced 11,000 one-second ticks in 148.1
+seconds. At 09:00 the ledger contained 156 entries, including inquiries.
+The first full pass found three calls to the earlier food allocation arity.
+The compatibility fix and review corrections passed 70 focused tests.

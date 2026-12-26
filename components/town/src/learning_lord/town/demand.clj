@@ -53,32 +53,33 @@
                       materials)}))
 
 (defn- food-targets
-  [stock market members]
-  (let [crops [:potatoes :onions]
-        kcal (* 6 food/provision-kcal members)
-        held (food/carried-kcal stock)
-        ;; Allocate unsold food before touching goods wanted by customers.
-        lots (for [sales? [false true]
-                   good crops
-                   :let [n (get stock good 0)
-                         wanted (min n (get-in market [good :sales] 0))]]
-               [good (if sales? wanted (- n wanted))])
-        remaining (- kcal (food/carried-kcal (apply dissoc stock crops)))
-        [_ needs] (reduce (fn [[remaining needs] [good n]]
-                            (let [unit (food/kcal-per-unit good)
-                                  used (min (max 0 remaining) (* unit n))]
-                              [(- remaining used)
-                               (update needs good (fnil + 0) (/ used unit))]))
-                    [remaining {}]
-                    lots)]
-    ;; Either crop can close the same gap. Re-evaluate after each section.
-    (if (< held kcal)
-      (into {}
-            (for [good crops]
-              [good
-               (+ (get stock good 0)
-                  (/ (- kcal held) (food/kcal-per-unit good)))]))
-      needs)))
+  ([stock market members] (food-targets stock market members true))
+  ([stock market members farmer?]
+   (let [crops [:potatoes :onions]
+         kcal (* (if farmer? 6 1) food/provision-kcal members)
+         held (food/carried-kcal stock)
+         ;; Allocate unsold food before touching goods wanted by customers.
+         lots (for [sales? [false true]
+                    good crops
+                    :let [n (get stock good 0)
+                          wanted (min n (get-in market [good :sales] 0))]]
+                [good (if sales? wanted (- n wanted))])
+         remaining (- kcal (food/carried-kcal (apply dissoc stock crops)))
+         [_ needs] (reduce (fn [[remaining needs] [good n]]
+                             (let [unit (food/kcal-per-unit good)
+                                   used (min (max 0 remaining) (* unit n))]
+                               [(- remaining used)
+                                (update needs good (fnil + 0) (/ used unit))]))
+                     [remaining {}]
+                     lots)]
+     ;; Either crop can close the same gap. Re-evaluate after each section.
+     (if (and farmer? (< held kcal))
+       (into {}
+             (for [good crops]
+               [good
+                (+ (get stock good 0)
+                   (/ (- kcal held) (food/kcal-per-unit good)))]))
+       needs))))
 
 (defn context
   [town citizen time]
@@ -100,6 +101,12 @@
                              (update good (fnil + 0) coins))))
                      (household/storage-total town citizen :chest/costs)
                      members),
-            :needs (merge needs (food-targets expected market (count members))),
+            :needs (merge needs
+                          (food-targets expected
+                                        market
+                                        (count members)
+                                        (some #(= :farmer
+                                                  (:citizen/profession %))
+                                              members))),
             :share #(tax/output-share rule %),
             :forecast (tax/forecast-output town citizen)})))

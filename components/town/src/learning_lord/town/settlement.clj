@@ -1,5 +1,7 @@
 (ns learning-lord.town.settlement
-  (:require [learning-lord.town.industry :as industry]
+  (:require [learning-lord.town.equipment :as equipment]
+            [learning-lord.town.resources :as resources]
+            [learning-lord.town.industry :as industry]
             [learning-lord.town.world :as world]
             [learning-lord.town.knowledge :as knowledge]
             [learning-lord.town.skills :as skills]
@@ -15,7 +17,8 @@
 (def max-members 100)
 
 (def professions
-  [:farmer :weaver :woodcutter :carpenter :tailor :potter :miller :baker])
+  [:farmer :weaver :woodcutter :carpenter :tailor :potter :miller :baker :fisher
+   :ropemaker :cook])
 
 (defn- next-id
   [town]
@@ -103,13 +106,24 @@
                                             (:town/seed
                                               (d/entity town [:town/id :town])
                                               0)))))
-        base (cond-> base
+        base (cond-> (resources/seed base profession)
                (= :woodcutter profession) (add-station owner :sawbench)
                (= :potter profession) (world/with-clay)
                (= :potter profession) (add-station owner :kiln))
         base (reduce #(add-station %1 owner %2)
                base
                (industry/equipment profession))
+        base
+          (if (= :cook profession)
+            (let [id (first ids)
+                  person (d/entity base [:citizen/id id])
+                  db (d/db-with base
+                                [{:db/id (:db/id person),
+                                  :citizen/inventory (assoc (:citizen/inventory
+                                                              person)
+                                                       :cooking-pot 1)}])]
+              (equipment/equip db (d/entity db (:db/id person)) :cooking-pot))
+            base)
         base (if (= :farmer profession)
                (let [result (growth/add-fields
                               base
@@ -138,6 +152,9 @@
                                                             :clay-deposit]))})
                           discovery)]
           (assoc discovery
+            :citizen/discovered-places (merge (:citizen/discovered-places
+                                                discovery)
+                                              (resources/teach base person))
             :db/id (:db/id person)
             :citizen/knowledge (knowledge/trained stage profession)))))))
 
@@ -149,7 +166,9 @@
   [[1 :farmer [:margaret :walter] [340 295]]
    [1 :farmer [:geoffrey :isabel] [700 255]] [1 :potter [:beatrice] [550 648]]
    [1 :miller [:ralph] [660 456]] [1 :baker [:matilda :simon] [476 510]]
-   [1 :baker [:alan] [642 526]]])
+   [1 :baker [:alan] [642 526]] [2 :farmer [:oswin :dora] [806 595]]
+   [2 :fisher [:francis :ellen] [420 595]] [2 :fisher [:cecily] [445 673]]
+   [2 :cook [:lucy :gilbert] [580 410]] [2 :ropemaker [:henry] [495 450]]])
 
 (defn- plot
   [profession [x y]]

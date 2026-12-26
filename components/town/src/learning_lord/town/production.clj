@@ -67,7 +67,9 @@
 (def workstation-recipes
   (vec (for [[id {:keys [workstation]}] recipes
              :when (and workstation
-                        (not (#{:forest :clay-deposit} workstation)))]
+                        (not (#{:forest :clay-deposit :mine :quarry
+                                :fishing-spot}
+                              workstation)))]
          id)))
 
 (def minimum-hourly-return 20)

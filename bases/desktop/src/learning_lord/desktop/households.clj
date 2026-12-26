@@ -47,6 +47,22 @@
       (sort-by key items))
     ["None"]))
 
+(defn- durable-item-lines
+  [items]
+  (if (seq items)
+    (map (fn [{:keys [good remaining unit life user holder owner cost]}]
+           (str
+             (title good)
+             (when (some? remaining)
+               (str ": " (amount remaining) (when unit (str " " (name unit)))))
+             (when (some? life) (str " · life " (amount life)))
+             (when user (str " · user " (title user)))
+             (when holder (str " · held by " (title holder)))
+             (when owner (str " · " (title owner)))
+             (when (some? cost) (str " · " (amount cost) " coins"))))
+      (sort-by (juxt :good :id) items))
+    ["None"]))
+
 (defn- need-text
   [{:keys [status due-ms wake-ms]} time]
   (case status
@@ -140,8 +156,8 @@
 
 (defn- shared-view
   [house home]
-  (let [{:keys [coins inventory bowls water-ml needs needs-bed? bed-site order
-                bed-order economy]}
+  (let [{:keys [coins inventory items bowls water-ml needs needs-bed? bed-site
+                order bed-order economy]}
           house]
     (stack
       (line (str coins " shared coins"))
@@ -151,6 +167,8 @@
       (lines (map #(str "Needs a " (name %)) (remove #{:bed} needs)))
       (lines (map order-text (distinct (keep identity [order bed-order]))))
       (heading "Shared stock")
+      (heading "Durable items")
+      (lines (durable-item-lines items))
       (when-let [ml (:production-water house)]
         (line (str "Workshop water " ml " ml")))
       (when water-ml (line (str "Water jug: " water-ml " ml")))
