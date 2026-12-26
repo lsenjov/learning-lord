@@ -459,7 +459,7 @@
     (is (= {:roots 1200} (:chest/inventory (chest transferred))))
     (is (= {:roots 600} (:chest/costs (chest transferred))))))
 
-(deftest a-forager-keeps-gathering-when-the-household-has-enough-food
+(deftest a-forager-stops-after-the-current-hour-when-food-is-plentiful
   (let [town (town/initial-town)
         spot (first woodland/spots)
         ;; A nearby stranger can interrupt foraging with a trade inquiry.
@@ -486,8 +486,8 @@
               {:place/id :alice-chest, :chest/inventory {:roots 12000}}])
         result (town/advance db (* 2 hour-ms))
         alice (citizen result :alice)]
-    (is (= spot (:citizen/position alice)))
-    (is (= {:roots 1000, :berries 400} (:citizen/inventory alice)))
+    (is (nil? (:citizen/foraging alice)))
+    (is (= {:roots 800, :berries 200} (:citizen/inventory alice)))
     (is (not= :household-stock (:kind (:citizen/action alice))))))
 
 (deftest one-household-purchase-keeps-household-target-and-one-carried-meal

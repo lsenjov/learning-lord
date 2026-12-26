@@ -42,7 +42,11 @@
                           [:db/retractEntity e])
                         [{:citizen/id :alice,
                           :citizen/position [228.0 102.0],
-                          :citizen/discovered-places {},
+                          :citizen/hydration [900 0],
+                          :citizen/discovered-places
+                            {:forest {:id :forest,
+                                      :kind :forest,
+                                      :position [275.0 246.0]}},
                           :citizen/explored-regions
                             (set (for [x [48.0 144.0 240.0 336.0 432.0 492.0]
                                        y [48.0 144.0 240.0]]
@@ -54,7 +58,6 @@
         working (town/advance (d/db-with db
                                          [{:citizen/id :alice,
                                            :citizen/clothing-until-ms 0,
-                                           :citizen/hydration [900 0],
                                            :citizen/discovered-places
                                              (:citizen/discovered-places
                                                (citizen base :alice)),
@@ -67,6 +70,7 @@
     (is (= :craft (:kind (:citizen/action (citizen working :alice)))))
     (is (empty? (town/questions (town/advance full 1000) :alice)))
     (is (empty? (town/questions db :alice)))
+    (is (= :idle (:citizen/activity (citizen advanced :alice))))
     (is (= ["Who sells flax?"] (mapv :text (town/questions advanced :alice))))
     (is (= 1 (count (town/questions (town/advance advanced 60000) :alice))))))
 

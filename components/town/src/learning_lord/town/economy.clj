@@ -566,9 +566,7 @@
                                                            stock))))))
                               ranked)]
                (when good
-                 (cond-> {:activity :explore-commerce,
-                          :fallback :forage,
-                          :purpose :work-travel}
+                 (cond-> {:activity :explore-commerce, :purpose :work-travel}
                    (and good (pos? (balance town citizen)))
                      (assoc :questions
                        [(supplier-question good :production n time)]))))))}))
