@@ -31,24 +31,24 @@
             :place/kind :mine,
             :place/resource :ore,
             :place/position [780.0 400.0],
-            :place/stock 40000,
-            :place/capacity 40000,
+            :place/stock 4000000,
+            :place/capacity 4000000,
             :place/regen 0,
             :place/yield 4000}
            {:place/id :east-mine,
             :place/kind :mine,
             :place/resource :ore,
             :place/position [820.0 425.0],
-            :place/stock 32000,
-            :place/capacity 32000,
+            :place/stock 3200000,
+            :place/capacity 3200000,
             :place/regen 0,
-            :place/yield 4000}
+            :place/yield 6000}
            {:place/id :stone-quarry,
             :place/kind :quarry,
             :place/resource :stone,
             :place/position [850.0 390.0],
-            :place/stock 40,
-            :place/capacity 40,
+            :place/stock 4000,
+            :place/capacity 4000,
             :place/regen 0,
             :place/yield 4}]})
 
@@ -90,6 +90,10 @@
                 :regen-per-hour (:place/regen fixture 0),
                 :time-ms (:place/stock-time-ms fixture 0)}]
     (>= (stock-at memory time) quantity)))
+
+(defn work-rate
+  [fixture]
+  (if (= :mine (:place/kind fixture)) (/ 4000 (:place/yield fixture 4000)) 1))
 
 (defn rank
   "Ranks a reachable resource place using only the citizen's remembered estimate."

@@ -60,3 +60,32 @@ in a development run. Observing places while walking was the largest
 sampled cost. Targeted scenarios exercise passive batches, the split
 between food and animal byproducts, live surplus, travel and meal timing.
 The timber tests now check the combined cost of the timber product and bark.
+
+## Stage 4 verification
+
+The new desktop game and restart use stage 4. The original scenario remains
+available through `town/initial-town`. Use `town/expanded-town` with a stage
+from 1 through 4 for the intermediate towns. Settling a household advances
+an earlier scenario only as far as needed for the incoming profession.
+Existing citizens retain their knowledge and no extra households are added.
+
+The industrial settlement has 20 professions, 73 recipes and 63 market goods.
+A seed-zero replay during integration completed 5,500 one-second steps in
+289.5 seconds, roughly 19 simulated seconds per wall second. This is an
+early-morning sample. It does not measure a full day or long-term balance.
+
+The legacy six-resident EDN dump advanced without acquiring new residents.
+The expanded database round-tripped through EDN with identical datoms and
+an identical next step. Headless Swing checks rendered the register, all 30
+household views and all 40 citizen views. Separate checks settled one
+household of each profession into the original town and advanced it.
+
+Review corrections cover material requirements on existing commissions,
+repeated workstation upgrades, attempting another repairer after refusal,
+tool eligibility for learned work and partial tool life. The market test
+also checks that an interrupted negotiation records a single missed purchase.
+
+The final town and desktop suite passed 613 tests with 3,261 assertions.
+The final 800-second smoke test retained 400,000 household coins across
+40 citizens and 30 households. The last independent review found no
+remaining high or medium findings in the corrections.

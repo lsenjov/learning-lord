@@ -296,3 +296,28 @@
     (is (= [(+ start 500) :accepted] (result 500)))
     (is (= [close :cancelled] (result 900)))
     (is (= [close :cancelled] (result 1500)))))
+
+(deftest thirst-interrupts-a-negotiation-and-records-one-missed-purchase
+  (let [db (attending open)
+        db (d/db-with db
+                      [{:citizen/id :edith,
+                        :citizen/hydration [300 open],
+                        :citizen/action {:kind :trade,
+                                         :market? true,
+                                         :seller :joan,
+                                         :good :flax,
+                                         :quantity 100,
+                                         :wanted 100,
+                                         :started-ms open,
+                                         :next-turn (+ open 5000),
+                                         :turns []}}])
+        after (sim/advance db 1000)
+        buyer (person after :edith)]
+    (is (nil? (:citizen/market buyer)))
+    (is (= [:cancelled] (map :outcome (trade/ledger after))))
+    (is (= 1
+           (get-in buyer
+                   [:citizen/trade-memory :market :goods :flax
+                    :missed-market])))
+    (is (= 1
+           (get-in buyer [:citizen/trade-memory :market :attendance :trips])))))

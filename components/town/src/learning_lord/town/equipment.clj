@@ -73,6 +73,19 @@
                    :household/water-ml 0)
       p)))
 
+(defn- discard-replaced
+  [items user good]
+  (let [unit (first (life good))]
+    (into {}
+          (remove (fn [[_ item]]
+                    (and user
+                         (= user (:holder item))
+                         (or (= :days unit (:unit item))
+                             (and (zero? (:remaining item))
+                                  (or (= good (:good item))
+                                      (= :meters unit (:unit item)))))))
+            items))))
+
 (defn equip
   [town citizen good]
   (let [[inventory costs cost] (goods/remove-stock (:citizen/inventory citizen)
@@ -85,6 +98,7 @@
                  :citizen/inventory inventory,
                  :citizen/costs costs}
                 (-> (stock (home town citizen))
+                    (update :household/items discard-replaced user good)
                     (install user good cost)
                     (mirror good))])))
 
@@ -113,3 +127,21 @@
               (assoc-in p [:household/items id :remaining] left))]
       (d/db-with town [p]))
     town))
+
+(defn age-clothing
+  [town time]
+  (reduce
+    (fn [db {:keys [e v]}]
+      (let [citizen (d/entity db e)
+            h (home db citizen)
+            item (some #(when (and (= :days (:unit %)) (assigned? citizen %)) %)
+                       (vals (:household/items h)))
+            left (max 0 (/ (- v time) 86400000))]
+        (if (and item (< left (:remaining item)))
+          (d/db-with
+            db
+            [[:db/add (:db/id h) :household/items
+              (assoc-in (:household/items h) [(:id item) :remaining] left)]])
+          db)))
+    town
+    (d/datoms town :aevt :citizen/clothing-until-ms)))

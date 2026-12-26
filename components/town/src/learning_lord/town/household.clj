@@ -1,5 +1,6 @@
 (ns learning-lord.town.household
-  (:require [learning-lord.town.knowledge :as knowledge]
+  (:require [learning-lord.town.flock :as flock]
+            [learning-lord.town.knowledge :as knowledge]
             [learning-lord.town.equipment :as equipment]
             [learning-lord.town.industry :as industry]
             [learning-lord.town.land :as land]
@@ -109,7 +110,8 @@
 
 (def ^:private room-geometry-inputs
   [:home/room :home/additions :fixture/home :fixture/room :place/id :place/owner
-   :place/kind :place/position])
+   :place/kind :place/position :place/profession :market/hours
+   :woodland/bounds])
 
 (def ^:private room-geometry-cache (atom nil))
 
@@ -243,6 +245,10 @@
                    [:porridge :fish-stew :vegetable-stew :meat-stew])
              (not (equipment/active town citizen :cooking-pot)))
           (conj :cooking-pot)
+        (and (or (knowledge/known? citizen :iron)
+                 (knowledge/known? citizen :small-smelt))
+             (not (equipment/active town citizen :crucible)))
+          (conj :crucible)
         (and (knowledge/known? citizen :net-fishing)
              (not (equipment/active town citizen :net)))
           (conj :net)
@@ -442,7 +448,12 @@
   [town citizen]
   (when-let [home (:household/home (purse town citizen))]
     (let [purse (purse town citizen)
-          id (:household/id purse)]
+          id (:household/id purse)
+          time (:town/time-ms (d/entity town [:town/id :town]) 0)
+          pen (flock/pen-for town id)
+          processing (for [{:keys [e v]} (d/datoms town :aevt :place/batch)
+                           :when (= id (:place/owner (d/entity town e)))]
+                       (select-keys v [:good :ready-ms]))]
       (cond-> {:id id,
                :home home,
                :members (mapv :citizen/id (members town id)),
@@ -453,6 +464,13 @@
                :inventory (storage-total town citizen :chest/inventory),
                :costs (storage-total town citizen :chest/costs)}
         (:household/jug? purse) (assoc :water-ml (:household/water-ml purse 0))
+        (seq processing) (assoc :processing (vec processing))
+        (:flock/state pen) (assoc :flock
+                             (assoc (:flock/state (flock/project pen time))
+                               :capacity (flock/capacity pen)))
+        (:household/candles purse) (assoc :candles (:household/candles purse))
+        (> (:household/lit-until-ms purse 0) time)
+          (assoc :lit-until-ms (:household/lit-until-ms purse))
         (:household/items purse) (assoc :items
                                    (vec (vals (:household/items purse))))
         (:household/production-water purse)

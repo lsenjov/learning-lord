@@ -157,7 +157,7 @@
 (defn- shared-view
   [house home]
   (let [{:keys [coins inventory items bowls water-ml needs needs-bed? bed-site
-                order bed-order economy]}
+                order bed-order economy flock processing candles lit-until-ms]}
           house]
     (stack
       (line (str coins " shared coins"))
@@ -173,6 +173,27 @@
         (line (str "Workshop water " ml " ml")))
       (when water-ml (line (str "Water jug: " water-ml " ml")))
       (when bowls (line (str "Bowls: " bowls)))
+      (when flock
+        (stack (line (str "Flock: " (:sheep flock 0)
+                          " sheep · " (:wool-g flock 0)
+                          " g wool · capacity " (:capacity flock 0)))
+               (when-let [tended (:tended-ms flock)]
+                 (line (str "Last tended: " (inspection/clock-text tended))))
+               (when-let [reproduction (:reproduction-ms flock)]
+                 (line (str "Breeding progress "
+                            (quot reproduction 3600000)
+                            " hours")))))
+      (when (seq processing)
+        (lines
+          (map (fn [{:keys [good ready-ms]}]
+                 (str (title good) " ready " (inspection/clock-text ready-ms)))
+            processing)))
+      (when (some? candles)
+        (line (str "Candles: "
+                   candles
+                   (when (and lit-until-ms (pos? lit-until-ms))
+                     (str " · lit until "
+                          (inspection/clock-text lit-until-ms))))))
       (lines (inventory-lines inventory))
       (when home
         (stack
@@ -194,7 +215,7 @@
 (defn- person-lines
   [db person time]
   (let [{:keys [profession inventory needs breakfast sleep-outcome
-                floor-sleep-nights traits motivation]}
+                floor-sleep-nights traits motivation benefits resources meals]}
           (town/inspect-citizen db (:name person))
         seconds (quot (long (:social-ms motivation)) 1000)]
     (concat [(str "Profession: " (if profession (title profession) "None"))
@@ -222,6 +243,24 @@
             (for [trait [:openness :conscientiousness :extraversion
                          :agreeableness :neuroticism]]
               (str (title trait) ": " (percent (traits trait))))
+            (for [[good {:keys [purpose expected-hours-saved uses]}]
+                    (sort-by key benefits)]
+              (str (title good)
+                   (if purpose
+                     (str " · "
+                          (title purpose)
+                          " · "
+                          (Math/round (double expected-hours-saved))
+                          " h saved over lifetime · "
+                          uses
+                          " uses")
+                     " · purpose unknown")))
+            (for [[site {:keys [stock time-ms]}] (sort-by key resources)]
+              (str (title site)
+                   " · " (long stock)
+                   " at " (inspection/clock-text time-ms)))
+            (when (seq meals)
+              [(str "Recent meals: " (str/join ", " (map title meals)))])
             (cons "Carried goods" (inventory-lines inventory)))))
 
 (defn- badge

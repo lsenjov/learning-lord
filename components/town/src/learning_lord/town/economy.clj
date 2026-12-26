@@ -1,5 +1,6 @@
 (ns learning-lord.town.economy
-  (:require [learning-lord.town.benefits :as benefits]
+  (:require [learning-lord.town.tools :as tools]
+            [learning-lord.town.benefits :as benefits]
             [learning-lord.town.flock :as flock]
             [learning-lord.town.supply :as supply]
             [learning-lord.town.industry :as industry]
@@ -469,7 +470,8 @@
         costs (:costs context)
         buy-prices (prices citizen :buy)
         sell-prices (proceeds town citizen)
-        worker {:citizen/skills (:citizen/skills citizen),
+        worker {:tools (tools/equipped town citizen),
+                :citizen/skills (:citizen/skills citizen),
                 :citizen/knowledge
                   (into {}
                         (remove (fn [[good record]]
@@ -633,9 +635,13 @@
                      (assoc :questions
                        [(supplier-question good :production n time)]))))))}))
 
+(defn- matches?
+  [required actual]
+  (or (= required actual) (= actual (industry/upgrades required))))
+
 (defn- usable-workstation?
   [citizen fixture kind]
-  (and (= kind (:place/kind fixture))
+  (and (matches? kind (:place/kind fixture))
        (household/usable? citizen {:owner (:place/owner fixture)})))
 
 (defn- exclusive? [kind] (and kind (not (#{:forest :clay-deposit} kind))))
@@ -667,7 +673,7 @@
          sites
            (for [[id {:keys [kind position]}] (:citizen/discovered-places
                                                 citizen)
-                 :when (and equipped? (= workstation kind))
+                 :when (and equipped? (matches? workstation kind))
                  :let [fixture (d/entity town [:place/id id])]
                  :when (and fixture
                             (= position (:place/position fixture))
@@ -697,8 +703,9 @@
                                                distance)
                                distance)]
                  :when score]
-             [score id approach])]
-     (when-let [[_ id position] (first (sort sites))]
+             [(if (= kind (industry/upgrades workstation)) -1 0) score id
+              approach])]
+     (when-let [[_ _ id position] (first (sort sites))]
        {:kind :craft,
         :activity activity,
         :good good,
@@ -1111,6 +1118,16 @@
                     (domestic-action town citizen time good 1)))))
           (clothing-options town citizen))))
 
+(defn- useful-tool?
+  [citizen good]
+  (some (fn [recipe]
+          (let [skill (skills/recipe-skill recipe)]
+            (or (tools/for-skill? good skill)
+                (and (= skill :cultivation) (tools/for-skill? good :harvesting))
+                (and (= recipe :carpentry)
+                     (tools/for-skill? good :construction)))))
+        (knowledge/known citizen)))
+
 (defn- improvement
   [town citizen time]
   (when (seq (:citizen/benefits citizen))
@@ -1121,20 +1138,22 @@
                         (equipment/active town citizen :shoes))]
       (some
         (fn [good]
-          (when (and (production/recipes good)
+          (when (and (get (:citizen/benefits citizen) good)
+                     (plans/available? citizen good time)
                      (not (equipment/active town citizen good))
                      (case good
                        (:boots :shoes) (not footwear?)
                        :candle (and (zero? (:household/candles purse 0))
                                     (<= (:household/lit-until-ms purse 0) time))
                        :blanket (pos? (:citizen/floor-sleep-nights citizen 0))
-                       false)
+                       (useful-tool? citizen good))
                      (let [price (personal-limit citizen good)]
                        (and (< (* 2 price) (:household/coins purse 0))
                             (benefits/worthwhile? citizen good price wage))))
             (when-let [a (:action (ware-choice town citizen time good 1))]
               (assoc a :improvement good))))
-        [:boots :shoes :blanket :candle]))))
+        [:boots :shoes :blanket :candle :axe :pickaxe :hoe :sickle :knife
+         :shears :hammer :rope]))))
 
 (defn- install
   [town citizen good]
@@ -1416,8 +1435,16 @@
                                    costs
                                    (prices citizen :buy (keys inputs))
                                    good)
-              active (skills/good-hours citizen good hours)
-              [town duration] (if (and (#{:weaver :tailor :shoemaker :chandler
+              rate (cond (and station
+                              (= (:place/kind station)
+                                 (industry/upgrades
+                                   (:workstation (production/recipes good)))))
+                           3/4
+                         (resources/kinds (:place/kind station))
+                           (resources/work-rate station)
+                         :else 1)
+              active (* rate hours)
+              [town adjusted] (if (and (#{:weaver :tailor :shoemaker :chandler
                                           :ropemaker :blacksmith}
                                         (:profession (production/recipes good)))
                                        (>= (:town/expansion
@@ -1426,6 +1453,8 @@
                                            3))
                                 (benefits/illuminate town citizen time active)
                                 [town active])
+              duration (skills/good-hours citizen good adjusted)
+              town (tools/work town citizen (skills/recipe-skill good) duration)
               finish (+ time (skills/hours-ms duration))]
           [(d/db-with
              (cond->

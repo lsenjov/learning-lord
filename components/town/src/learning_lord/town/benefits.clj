@@ -4,16 +4,18 @@
             [learning-lord.town.household :as household]))
 
 (def ^:private goods
-  {:axe {:purpose :chop-wood, :skill :felling, :hours 2.0, :life-units 100},
-   :pickaxe {:purpose :mine, :skill :mining, :hours 2.0, :life-units 100},
+  {:axe {:purpose :chop-wood, :skill :felling, :hours 20.0, :life-units 100},
+   :rope {:purpose :haul, :hours 10.0, :life-units 100},
+   :pickaxe {:purpose :mine, :skill :mining, :hours 20.0, :life-units 100},
    :sickle
-     {:purpose :harvest, :skill :cultivation, :hours 2.0, :life-units 100},
-   :hoe {:purpose :cultivate, :skill :cultivation, :hours 2.0, :life-units 100},
+     {:purpose :harvest, :skill :cultivation, :hours 20.0, :life-units 100},
+   :hoe
+     {:purpose :cultivate, :skill :cultivation, :hours 20.0, :life-units 100},
    :shears
-     {:purpose :shear-animals, :skill :shearing, :hours 1.5, :life-units 100},
-   :knife {:purpose :cut, :skill :cooking, :hours 1.0, :life-units 100},
+     {:purpose :shear-animals, :skill :shearing, :hours 20.0, :life-units 100},
+   :knife {:purpose :cut, :skill :cooking, :hours 20.0, :life-units 100},
    :hammer
-     {:purpose :build, :skill :blacksmithing, :hours 2.0, :life-units 100},
+     {:purpose :build, :skill :blacksmithing, :hours 20.0, :life-units 100},
    :candle {:purpose :light, :hours 1.0, :life-units 6},
    :shoes {:purpose :protect-feet, :hours 2.0, :life-units 60000},
    :boots {:purpose :protect-feet, :hours 5.0, :life-units 150000},
@@ -21,7 +23,7 @@
 
 (def ^:private profession-knowledge
   {:woodcutter #{:axe},
-   :miner #{:pickaxe},
+   :miner #{:pickaxe :rope},
    :farmer #{:sickle :hoe},
    :shepherd #{:shears},
    :blacksmith #{:hammer},

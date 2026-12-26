@@ -8,15 +8,16 @@
 ;; region.
 (def ^:private region-size 96.0)
 
-(defn regions
-  [town]
-  (let [[width height] (:town/dimensions (d/entity town [:town/id :town]))]
-    (for [left (range 0.0 width region-size)
-          top (range 0.0 height region-size)
-          :let [right (min width (+ left region-size))
-                bottom (min height (+ top region-size))]]
-      {:center [(/ (+ left right) 2.0) (/ (+ top bottom) 2.0)],
-       :corners [[left top] [left bottom] [right top] [right bottom]]})))
+(def ^:private grid
+  (memoize (fn [[width height]]
+             (vec (for [left (range 0.0 width region-size)
+                        top (range 0.0 height region-size)
+                        :let [right (min width (+ left region-size))
+                              bottom (min height (+ top region-size))]]
+                    {:center [(/ (+ left right) 2.0) (/ (+ top bottom) 2.0)],
+                     :corners [[left top] [left bottom] [right top]
+                               [right bottom]]})))))
+(defn regions [town] (grid (:town/dimensions (d/entity town [:town/id :town]))))
 
 (defn target
   [town citizen position]

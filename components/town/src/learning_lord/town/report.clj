@@ -5,8 +5,10 @@
 (defn purchase-kind
   [good]
   (cond (pos? (food/kcal-per-unit good)) :food
-        (= good :garment) :clothing
-        (#{:bowl :water-jug} good) :housewares
+        (#{:garment :reinforced-garment :woollen-garment :boots :shoes} good)
+          :clothing
+        (#{:bowl :water-jug :candle :blanket :storage-jar :cooking-pot} good)
+          :housewares
         :else :materials))
 
 (defn payment

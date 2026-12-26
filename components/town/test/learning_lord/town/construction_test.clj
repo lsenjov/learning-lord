@@ -82,7 +82,7 @@
                                      1000
                                      (fn [db _ _ time _] [db time])))
         planks-delivered (first (deliver ordered :planks))
-        all-delivered (first (deliver planks-delivered :bricks))
+        all-delivered (first (deliver planks-delivered nil))
         pile (get-in (d/entity all-delivered [:town/id :town])
                      [:town/construction-stockpiles position])]
     (is (= :oven (:kind project)))
@@ -517,3 +517,18 @@
       (is (nil? (:fetch (purchase :hugh)))))
     (is (zero? (construction/spare-planks db (citizen db :alice))))
     (is (= 1000 (town/time-ms (town/advance db 1000))))))
+
+(deftest a-mill-commission-keeps-its-original-materials-when-mining-arrives
+  (let [db (d/db-with (town/expanded-town 1)
+                      [{:household/id :alice, :household/needs #{:mill}}
+                       {:citizen/id :thomas,
+                        :citizen/inventory {:planks 4, :stone 4, :roots 8000}}])
+        quarry [{:place/id :stone-quarry,
+                 :place/kind :quarry,
+                 :place/position [850 390]}]
+        commission #(construction/commission % (citizen % :alice) 0)
+        needs #(construction/required-materials %
+                                                (:household/order
+                                                  (purse % :alice)))]
+    (is (= {:planks 4} (needs (d/db-with (commission db) quarry))))
+    (is (= {:planks 4, :stone 4} (needs (commission (d/db-with db quarry)))))))

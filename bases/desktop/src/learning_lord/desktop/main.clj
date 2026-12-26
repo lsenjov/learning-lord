@@ -179,11 +179,13 @@
                               (.stop timer)
                               (stop)
                               (when @restarting?
-                                (show-town (town/initial-town))))))
+                                (show-town (town/expanded-town 4))))))
       (.setContentPane panel)
       (.pack)
       (.setMinimumSize (Dimension. 990 550))
       (.setVisible true))
     (.start timer)))
 
-(defn -main [& _] (SwingUtilities/invokeLater #(show-town (town/initial-town))))
+(defn -main
+  [& _]
+  (SwingUtilities/invokeLater #(show-town (town/expanded-town 4))))

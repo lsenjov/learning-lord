@@ -120,3 +120,12 @@
                                   [69 108 78 115]
                                   :tailor
                                   1))))
+
+(deftest settlement-only-advances-to-the-incoming-trades-stage
+  (let [db (settlement/expanded 1)
+        stage #(-> (settlement/settle db (site) % 1)
+                   (d/entity [:town/id :town])
+                   :town/expansion)]
+    (is (= 1 (stage :farmer)))
+    (is (= 2 (stage :cook)))
+    (is (= 4 (stage :blacksmith)))))

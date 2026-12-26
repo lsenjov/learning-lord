@@ -50,7 +50,8 @@
 (deftest commissions-preserve-the-opening-ask
   (let [worker {:citizen/skills {:woodworking {:multiplier 7/10}}}
         novice {:citizen/skills {}}
-        quotation (fn [citizen] (#'construction/quotation citizen :bed))]
+        quotation (fn [citizen]
+                    (#'construction/quotation citizen {:kind :bed}))]
     (is (= (:asking (quotation worker)) (:asking (quotation novice))))
     (is (= 92 (- (:minimum (quotation novice)) (:minimum (quotation worker)))))
     (is (= 7/5 (skills/project-hours worker :bed 2)))

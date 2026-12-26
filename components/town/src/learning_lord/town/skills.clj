@@ -1,5 +1,6 @@
 (ns learning-lord.town.skills
-  (:require [learning-lord.town.industry :as industry]
+  (:require [learning-lord.town.tools :as tools]
+            [learning-lord.town.industry :as industry]
             [datascript.core :as d]
             [learning-lord.town.calendar :as calendar]))
 
@@ -52,11 +53,12 @@
 
 (defn initial [profession] (zipmap (professions profession) (repeat skilled)))
 
-(defn- multiplier
-  [citizen skill]
-  (if-let [records (:citizen/skills citizen)]
-    (:multiplier (get records skill novice))
-    1))
+(defn- work-hours
+  [citizen skill base]
+  (let [multiplier (if-let [records (:citizen/skills citizen)]
+                     (:multiplier (get records skill novice))
+                     1)]
+    (tools/hours citizen skill (* base multiplier))))
 
 (def ^:private recipes
   (merge (into {}
@@ -82,7 +84,7 @@
     :carpentry :woodworking
     (recipes recipe)))
 
-(def ^:private farm-skills
+(def farm-skills
   {:sow :cultivation,
    :weed :cultivation,
    :harvest :harvesting,
@@ -90,13 +92,12 @@
 
 (defn farm-ms
   [citizen job]
-  (hours-ms (* (if (= :water job) 1/12 1)
-               (multiplier citizen (farm-skills job)))))
+  (hours-ms (work-hours citizen (farm-skills job) (if (= :water job) 1/12 1))))
 
 (defn good-hours
   [citizen good base-hours]
   (if-let [skill (recipes good)]
-    (* base-hours (multiplier citizen skill))
+    (work-hours citizen skill base-hours)
     (if (#{:potatoes :onions :flax :wheat} good)
       (/ (+ (* 2 (farm-ms citizen :sow))
             (farm-ms citizen :harvest)
@@ -104,13 +105,13 @@
          hour-ms)
       base-hours)))
 
-(defn- project-skill
+(defn project-skill
   [kind]
   (if (#{:building :extension :well} kind) :construction :woodworking))
 
 (defn project-hours
   [citizen kind base-hours]
-  (* base-hours (multiplier citizen (project-skill kind))))
+  (work-hours citizen (project-skill kind) base-hours))
 
 (def ^:private weights
   {:independent 1,

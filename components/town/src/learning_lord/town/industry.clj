@@ -14,8 +14,55 @@
           :quantity quantity}
          attributes))
 
-(def recipes
-  {:wool (batch 3 :shepherd :shearing :sheep-pen 1 {} 1200),
+(def base-recipes
+  {:ore (batch 4 :miner :mining :mine 1 {} 4000),
+   :stone (batch 4 :miner :quarrying :quarry 1 {} 4),
+   :charcoal (batch 4 :charcoal-burner
+                    :charcoal-burning :charcoal-mound
+                    1 {:firewood 4}
+                    6 {:passive-hours 24}),
+   :crucible (batch 4 :potter :pottery :kiln 2 {:clay 3000, :firewood 2} 2),
+   :iron (batch 4 :smelter
+                :smelting :furnace
+                2 {:ore 8000, :charcoal 3}
+                6 {:passive-hours 6, :requires :crucible}),
+   :small-smelt (batch
+                  4 :smelter
+                  :smelting :furnace
+                  1 {:ore 3000, :charcoal 2}
+                  2 {:passive-hours 2, :requires :crucible, :output :iron}),
+   :handle (batch 4 :carpenter :woodworking nil 1 {:planks 1} 10),
+   :tool-head (batch 4 :blacksmith :smithing :forge 1 {:iron 1, :charcoal 1} 1),
+   :axe (batch 4 :blacksmith :smithing :forge 3/4 {:tool-head 1, :handle 1} 1),
+   :pickaxe (batch 4
+                   :blacksmith
+                   :smithing
+                   :forge
+                   1
+                   {:tool-head 1, :handle 1, :iron 1, :charcoal 1}
+                   1),
+   :hoe (batch 4 :blacksmith :smithing :forge 1/2 {:tool-head 1, :handle 1} 1),
+   :sickle
+     (batch 4 :blacksmith :smithing :forge 3/4 {:tool-head 1, :handle 1} 1),
+   :knife (batch 4
+                 :blacksmith
+                 :smithing
+                 :forge
+                 1
+                 {:iron 1, :charcoal 1, :leather 1}
+                 2),
+   :shears (batch 4 :blacksmith :smithing :forge 3/2 {:iron 1, :charcoal 1} 1),
+   :hammer (batch 4 :blacksmith :smithing :forge 1 {:tool-head 1, :handle 1} 1),
+   :nails (batch 4 :blacksmith :smithing :forge 1 {:iron 1, :charcoal 1} 20),
+   :fittings (batch 4 :blacksmith :smithing :forge 1 {:iron 1, :charcoal 1} 4),
+   :boots (batch 4
+                 :shoemaker
+                 :shoemaking
+                 :shoemakers-bench
+                 3
+                 {:leather 3, :thread 2, :fittings 1}
+                 1),
+   :wool (batch 3 :shepherd :shearing :sheep-pen 1 {} 1200),
    :sheep (batch 3 :shepherd :husbandry :sheep-pen 2 {} 1),
    :tend (batch 3 :shepherd :husbandry :sheep-pen 1/2 {} 0 {:tradable? false}),
    :meat (batch 3 :butcher
@@ -93,8 +140,49 @@
                      1 {:fish 2400, :potatoes 1200, :onions 600, :firewood 1}
                      7 {:water-ml 2000, :requires :cooking-pot})})
 
+(def recipes
+  (merge
+    base-recipes
+    (into
+      {}
+      (for [[good recipe]
+              (assoc base-recipes
+                :bowl
+                  (batch 1 :potter :pottery :kiln 2 {:clay 2000, :firewood 1} 4)
+                :water-jug (batch 1
+                                  :potter
+                                  :pottery
+                                  :kiln
+                                  2
+                                  {:clay 3000, :firewood 1}
+                                  2))
+            :when (and (#{:oven :kiln} (:workstation recipe))
+                       (get-in recipe [:inputs :firewood]))]
+        [(keyword (str (name good) "-with-charcoal"))
+         (-> recipe
+             (assoc :stage 4
+                    :output good)
+             (update :inputs #(assoc (dissoc % :firewood) :charcoal 1)))]))))
+
 (def grams
-  {:wool 1,
+  {:ore 1,
+   :stone 2000,
+   :iron 750,
+   :charcoal 500,
+   :crucible 1500,
+   :handle 600,
+   :tool-head 750,
+   :axe 1350,
+   :pickaxe 2100,
+   :hoe 1350,
+   :sickle 1350,
+   :knife 600,
+   :shears 750,
+   :hammer 1350,
+   :nails 35,
+   :fittings 180,
+   :boots 1650,
+   :wool 1,
    :sheep 0,
    :meat 1,
    :hide 3000,
@@ -136,7 +224,10 @@
    :vegetable-stew 600,
    :fish-stew 600})
 (def equipment
-  {:shepherd [:sheep-pen],
+  {:charcoal-burner [:charcoal-mound],
+   :smelter [:furnace],
+   :blacksmith [:forge],
+   :shepherd [:sheep-pen],
    :butcher [:butchers-block],
    :tanner [:tanning-vat :water-barrel],
    :shoemaker [:shoemakers-bench],
@@ -146,6 +237,7 @@
    :cook [:hearth :water-barrel],
    :ropemaker [:ropewalk],
    :fisher [:drying-rack]})
+(def upgrades {:loom :improved-loom, :sawbench :improved-sawbench})
 (def stations
   (into #{:improved-loom :improved-sawbench :hand-mill} (mapcat val equipment)))
 (defn training

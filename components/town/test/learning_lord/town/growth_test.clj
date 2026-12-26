@@ -124,3 +124,21 @@
            (activity (d/db-with taxed
                                 [{:citizen/id :joan,
                                   :citizen/inventory {:roots 12000}}]))))))
+
+(deftest an-expanded-workshop-upgrades-once-before-adding-ordinary-capacity
+  (let [db (week (town/expanded-town 4) :alice :loom 25)
+        h #(d/entity % [:household/id :alice])
+        site (household/object-site db (h db) :improved-loom)
+        installed (town/add-object db :alice :fast-loom :improved-loom site)
+        ready (d/db-with installed
+                         [{:citizen/id :alice, :citizen/inventory {:thread 6}}])
+        job (economy/craft-location ready (citizen ready :alice) :cloth)
+        ready (d/db-with ready
+                         [{:citizen/id :alice,
+                           :citizen/position (:position job)}])
+        [started _] (economy/step ready (citizen ready :alice) job 0 100 nil)]
+    (is (= #{:improved-loom} (:household/needs (h db))))
+    (is (= :fast-loom (:workstation job)))
+    (is (= 2700000
+           (get-in (citizen started :alice) [:citizen/action :complete-ms])))
+    (is (= #{:loom} (:household/needs (h (week installed :alice :loom 25)))))))

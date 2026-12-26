@@ -171,3 +171,103 @@
              (supply/forecast started (person started) [(person started)] 0))))
     (is (= 4 (:leather (:citizen/inventory (person (pickup result))))))
     (is (nil? (:place/batch (d/entity result (:db/id vat)))))))
+
+(def industrial-town (delay (town/expanded-town 4)))
+
+(deftest industries-share-the-town-with-the-earlier-professions
+  (let [db @industrial-town]
+    (is (= [40 30 20]
+           [(count (town/peasants db)) (count (town/plots db))
+            (count (set (map :v (d/datoms db :aevt :citizen/profession))))]))
+    (is (= 400000 (reduce + (map :v (d/datoms db :aevt :household/coins)))))
+    (is (= 2
+           (get-in (household/inspect db (d/entity db [:citizen/id :william]))
+                   [:flock :sheep])))
+    (is (= #{:iron :small-smelt} (set (production/methods-by-good :iron))))
+    (is (= #{:bread :bread-with-charcoal}
+           (set (production/methods-by-good :bread))))))
+
+(deftest mining-wears-only-the-miners-equipped-tools
+  (let [db (d/db-with @industrial-town
+                      [{:citizen/id :james,
+                        :citizen/inventory {:pickaxe 1, :rope 1}}])
+        worker #(d/entity % [:citizen/id :james])
+        db (reduce #(equipment/equip %1 (worker %1) %2) db [:pickaxe :rope])
+        result (perform db :james :ore)]
+    (is (= {:ore 4000} (:citizen/inventory (worker result))))
+    (is (= 99 (:remaining (equipment/active result (worker result) :rope))))
+    (is (< 99
+           (:remaining (equipment/active result (worker result) :pickaxe))
+           100))
+    (is (pos? (get-in (worker result) [:citizen/benefits :pickaxe :uses])))
+    (is (< (production/good-hours (worker result) :ore) 1))))
+
+(deftest industrial-batches-are-stored-on-the-workstation
+  (doseq [[id method stock ready] [[:elinor :iron {:ore 8000, :charcoal 3} 8]
+                                   [:elinor :small-smelt
+                                    {:ore 3000, :charcoal 2} 3]
+                                   [:warren :charcoal {:firewood 4} 25]]]
+    (let [db (d/db-with @industrial-town
+                        [{:citizen/id id, :citizen/inventory stock}])
+          worker #(d/entity % [:citizen/id id])
+          result (perform db id method)]
+      (is (empty? (:citizen/inventory (worker result))))
+      (is (= [{:good method, :ready-ms (* 3600000 ready)}]
+             (:processing (household/inspect result (worker result)))))
+      (when (= id :elinor)
+        (is (= 99
+               (:remaining
+                 (equipment/active result (worker result) :crucible))))))))
+
+(deftest smithing-and-alternative-fuel-consume-exact-inputs
+  (let [db (d/db-with
+             @industrial-town
+             [{:citizen/id :giles, :citizen/inventory {:tool-head 1, :handle 1}}
+              {:citizen/id :matilda,
+               :citizen/inventory {:flour 1400, :charcoal 1}}
+              {:household/id :matilda, :household/production-water 800}])
+        db (perform (perform db :giles :axe) :matilda :bread-with-charcoal)]
+    (is (= {:axe 1} (:citizen/inventory (d/entity db [:citizen/id :giles]))))
+    (is (= {:bread 8}
+           (:citizen/inventory (d/entity db [:citizen/id :matilda]))))))
+
+(deftest learned-work-can-justify-tools-outside-the-starting-profession
+  (let [db (d/db-with @industrial-town
+                      [{:citizen/id :james,
+                        :citizen/profession :weaver,
+                        :citizen/inventory {:pickaxe 1},
+                        :citizen/benefits {:pickaxe {:purpose :mine,
+                                                     :expected-hours-saved
+                                                       20.0}}}])
+        worker (d/entity db [:citizen/id :james])
+        choice (economy/decision db worker 0 false)]
+    (is (= [:install-ware :pickaxe] ((juxt :kind :good) choice)))))
+
+(deftest a-worn-pick-only-saves-time-while-it-lasts
+  (let [db (d/db-with @industrial-town
+                      [{:citizen/id :james, :citizen/inventory {:pickaxe 1}}])
+        worker #(d/entity % [:citizen/id :james])
+        db (-> (equipment/equip db (worker db) :pickaxe)
+               (equipment/wear (worker db) :pickaxe 999/10))
+        mined (perform db :james :ore)]
+    (is (= 39/40 (production/good-hours (worker db) :ore)))
+    (is (nil? (equipment/active mined (worker mined) :pickaxe)))
+    (is (= 1 (production/good-hours (worker mined) :ore)))))
+
+(deftest partial-tool-life-limits-actual-hours-in-darkness
+  (let [db (d/db-with @industrial-town
+                      [{:citizen/id :edith,
+                        :citizen/inventory {:cloth 1, :thread 1, :shears 1}}])
+        person #(d/entity % [:citizen/id :edith])
+        db (-> (equipment/equip db (person db) :shears)
+               (equipment/wear (person db) :shears 991/10))
+        action (economy/craft-location db (person db) :clothing-block)
+        at-home (d/db-with db
+                           [{:citizen/id :edith,
+                             :citizen/position (:position action)}])
+        dusk (* 12 3600000)
+        [working _]
+          (economy/step at-home (person at-home) action dusk (inc dusk) nil)]
+    (is (= (+ dusk 4590000)
+           (get-in (person working) [:citizen/action :complete-ms])))
+    (is (nil? (equipment/active working (person working) :shears)))))

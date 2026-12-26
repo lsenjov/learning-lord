@@ -38,7 +38,7 @@
                                  :reproduction-ms 0}}]))
     town))
 
-(defn- capacity
+(defn capacity
   [pen]
   (let [[left top right bottom] (:pasture/bounds pen)]
     (max 2

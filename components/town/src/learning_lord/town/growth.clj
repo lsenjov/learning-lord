@@ -1,5 +1,6 @@
 (ns learning-lord.town.growth
-  (:require [datascript.core :as d]
+  (:require [learning-lord.town.industry :as industry]
+            [datascript.core :as d]
             [learning-lord.town.land :as land]
             [learning-lord.town.household :as household]
             [learning-lord.town.buildings :as buildings]
@@ -103,8 +104,9 @@
         station-kinds (into #{}
                             (map #(get-in production/recipes [% :workstation]))
                             production/workstation-recipes)
-        candidates
-          (into [:field] (remove (set (:household/needs purse))) station-kinds)
+        pending (set (:household/needs purse))
+        candidates (remove #(or (pending %) (pending (industry/upgrades %)))
+                     (cons :field station-kinds))
         reason (when (= 7 (count days))
                  (some #(when (> (* 5 (get totals % 0)) work) %) candidates))
         town (d/db-with town
@@ -124,9 +126,25 @@
                 (d/db-with larger
                            [[:db/retract (:db/id purse) :household/workdays]])))
           (station-kinds reason)
-            (d/db-with town
-                       [[:db/add (:db/id purse) :household/needs
-                         (conj (:household/needs purse #{}) reason)]])
+            (let [upgrade (industry/upgrades reason)
+                  owned (when upgrade
+                          (into #{}
+                                (for [{:keys [e v]}
+                                        (d/datoms town :aevt :place/owner)
+                                      :when (= v (:household/id purse))]
+                                  (:place/kind (d/entity town e)))))
+                  reason (if (and upgrade
+                                  (>= (:town/expansion
+                                        (d/entity town [:town/id :town])
+                                        0)
+                                      4)
+                                  (owned reason)
+                                  (not (owned upgrade)))
+                           upgrade
+                           reason)]
+              (d/db-with town
+                         [[:db/add (:db/id purse) :household/needs
+                           (conj (:household/needs purse #{}) reason)]]))
           :else town)))
 
 (defn finish-day

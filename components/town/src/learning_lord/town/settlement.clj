@@ -17,9 +17,12 @@
 
 (def max-members 100)
 
-(def professions
-  [:farmer :weaver :woodcutter :carpenter :tailor :potter :miller :baker :fisher
-   :ropemaker :cook :shepherd :butcher :tanner :shoemaker :chandler])
+(def ^:private by-stage
+  [[:farmer :weaver :woodcutter :carpenter :tailor :potter] [:miller :baker]
+   [:fisher :ropemaker :cook] [:shepherd :butcher :tanner :shoemaker :chandler]
+   [:miner :charcoal-burner :smelter :blacksmith]])
+
+(def professions (into [] cat by-stage))
 
 (defn- next-id
   [town]
@@ -114,17 +117,17 @@
         base (reduce #(add-station %1 owner %2)
                base
                (industry/equipment profession))
-        base
-          (if (= :cook profession)
-            (let [id (first ids)
-                  person (d/entity base [:citizen/id id])
-                  db (d/db-with base
-                                [{:db/id (:db/id person),
-                                  :citizen/inventory (assoc (:citizen/inventory
-                                                              person)
-                                                       :cooking-pot 1)}])]
-              (equipment/equip db (d/entity db (:db/id person)) :cooking-pot))
-            base)
+        base (if (#{:cook :smelter} profession)
+               (let [good (if (= :cook profession) :cooking-pot :crucible)
+                     id (first ids)
+                     person (d/entity base [:citizen/id id])
+                     db (d/db-with base
+                                   [{:db/id (:db/id person),
+                                     :citizen/inventory
+                                       (assoc (:citizen/inventory person)
+                                         good 1)}])]
+                 (equipment/equip db (d/entity db (:db/id person)) good))
+               base)
         base (if (= :shepherd profession) (flock/seed base owner) base)
         base (if (= :farmer profession)
                (let [result (growth/add-fields
@@ -162,7 +165,16 @@
 
 (defn settle
   [town rect profession member-count]
-  (establish town rect profession member-count nil 4))
+  (let [current (:town/expansion (d/entity town [:town/id :town]) 0)
+        introduced (first (keep-indexed (fn [stage trades]
+                                          (when (some #{profession} trades)
+                                            stage))
+                                        by-stage))
+        stage (max current (or introduced 0))
+        db (establish town rect profession member-count nil 4)]
+    (if (> stage current)
+      (d/db-with db [{:town/id :town, :town/expansion stage}])
+      db)))
 
 (def households
   [[1 :farmer [:margaret :walter] [340 295]]
@@ -174,7 +186,9 @@
    [3 :farmer [:martin :emily] [320 720]] [3 :weaver [:helen] [608 650]]
    [3 :shepherd [:william :evelyn] [445 275]] [3 :shepherd [:hilda] [640 330]]
    [3 :butcher [:robin] [530 381]] [3 :tanner [:martha] [570 705]]
-   [3 :shoemaker [:peter] [655 593]] [3 :chandler [:sybil] [677 678]]])
+   [3 :shoemaker [:peter] [655 593]] [3 :chandler [:sybil] [677 678]]
+   [4 :miner [:james] [735 432]] [4 :charcoal-burner [:warren] [555 825]]
+   [4 :smelter [:elinor] [704 499]] [4 :blacksmith [:giles :grace] [624 411]]])
 
 (defn- plot
   [profession [x y]]
