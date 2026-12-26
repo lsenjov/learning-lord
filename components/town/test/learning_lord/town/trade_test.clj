@@ -2,6 +2,7 @@
   (:require [clojure.test :refer [deftest is]]
             [datascript.core :as d]
             [learning-lord.town.learning :as learning]
+            [learning-lord.town.navigation :as navigation]
             [learning-lord.town.calendar :as calendar]
             [learning-lord.town.economy :as economy]
             [learning-lord.town.interface :as town]
@@ -865,3 +866,52 @@
            (experience/clearance-discount (citizen after :robert)
                                           :garment
                                           (+ market-time 60000))))))
+
+(deftest walking-to-a-moving-seller
+  (let [start (d/db-with (fixture)
+                         [{:citizen/id :weaver, :citizen/position [0 20]}])
+        buyer #(citizen % :weaver)
+        action {:kind :trade,
+                :seller :farmer,
+                :position [0 0],
+                :good :flax,
+                :wanted 1000}
+        step #(first (trade/step %1 (buyer %1) action %2 %3 (constantly 200)))
+        walking (step start 0 1000)
+        continued (with-redefs [navigation/route
+                                  (fn [& _] (throw (ex-info "Replanned" {})))]
+                    (step walking 1000 2000))
+        relocated (d/db-with continued
+                             [{:citizen/id :farmer, :citizen/position [20 0]}])
+        turned (step relocated 2000 3000)
+        arrived (step turned 3000 60000)]
+    (is (pos? (first (:citizen/position (buyer turned)))))
+    (is (< (abs (- trade/talking-distance
+                   (navigation/distance [20 0]
+                                        (:citizen/position (buyer arrived)))))
+           1e-8))
+    (is (nil? (:citizen/route (buyer arrived))))))
+
+(deftest talking-across-furniture-ends-the-approach
+  (doseq [[from next-turn] [[[3.0 4.2] nil] [[3.0 3.9] 10000]]]
+    (let [start (d/db-with (with-room (fixture) from [3.0 2.15])
+                           [{:place/id :chest,
+                             :place/kind :chest,
+                             :place/position [3.0 3.25],
+                             :fixture/home :room}])
+          action (cond-> {:kind :trade,
+                          :seller :farmer,
+                          :position [3.0 2.15],
+                          :good :flax,
+                          :wanted 1000}
+                   next-turn (assoc :next-turn next-turn))
+          [result _] (trade/step start
+                                 (citizen start :weaver)
+                                 action
+                                 0
+                                 100
+                                 (constantly 200))
+          buyer (citizen result :weaver)]
+      (is (not= from (:citizen/position buyer)))
+      (is (= next-turn (:next-turn (:citizen/action buyer))))
+      (is (nil? (:citizen/route buyer))))))

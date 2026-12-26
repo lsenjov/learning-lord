@@ -1,7 +1,9 @@
 (ns learning-lord.town.interface-test
-  (:require [clojure.test :refer [deftest is testing]]
+  (:require [clojure.edn :as edn]
+            [clojure.test :refer [deftest is testing]]
             [datascript.core :as d]
             [learning-lord.town.interface :as town]
+            [learning-lord.town.household :as household]
             [learning-lord.town.exploration :as exploration]
             [learning-lord.town.navigation :as navigation]
             [learning-lord.town.simulation :as simulation]))
@@ -565,3 +567,82 @@
     (is (= 1
            (count (remove (observation-ids ready :joan)
                     (observation-ids resumed :joan)))))))
+
+(deftest staying-put-preserves-the-snapshot-unless-a-route-ends
+  (let [start (town/initial-town)
+        joan #(d/entity % [:citizen/id :joan])
+        stay #(first (simulation/move-towards %
+                                              (joan %)
+                                              (:citizen/position (joan %))
+                                              0
+                                              0))
+        [walking _]
+          (simulation/move-towards start (joan start) [330.0 750.0] 0 1000)]
+    (is (identical? start (stay start)))
+    (is (some? (:citizen/route (joan walking))))
+    (is (nil? (:citizen/route (joan (stay walking)))))))
+
+(deftest walking-reuses-the-route-across-a-pause
+  (let [start (town/initial-town)
+        joan #(d/entity % [:citizen/id :joan])
+        target [330.0 750.0]
+        step #(simulation/move-towards %1 (joan %1) target %2 %3)
+        [whole arrival] (step start 0 300000)
+        [walking _] (step start 0 1000)
+        paused (at-time walking 5000)
+        [finished until] (with-redefs [navigation/route
+                                         (fn [& _]
+                                           (throw (ex-info "Replanned" {})))]
+                           (let [[outside _] (step paused 5000 9000)]
+                             (step outside 9000 300000)))]
+    (is (= target
+           (:citizen/position (joan whole))
+           (:citizen/position (joan finished))))
+    (is (= (+ arrival 4000) until))
+    (is (nil? (:citizen/route (joan finished))))))
+
+(deftest walking-replans-after-a-change
+  (let [joan #(d/entity % [:citizen/id :joan])
+        start (town/initial-town)
+        target [330.0 750.0]
+        [walking _] (simulation/move-towards start (joan start) target 0 1000)
+        closed (d/db-with walking
+                          [[:db/add [:place/id :joan-home] :home/room
+                            (assoc (:home/room
+                                     (d/entity walking [:place/id :joan-home]))
+                              :door-width 0.0)]])
+        moved (move-citizen walking :joan [330.0 760.0])
+        [redirected _] (simulation/move-towards walking
+                                                (joan walking)
+                                                [160.0 550.0]
+                                                1000
+                                                2000)
+        [relocated _]
+          (simulation/move-towards moved (joan moved) target 1000 2000)
+        [blocked _]
+          (simulation/move-towards closed (joan closed) target 1000 2000)]
+    (is (= [160.0 550.0] (:citizen/position (joan redirected))))
+    (is (= [330.0 758.6] (:citizen/position (joan relocated))))
+    (is (identical? closed blocked))))
+
+(deftest a-shortcut-opening-mid-walk-does-not-change-arrival
+  (let [start (move-citizen (town/initial-town) :joan [156.5 549.5])
+        step #(simulation/move-towards %1
+                                       (d/entity %1 [:citizen/id :joan])
+                                       [160.0 552.5]
+                                       %2
+                                       %3)
+        [_ whole] (step start 0 10000)
+        [walking _] (step start 0 2000)
+        [_ split] (step walking 2000 10000)
+        datoms (mapv (juxt :e :a :v :tx) (d/datoms walking :eavt))
+        restored (d/init-db (map #(apply d/datom %)
+                              (edn/read-string (pr-str datoms)))
+                            (d/schema walking))]
+    (household/room-geometry
+      (d/db-with walking [[:db/retract [:place/id :joan-home] :home/room]]))
+    (is (= 4643
+           whole
+           split
+           (second (step walking 2000 10000))
+           (second (step restored 2000 10000))))))

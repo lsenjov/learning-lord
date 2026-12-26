@@ -128,7 +128,8 @@
                                     room-geometry-inputs)
                        geometry (if (= inputs (:inputs cached))
                                   (:geometry cached)
-                                  (town-geometry town))]
+                                  (navigation/with-revision (town-geometry
+                                                              town)))]
                    (reset! room-geometry-cache {:town town,
                                                 :inputs inputs,
                                                 :geometry geometry})

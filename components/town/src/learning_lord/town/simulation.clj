@@ -588,12 +588,15 @@
            (< (:citizen/idle-since-ms citizen) time)
            (not= :idle (first (work-choice town citizen time))))))
 
+(defn- changed-attributes
+  [citizen attributes]
+  (into {}
+        (remove (fn [[attribute value]] (= value (get citizen attribute))))
+        attributes))
+
 (defn- update-citizen
   [town citizen attributes]
-  (let [changes (into {}
-                      (remove (fn [[attribute value]]
-                                (= value (get citizen attribute))))
-                      attributes)]
+  (let [changes (changed-attributes citizen attributes)]
     (if (seq changes)
       (d/db-with town [(assoc changes :db/id (:db/id citizen))])
       town)))
@@ -845,23 +848,28 @@
 
 (defn move-towards
   [town citizen destination time end]
-  (let [position (:citizen/position citizen)]
-    (if-let [route (navigation/route (household/room-geometry town)
-                                     position
-                                     destination)]
+  (let [position (:citizen/position citizen)
+        room (household/room-geometry town)]
+    (if-let [route (navigation/walking-route room citizen destination)]
       (let [distance (navigation/route-length position route)
             arrival (+ time (walking-ms distance))
             next-time (min end arrival)
-            next-position (if (<= arrival end)
-                            destination
-                            (navigation/walk
-                              position
-                              route
-                              (* walking-speed (/ (- next-time time) 1000.0))))]
-        [(update-citizen town
-                         citizen
-                         (assoc (sight town next-position citizen)
-                           :citizen/position next-position)) next-time])
+            [here remaining] (if (<= arrival end)
+                               [destination nil]
+                               (navigation/walk-step position
+                                                     route
+                                                     (* walking-speed
+                                                        (/ (- next-time time)
+                                                           1000.0))))
+            visible (changed-attributes citizen (sight town here citizen))]
+        [(if (and (= position here)
+                  (empty? visible)
+                  (or (seq remaining) (nil? (:citizen/route citizen))))
+           town
+           (d/db-with
+             town
+             (navigation/movement-tx citizen room here remaining visible)))
+         next-time])
       [town end])))
 
 (defn- market-step

@@ -97,3 +97,11 @@
     (is (seq resumed))
     (is (= to (peek resumed)))
     (is (< (navigation/path-distance connected-buildings midpoint to) 5.01))))
+
+(deftest reached-waypoints-are-consumed
+  (let [path [[1 0] [1 2] [4 2]]
+        [position remaining] (navigation/walk-step [0 0] path 2)]
+    (is (= [1.0 1.0] position))
+    (is (= [[1 2] [4 2]] remaining))
+    (is (= [[1 2] [[4 2]]] (navigation/walk-step position remaining 1)))
+    (is (= [[4 2] []] (navigation/walk-step position remaining 4)))))
