@@ -7,6 +7,7 @@
             [learning-lord.town.goods :as goods]
             [learning-lord.town.household :as household]
             [learning-lord.town.knowledge :as knowledge]
+            [learning-lord.town.navigation :as navigation]
             [learning-lord.town.production :as production]
             [learning-lord.town.questions :as questions]
             [learning-lord.town.report :as report]
@@ -21,6 +22,18 @@
 (defn- purse
   [town person]
   (d/entity town [:household/id (:citizen/household person)]))
+
+(def ^:private week (* 7 calendar/day-ms))
+
+(defn- reliable-affordable-supply?
+  [town citizen recipe time]
+  (let [reports (experience/supplier-reports citizen time recipe)
+        price (trade/expected-price citizen :buy recipe)
+        coins (:household/coins (purse town citizen) 0)]
+    (and (pos? coins)
+         (pos? (or price 0))
+         (<= price (* 3/4 coins))
+         (some #{:deal :restock} (vals reports)))))
 
 (defn- need
   [town citizen time]
@@ -40,6 +53,7 @@
                                   (household/pending-collection citizen good)
                                   0)]
                   :when (and (= :open (:question/status q))
+                             (<= (- time (:question/opened-ms q)) week)
                              (#{:supplier :availability} (:question/type q))
                              (< (+ (get stock good 0) pending)
                                 (:question/target-stock q 1)))]
@@ -48,6 +62,8 @@
     (some (fn [recipe]
             (when (and (knowledge/catalogue recipe)
                        (not (knowledge/known? citizen recipe))
+                       (not
+                         (reliable-affordable-supply? town citizen recipe time))
                        (< (+ (get-in (knowledge/records citizen)
                                      [recipe :progress-ms]
                                      0)
@@ -197,24 +213,117 @@
                         time
                         {:mode :experiment, :site site, :duration hour})))))))
 
+(defn- personal-contacts
+  [pupil]
+  (get-in pupil [:citizen/trade-memory :people] {}))
+
+(defn- study-trip
+  [town pupil recipe time]
+  (let [contacts (personal-contacts pupil)
+        room (household/room-geometry town)
+        duration (/ (knowledge/required-ms recipe) hour)
+        premium (cond (>= duration 120) 4
+                      (>= duration 40) 3
+                      :else 2)
+        minimum-fee (* production/minimum-hourly-return premium)
+        coins (:household/coins (purse town pupil) 0)
+        recent (experience/recent pupil time)
+        trusted (into #{}
+                      (keep (fn [memory]
+                              (when (= :study (:memory/type memory))
+                                (:study/teacher memory))))
+                      (:memory/_citizen pupil))
+        teacher
+          (->> contacts
+               (keep
+                 (fn [[id contact]]
+                   (let [position (:position contact)
+                         talked? (or (contains? trusted id)
+                                     (some #(= id (:memory/partner %)) recent))]
+                     (let [distance (when position
+                                      (navigation/path-distance
+                                        room
+                                        (:citizen/position pupil)
+                                        position))
+                           travel-hours (when distance
+                                          (/ (* 2 distance) (* 1.4 3600)))
+                           travel-cost (* (or travel-hours 0)
+                                          (domestic/hourly-value town pupil))]
+                       (when (and position
+                                  talked?
+                                  (contains? (:goods contact) recipe)
+                                  (>= coins (+ minimum-fee travel-cost))
+                                  (> (navigation/distance (:citizen/position
+                                                            pupil)
+                                                          position)
+                                     trade/talking-distance)
+                                  distance
+                                  (navigation/route room
+                                                    (:citizen/position pupil)
+                                                    position))
+                         {:id id, :position position, :distance distance})))))
+               (sort-by #(navigation/path-distance room
+                                                   (:citizen/position pupil)
+                                                   (:position %)))
+               first)]
+    (when teacher
+      (d/db-with town
+                 [[:db/retract (:db/id pupil) :citizen/idle-until-ms]
+                  [:db/retract (:db/id pupil) :citizen/idle-since-ms]
+                  {:db/id (:db/id pupil),
+                   :citizen/activity :visiting,
+                   :citizen/action {:kind :study-trip,
+                                    :recipe recipe,
+                                    :teacher (:id teacher),
+                                    :position (:position teacher)}}]))))
+
+(declare arrange)
+
 (defn approach
   [town pupil {:keys [position recipe fetch], :as action} time end move-towards
    urgent? available?]
   (let [id (:db/id pupil)
-        cancel #(d/db-with town [[:db/retract id :citizen/action]])]
-    (cond (urgent? town pupil (+ time hour)) [(cancel) time]
+        cancel (fn [db] (d/db-with db [[:db/retract id :citizen/action]]))]
+    (cond (urgent? town pupil (+ time hour)) [(cancel town) time]
+          (= :study-trip (:kind action))
+            (let [target (:position action)
+                  [moved until]
+                    (if (and target (not= target (:citizen/position pupil)))
+                      (move-towards town pupil target time end)
+                      [town time])
+                  current (d/entity moved id)
+                  teacher-id (some-> (d/entity moved
+                                               [:citizen/id (:teacher action)])
+                                     :db/id)
+                  db (when (and (<= time end)
+                                teacher-id
+                                (= target (:citizen/position current)))
+                       (arrange moved
+                                current
+                                recipe
+                                until
+                                [teacher-id]
+                                urgent?
+                                available?))]
+              [(or db
+                   (if (or (and (identical? moved town) (<= until time))
+                           (and target (= target (:citizen/position current))))
+                     (cancel moved)
+                     moved)) until])
           (not= position (:citizen/position pupil))
             (let [[moved until] (move-towards town pupil position time end)]
-              [(if (and (< time end) (identical? moved town)) (cancel) moved)
-               until])
-          :else
-            (let [db (if fetch (household/transfer town pupil action) (cancel))
-                  current (d/entity db id)]
-              [(or (when (or (not fetch)
-                             (not= (:citizen/inventory current)
-                                   (:citizen/inventory pupil)))
-                     (experiment db current recipe time available?))
-                   db) time]))))
+              [(if (and (< time end) (identical? moved town))
+                 (cancel moved)
+                 moved) until])
+          :else (let [db (if fetch
+                           (household/transfer town pupil action)
+                           (cancel town))
+                      current (d/entity db id)]
+                  [(or (when (or (not fetch)
+                                 (not= (:citizen/inventory current)
+                                       (:citizen/inventory pupil)))
+                         (experiment db current recipe time available?))
+                       db) time]))))
 
 (defn- arrange
   [town pupil recipe time ids urgent? available?]
@@ -262,7 +371,8 @@
           :else (or (experiment town pupil recipe time available?)
                     (when (and offer
                                (<= (:citizen/next-tuition-ms pupil 0) time))
-                      (reserve town pupil recipe time offer))))))
+                      (reserve town pupil recipe time offer))
+                    (when-not offer (study-trip town pupil recipe time))))))
 
 (defn schedule
   [town ids time urgent? available?]
@@ -321,9 +431,8 @@
                        [:db/retract (:db/id person) :citizen/action]))))
 
 (defn- agree
-  [town pupil teacher {:keys [recipe fee start-ms], :as session} time]
-  (let [payer (purse town pupil)
-        town (d/db-with town
+  [town pupil teacher {:keys [recipe fee start-ms mode], :as session} time]
+  (let [town (d/db-with town
                         (conj (study/experience pupil
                                                 recipe
                                                 :conversation
@@ -331,55 +440,83 @@
                                                 time
                                                 (:citizen/id teacher))
                               (transcript pupil teacher session time)))]
-    (if (and fee (<= fee (:household/coins payer 0)))
-      (let [[town net] (tax/collect-revenue town teacher fee)
-            until (+ time hour)
+    (if (or (= :household mode)
+            (and (number? fee)
+                 (<= fee (:household/coins (purse town pupil) 0))))
+      (let [until (+ time hour)
+            reserved (if (= mode :household) 0 fee)
+            town (if (pos? reserved)
+                   (d/db-with town
+                              [(report/payment (purse town pupil)
+                                               {:tuition (- reserved)})])
+                   town)
             action (assoc (:citizen/action pupil)
                      :complete-ms until
-                     :paid? (pos? fee))]
+                     :paid? (pos? reserved))]
         (d/db-with town
-                   (cond-> [{:db/id (:db/id pupil),
-                             :citizen/action action,
-                             :citizen/activity :receiving-instruction,
-                             :study/session (assoc (dissoc session :lines)
-                                              :start-ms time),
-                             :study/next-ms until}
-                            {:db/id (:db/id teacher),
-                             :citizen/action action,
-                             :citizen/activity :teaching}]
-                     (pos? fee) (conj (report/payment payer {:tuition (- fee)})
-                                      (report/payment (purse town teacher)
-                                                      {:commissions fee,
-                                                       :revenue-tax
-                                                         (- net fee)})))))
+                   [{:db/id (:db/id pupil),
+                     :citizen/action action,
+                     :citizen/activity :receiving-instruction,
+                     :study/session (assoc (dissoc session :lines)
+                                      :reserved reserved
+                                      :start-ms time),
+                     :study/next-ms until}
+                    {:db/id (:db/id teacher),
+                     :citizen/action action,
+                     :citizen/activity :teaching}]))
       (d/db-with (release town pupil teacher time interval)
                  [[:db/add (:db/id pupil) :citizen/next-tuition-ms
                    (+ time calendar/day-ms)]]))))
 
 (defn- progress
   [town pupil time]
-  (let [{:keys [recipe start-ms mode teacher lines], :as session}
+  (let [{:keys [recipe start-ms mode teacher lines reserved], :as session}
           (:study/session pupil)
         tutor (when (#{:instruction :household} mode)
                 (d/entity town [:citizen/id teacher]))]
-    (cond (or (not= :study (:kind (:citizen/action pupil)))
-              (and tutor
-                   (not= (:citizen/id pupil)
-                         (:student (:citizen/action tutor)))))
-            (release town pupil tutor time interval)
-          lines (agree town pupil tutor session time)
-          :else
-            (let [tx
-                    (concat
-                      (study/experience pupil recipe mode start-ms time teacher)
-                      (when tutor
-                        (study/experience tutor
-                                          recipe
-                                          :teaching
-                                          start-ms
-                                          time
-                                          nil)))]
-              (release (d/db-with town tx) pupil tutor time interval)))))
+    (cond
+      (or (not= :study (:kind (:citizen/action pupil)))
+          (and tutor
+               (not= (:citizen/id pupil) (:student (:citizen/action tutor)))))
+        (release (if (pos? (or reserved 0))
+                   (d/db-with town
+                              [(report/payment (purse town pupil)
+                                               {:tuition reserved})])
+                   town)
+                 pupil
+                 tutor
+                 time
+                 interval)
+      lines (agree town pupil tutor session time)
+      :else
+        (let [elapsed (max 0 (min hour (- time start-ms)))
+              fee
+                (if (and tutor reserved) (long (/ (* reserved elapsed) hour)) 0)
+              refund (- (or reserved 0) fee)
+              town (if (pos? refund)
+                     (d/db-with town
+                                [(report/payment (purse town pupil)
+                                                 {:tuition refund})])
+                     town)
+              [town payment-tx]
+                (if (pos? fee)
+                  (let [[db net] (tax/collect-revenue town tutor fee)]
+                    [db
+                     [(report/payment (purse db tutor)
+                                      {:commissions fee,
+                                       :revenue-tax (- net fee)})]])
+                  [town []])
+              tx (concat
+                   payment-tx
+                   (study/experience pupil recipe mode start-ms time teacher)
+                   (when tutor
+                     (study/experience tutor
+                                       recipe
+                                       :teaching
+                                       start-ms
+                                       time
+                                       nil)))]
+          (release (d/db-with town tx) pupil tutor time interval)))))
 
 (defn finish
   [town time]

@@ -2,6 +2,7 @@
   (:require [datascript.core :as d]
             [learning-lord.town.calendar :as calendar]
             [learning-lord.town.household :as household]
+            [learning-lord.town.market-learning :as learning]
             [learning-lord.town.navigation :as navigation]))
 
 (def square
@@ -52,6 +53,8 @@
              :open-ms open,
              :close-ms close}))))))
 
+(declare prefer-market? attendance-score)
+
 (defn nomination
   [town citizen time opportunity-rate available?]
   (when (and (:citizen/household citizen)
@@ -60,16 +63,20 @@
                    (:household/market-day (household/purse town citizen))))
     (when-let [target (trip town citizen time)]
       (let [members (household/members town (:citizen/household citizen))
-            candidates (filter #(or (= (:db/id %) (:db/id citizen))
-                                    (and (not (:citizen/wake-ms %))
-                                         (not (:citizen/action %))
-                                         (not (:citizen/foraging %))
-                                         (not (:citizen/stopped-to-talk? %))
-                                         (<= (:citizen/idle-until-ms % 0) time)
-                                         (available? %)
-                                         (trip town % time)))
-                         members)
-            rank (juxt #(opportunity-rate town % time) :citizen/id)]
+            candidates
+              (filter #(and (learning/attendance-eligible? % time)
+                            (or (= (:db/id %) (:db/id citizen))
+                                (and (not (:citizen/wake-ms %))
+                                     (not (:citizen/action %))
+                                     (not (:citizen/foraging %))
+                                     (not (:citizen/stopped-to-talk? %))
+                                     (<= (:citizen/idle-until-ms % 0) time)
+                                     (available? %)
+                                     (trip town % time))))
+                members)
+            rank (juxt #(/ (opportunity-rate town % time)
+                           (max 1/4 (attendance-score %)))
+                       :citizen/id)]
         (when (= (:db/id citizen) (:db/id (first (sort-by rank candidates))))
           (assoc target :representative? true))))))
 
@@ -78,22 +85,100 @@
   (when (and (not (:citizen/market citizen))
              (not= (calendar/calendar-day time)
                    (:citizen/market-shopping-day citizen)))
-    (when-let [target (trip town citizen time)] (assoc target :order order))))
+    (when (or (nil? order) (prefer-market? citizen time order false))
+      (when-let [target (trip town citizen time)]
+        (assoc target :order order)))))
 
 (defn depart
   [town citizen target time]
   (let [day (calendar/calendar-day time)
-        representative? (:representative? target false)]
+        representative? (:representative? target false)
+        load (when representative?
+               (reduce (fn [stock store]
+                         (merge-with + stock (:chest/inventory store {})))
+                 {}
+                 (household/stores town citizen)))]
     (d/db-with
       town
       (cond-> [{:db/id (:db/id citizen),
-                :citizen/market {:day day, :representative? representative?},
+                :citizen/market {:day day,
+                                 :representative? representative?,
+                                 :trip {:started-ms time,
+                                        :sales 0,
+                                        :proceeds 0,
+                                        :sold {},
+                                        :load load,
+                                        :representative? representative?,
+                                        :order (:order target)}},
                 :citizen/action (assoc target :started-ms time),
                 :citizen/activity :going-to-market}]
         representative? (conj {:db/id (:db/id (household/purse town citizen)),
                                :household/market-day day})
         (not representative?) (conj {:db/id (:db/id citizen),
                                      :citizen/market-shopping-day day})))))
+
+(declare leave)
+(declare sale-update)
+
+(defn record-sale
+  [town seller good quantity amount]
+  (if-let [trip (get-in seller [:citizen/market :trip])]
+    (d/db-with town [(sale-update seller good quantity amount)])
+    town))
+
+(defn sale-update
+  [seller good quantity amount]
+  (let [trip (get-in seller [:citizen/market :trip])]
+    (when trip
+      {:db/id (:db/id seller),
+       :citizen/market (assoc (:citizen/market seller)
+                         :trip (-> trip
+                                   (update :sales inc)
+                                   (update-in [:sold good] (fnil + 0) quantity)
+                                   (update :proceeds + amount)))})))
+
+(defn record-buyer-outcome
+  [town buyer good seller outcome time]
+  (let [memory (learning/record-buyer-outcome (:citizen/trade-memory buyer)
+                                              good
+                                              seller
+                                              outcome
+                                              time)
+        trip (get-in buyer [:citizen/market :trip])]
+    (d/db-with town
+               [(cond-> {:db/id (:db/id buyer), :citizen/trade-memory memory}
+                  trip (assoc :citizen/market
+                         (assoc (:citizen/market buyer)
+                           :trip (assoc trip :attempted? true))))])))
+
+(defn finish-trip
+  [town citizen time]
+  (let [citizen (d/entity town (:db/id citizen))
+        trip (get-in citizen [:citizen/market :trip])
+        town (if (and trip (:representative? trip))
+               (d/db-with town
+                          [{:db/id (:db/id citizen),
+                            :citizen/trade-memory (learning/record-trip
+                                                    (:citizen/trade-memory
+                                                      citizen)
+                                                    trip
+                                                    time)}])
+               town)
+        town (if (and trip (:order trip) (not (:attempted? trip)))
+               (record-buyer-outcome town
+                                     (d/entity town (:db/id citizen))
+                                     (:good (:order trip))
+                                     (:seller (:order trip))
+                                     :missed-market
+                                     time)
+               town)]
+    (leave town (d/entity town (:db/id citizen)))))
+
+(defn prefer-market?
+  [citizen time target urgent?]
+  (learning/prefer-market? citizen time target urgent?))
+
+(defn attendance-score [citizen] (learning/attendance-score citizen))
 
 (defn leave
   [town citizen]

@@ -1,0 +1,47 @@
+# Expanded household economy
+
+Keep the eight-person town available for comparisons. A new game will start
+with 40 people in 30 households. Existing saves keep their residents.
+The intermediate settlements have 17, 25 and 35 adults. Keep ordinary
+foraging and simple production available. No guaranteed sales, outside trade,
+spoilage, seasons, credit, migration or general happiness score.
+
+## Implementation steps
+
+1. Stage 0 foundations and the first complete food chain (stage 1).
+   Measure the previous town at e6811ba. Separate recipes, goods and needs,
+   include work displaced by gathering, queued production water, wheat,
+   milling, baking, construction and storage, competition for equipment,
+   recipe costs and household food reserves. Implement deliberate study
+   (PER-41) and learned market attendance (PER-48). Keep the old scenario.
+2. Stage 2. Introduce fishing and remembered replenishment, rope and nets,
+   cooked meals, shared cooking equipment, food variety and durable items.
+   Exercise alternative inputs, household cooking, wear and replacement.
+3. Stage 3. Add pastures and collective flocks, livestock collection, joint
+   products, leather, passive processing, clothing choices, footwear,
+   blankets, candles, observation and learning about useful purchases
+   (PER-54). Verify cost allocation, ownership and conservation.
+4. Stage 4. Add mining, charcoal, iron and tools. Integrate repairs,
+   productivity, construction upgrades and equipment procurement. Make
+   the expanded settlement the new desktop default. Complete inspection,
+   graphics, reporting, save checks and performance comparisons.
+
+Each step includes tests, reloading the development JVM, independent review,
+corrections and a commit. Re-review high and medium fixes. Use small
+scenario tests for individual causal chains and timed replays for integration.
+Leave long-run calibration and the remaining Linear investigations for later.
+
+## Baseline
+
+A separate JVM replayed e6811ba from 06:00 for seven elapsed days with
+the existing demand comparison (one-second steps, seed zero). With the
+workshop foraging fallback removed there were 477 forage batches (119.25
+person-hours), 20 ordinary goods sales, no clearance sales, 30 out-of-stock
+inquiries, one berry sale and four onion sales. Wall time was 400.8 seconds.
+These numbers supersede the earlier pre-fix, zero-food-sales example.
+
+## Stage 1 verification
+
+The seed-zero grain town advanced 15,000 one-second ticks (4h 10m) in
+86.9 seconds in a separate JVM. All 576 town and desktop tests passed
+before the final focused construction and market regression checks.

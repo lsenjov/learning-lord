@@ -184,7 +184,8 @@
                             (map :out (filter #(= :outside (:to %)) doors))
                             (filter #(outside-clear? rooms % %) corners)))]
     {:doors doors,
-     :outside outside,
+     :outside (vec outside),
+     :destinations (atom {}),
      :graph (connect-pairs indoors
                            outside
                            #(when (outside-clear? rooms %1 %2) [%2]))}))
@@ -226,24 +227,61 @@
                   graph
                   outside))))
 
+(defn- paths-to
+  "Compute paths back to a destination from the fixed network."
+  [graph to]
+  (let [queue
+          (java.util.PriorityQueue. 16 (comparator #(< (first %1) (first %2))))]
+    (.add queue [0.0 to []])
+    (loop [best {to 0.0}
+           result {}]
+      (if-let [[cost point path] (.poll queue)]
+        (if (contains? result point)
+          (recur best result)
+          (let [best (reduce (fn [best [next length segment]]
+                               (let [total (+ cost length)]
+                                 (if (< total (get best next ##Inf))
+                                   (do (.add queue
+                                             [total next
+                                              (into (conj path point)
+                                                    (butlast segment))])
+                                       (assoc best next total))
+                                   best)))
+                       best
+                       (graph point))]
+            (recur best (assoc result point [cost (vec (rseq path))]))))
+        result))))
+
+(defn- destination
+  [net rooms to]
+  (let [cache (:destinations net)]
+    (or (get @cache to)
+        (let [paths (paths-to (attach (:graph net) rooms net to) to)]
+          (swap! cache #(assoc (if (>= (count %) 128) {} %) to paths))
+          paths))))
+
 (defn- shortest
-  [graph from to]
-  (loop [pending {from [0.0 []]}
-         seen #{}]
-    (when (seq pending)
-      (let [[point [distance path]] (apply min-key (comp first val) pending)]
-        (if (= point to)
-          path
-          (recur (reduce (fn [costs [next length segment]]
-                           (let [total (+ distance length)]
-                             (if (or (seen next)
-                                     (>= total
-                                         (first (get costs next [##Inf]))))
-                               costs
-                               (assoc costs next [total (into path segment)]))))
-                   (dissoc pending point)
-                   (graph point))
-                 (conj seen point)))))))
+  [net rooms from to]
+  ;; Moving origins can change every second. Reuse only the fixed part
+  ;; of the network and re-evaluate access from the current position.
+  (let [paths (destination net rooms to)]
+    (if-let [entry (get paths from)]
+      (second entry)
+      (let [inside? (or (inside-room rooms from)
+                        (some #(room/interior? (room/outset (:bounds %)) from)
+                              rooms))
+            links (if inside?
+                    (get (attach {} rooms net from) from)
+                    (map (fn [p] [p (distance from p) [p]]) (:outside net)))]
+        (second (reduce (fn [[best-cost :as best] [p length segment]]
+                          (let [[tail-cost path] (paths p)]
+                            (if (and tail-cost
+                                     (< (+ length tail-cost) best-cost)
+                                     (or inside? (outside-clear? rooms from p)))
+                              [(+ length tail-cost) (into segment path)]
+                              best)))
+                  [##Inf nil]
+                  links))))))
 
 (defn- multi-route
   [{:keys [rooms]} from to]
@@ -252,11 +290,7 @@
         b (inside-room rooms to)]
     (or (when (and a (= (:id a) (:id b))) (room/route a from to))
         (when (and (not a) (not b) (outside-clear? rooms from to)) [to])
-        (let [net (network-for rooms)]
-          (-> (:graph net)
-              (attach rooms net from)
-              (attach rooms net to)
-              (shortest from to))))))
+        (let [net (network-for rooms)] (shortest net rooms from to)))))
 
 (defn- compute-route
   [room from to]

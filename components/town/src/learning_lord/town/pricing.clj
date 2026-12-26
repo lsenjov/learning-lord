@@ -20,7 +20,7 @@
         (map (fn [good] [good (baseline good)]))
         (concat (for [[good recipe] production/recipes
                       :when (:tradable? recipe true)]
-                  good)
+                  (production/output good))
                 [:roots :berries])))
 
 (defn seller-floor
@@ -65,7 +65,9 @@
                                0
                                inputs)
                            margin (- (* output-quantity
-                                        (get sell-prices good (baseline good)))
+                                        (get sell-prices
+                                             (production/output good)
+                                             (baseline good)))
                                      other-cost
                                      (* (or labour-hours hours)
                                         production/minimum-hourly-return))]

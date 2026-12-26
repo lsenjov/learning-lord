@@ -1,8 +1,9 @@
 (ns learning-lord.town.skills
-  (:require [datascript.core :as d]
+  (:require [learning-lord.town.industry :as industry]
+            [datascript.core :as d]
             [learning-lord.town.calendar :as calendar]))
 
-(def ^:private professions
+(def ^:private core-skills
   {:farmer [:cultivation :harvesting :irrigation],
    :potter [:clay-digging :pottery],
    :weaver [:spinning :weaving],
@@ -10,6 +11,12 @@
    :domestic [:gathering],
    :woodcutter [:felling :sawing :splitting],
    :carpenter [:woodworking :construction]})
+(def ^:private professions
+  (merge-with into
+              core-skills
+              (into {}
+                    (for [[p rs] (group-by :profession (vals industry/recipes))]
+                      [p (vec (distinct (map :skill rs)))]))))
 
 (def ^:private hour-ms 3600000)
 (defn hours-ms [hours] (Math/round (double (* hours hour-ms))))
@@ -52,22 +59,26 @@
     1))
 
 (def ^:private recipes
-  {:clay :clay-digging,
-   :bowl :pottery,
-   :water-jug :pottery,
-   :thread :spinning,
-   :cloth :weaving,
-   :clothing-block :cutting,
-   :garment :sewing,
-   :gather-firewood :gathering,
-   :firewood :splitting,
-   :logs :felling,
-   :planks :sawing})
+  (merge (into {}
+               (for [[id recipe] industry/recipes
+                     :when (not= :farmer (:profession recipe))]
+                 [id (:skill recipe)]))
+         {:clay :clay-digging,
+          :bowl :pottery,
+          :water-jug :pottery,
+          :thread :spinning,
+          :cloth :weaving,
+          :clothing-block :cutting,
+          :garment :sewing,
+          :gather-firewood :gathering,
+          :firewood :splitting,
+          :logs :felling,
+          :planks :sawing}))
 
 (defn recipe-skill
   [recipe]
   (case recipe
-    (:potatoes :onions :flax) :cultivation
+    (:potatoes :onions :flax :wheat) :cultivation
     :carpentry :woodworking
     (recipes recipe)))
 
@@ -86,7 +97,7 @@
   [citizen good base-hours]
   (if-let [skill (recipes good)]
     (* base-hours (multiplier citizen skill))
-    (if (#{:potatoes :onions :flax} good)
+    (if (#{:potatoes :onions :flax :wheat} good)
       (/ (+ (* 2 (farm-ms citizen :sow))
             (farm-ms citizen :harvest)
             (* 6 (farm-ms citizen :water)))
@@ -346,7 +357,13 @@
                                     active (conj (assoc active
                                                    :pending? true)))))
         learned (records citizen)]
-    (->> (mapcat val professions)
+    (->> (distinct (concat (mapcat val
+                             (if (:town/expansion (d/entity town
+                                                            [:town/id :town]))
+                               professions
+                               core-skills))
+                           (keys learned)
+                           (keys recent)))
          (map
            (fn [skill]
              (let [history (recent skill)]
@@ -363,7 +380,8 @@
                                             :instruction "Instruction - "
                                             :experimentation "Experiment - "
                                             "")
-                                          (labels activity))))
+                                          (or (labels activity)
+                                              (industry/label activity)))))
                            history)))))
          (sort-by (juxt (comp - :experience-ms) :skill))
          vec)))

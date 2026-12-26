@@ -97,7 +97,10 @@
                          time
                          "My current work no longer needs this purchase.")
       (or (if commission
-            (zero? (construction/planks-to-buy town citizen project time))
+            (zero? (get
+                     (construction/materials-to-buy town citizen project time)
+                     good
+                     0))
             (>= held target))
           (and (= :food purpose) (zero? (household/food-needed town citizen)))
           (and (= :clothing purpose)

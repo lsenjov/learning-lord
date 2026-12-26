@@ -55,6 +55,56 @@
                      [:household :bed-order])))
       (is (identical? ordered (commission ordered :alice))))))
 
+(deftest a-multi-material-station-commission-quotes-and-delivers-each-input
+  (let [ready (d/db-with
+                (town/initial-town)
+                [{:household/id :alice,
+                  :household/needs #{:oven},
+                  :household/coins 100000}
+                 {:citizen/id :thomas,
+                  :citizen/inventory
+                    {:roots 8000, :berries 8000, :planks 5, :bricks 8}}])
+        ordered (construction/commission ready (citizen ready :alice) 0)
+        project (:household/order (purse ordered :alice))
+        position (:position project)
+        ordered (d/db-with ordered
+                           [{:citizen/id :thomas, :citizen/position position}])
+        deliver (fn [db good]
+                  (construction/step db
+                                     (citizen db :thomas)
+                                     {:kind :build-object,
+                                      :activity :delivering-material,
+                                      :good good,
+                                      :customer :alice,
+                                      :ordered-ms 0,
+                                      :work-position position}
+                                     1
+                                     1000
+                                     (fn [db _ _ time _] [db time])))
+        planks-delivered (first (deliver ordered :planks))
+        all-delivered (first (deliver planks-delivered :bricks))
+        pile (get-in (d/entity all-delivered [:town/id :town])
+                     [:town/construction-stockpiles position])]
+    (is (= :oven (:kind project)))
+    (let [loaded (d/db-with ordered
+                            [{:citizen/id :thomas,
+                              :citizen/inventory {:bricks 8, :roots 10000}}])]
+      (is (= :delivering-material
+             (:activity (construction/decision loaded
+                                               (citizen loaded :thomas))))))
+    (is (= {:planks 5, :bricks 8}
+           (construction/required-materials ordered project)))
+    (is (= {:planks 0, :bricks 0}
+           (construction/missing-materials ordered
+                                           (citizen ordered :thomas)
+                                           project)))
+    (is (= {:planks 5, :bricks 8} (select-keys pile [:planks :bricks])))
+    (is (not-any? pos?
+                  (vals (construction/missing-materials all-delivered
+                                                        (citizen all-delivered
+                                                                 :thomas)
+                                                        project))))))
+
 (deftest invalid-site-at-completion-preserves-the-final-work-interval
   (let [ready (stocked-carpenter (needs-bed))
         ordered (construction/commission ready (citizen ready :alice) 0)

@@ -1,5 +1,6 @@
 (ns learning-lord.town.household
-  (:require [learning-lord.town.land :as land]
+  (:require [learning-lord.town.industry :as industry]
+            [learning-lord.town.land :as land]
             [datascript.core :as d]
             [learning-lord.town.buildings :as buildings]
             [learning-lord.town.food :as food]
@@ -303,7 +304,7 @@
                     (and last-day (<= 1 (- day last-day) 2))
                       (assoc :household/needs (conj needed kind)))]))))
 
-(def outdoor? #{:sawbench :well :kiln})
+(def outdoor? (into #{:sawbench :well :kiln} industry/stations))
 
 (defn- outdoor-sites
   [town purse]
@@ -404,8 +405,9 @@
                         (dissoc (:household/shortage-counts purse {}) kind),
                       :household/shortages
                         (dissoc (:household/shortages purse {}) kind)}]
-                    (when (#{:loom :well :sawbench :kiln} kind)
-                      (concat (when (#{:loom :sawbench} kind)
+                    (when (or (= kind :loom) (outdoor? kind))
+                      (concat (when (or (industry/stations kind)
+                                        (#{:loom :sawbench} kind))
                                 [[:db/retract (:db/id purse)
                                   :household/workdays]])
                               (for [resident (members town household-id)]
@@ -439,6 +441,8 @@
                :inventory (storage-total town citizen :chest/inventory),
                :costs (storage-total town citizen :chest/costs)}
         (:household/jug? purse) (assoc :water-ml (:household/water-ml purse 0))
+        (:household/production-water purse)
+          (assoc :production-water (:household/production-water purse))
         (:household/bowls purse) (assoc :bowls (:household/bowls purse))
         (:household/bed-order purse) (assoc :bed-order
                                        (:household/bed-order purse))
@@ -569,15 +573,20 @@
                             (:place/position (d/entity town [:place/id home]))))
                 (some (comp together :citizen/position) members))))))))
 
-(defn- eat-from-stocks
-  [stocks needed]
-  (reduce-kv (fn [[stocks needed] index stock]
-               (if (pos? needed)
-                 (let [[stock needed] (food/portion stock needed)]
-                   [(assoc stocks index stock) needed])
-                 (reduced [stocks needed])))
-             [stocks needed]
-             stocks))
+(defn- serve-portion
+  [stocks member]
+  ;; Give whole meals priority across packs before splitting staples.
+  (let [order (sort-by (fn [i] [(not (some #(pos? (get-in stocks [i 0 %] 0))
+                                           (keys industry/meals)))
+                                (not= i member)])
+                       (range (count stocks)))]
+    (reduce (fn [[stocks needed] i]
+              (if (pos? needed)
+                (let [[stock left] (food/portion (stocks i) needed)]
+                  [(assoc stocks i stock) left])
+                (reduced [stocks needed])))
+      [stocks food/meal-kcal]
+      order)))
 
 (defn breakfast-food
   [members]
@@ -587,14 +596,12 @@
                        members)
                (>= (transduce (map pack-kcal) + members)
                    (breakfast-kcal members)))
-      (let [portions (mapv #(food/portion % food/meal-kcal) packs)
-            [stocks served]
-              (reduce (fn [[stocks served] [_ needed]]
-                        (let [[stocks remaining] (eat-from-stocks stocks
-                                                                  needed)]
+      (let [[stocks served]
+              (reduce (fn [[stocks served] i]
+                        (let [[stocks remaining] (serve-portion stocks i)]
                           [stocks (conj served (- food/meal-kcal remaining))]))
-                [(mapv first portions) []]
-                portions)]
+                [packs []]
+                (range (count packs)))]
         {:served served,
          :changes (mapv (fn [citizen [inventory costs]]
                           (cond-> {:db/id (:db/id citizen),
@@ -678,11 +685,17 @@
         home? (= (:fixture/home chest) (:citizen/home citizen))
         extra (- (pack-kcal citizen) food/meal-kcal)]
     (cond (and home? good (pos? (storage-space chest good))) [:store good]
-          (and home? (>= extra 1) (pos? (storage-space chest :roots))) [:deposit
-                                                                        extra]
+          (and home?
+               (>= extra 1)
+               (some #(and (pos? (get (:citizen/inventory citizen) % 0))
+                           (<= (food/kcal-per-unit %) extra)
+                           (pos? (storage-space chest %)))
+                     food/edible))
+            [:deposit extra]
           (and (neg? extra)
-               (pos? (food/carried-kcal (:chest/inventory chest)))
-               (pos? (goods/pack-space citizen :roots)))
+               (some #(and (pos? (get (:chest/inventory chest) % 0))
+                           (pos? (goods/pack-space citizen %)))
+                     food/edible))
             [:withdraw (- extra)])))
 
 (defn at-home?
@@ -747,7 +760,8 @@
   (reduce (fn [[[stock costs :as source] [target-stock target-costs :as target]
                 remaining space] good]
             (let [kcal (food/kcal-per-unit good)
-                  quantity (min space
+                  weight (goods/grams good 1)
+                  quantity (min (quot space weight)
                                 (get stock good 0)
                                 (max 0
                                      (if (= :withdraw direction)
@@ -763,10 +777,10 @@
                                     good
                                     quantity
                                     moved-cost) (- remaining (* quantity kcal))
-                   (- space quantity)])
+                   (- space (* weight quantity))])
                 [source target remaining space])))
     [source target kcal-needed space]
-    [:roots :berries :potatoes :onions]))
+    food/edible))
 
 (defn food-space-after-unloading
   [town citizen]

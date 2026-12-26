@@ -1,6 +1,7 @@
 (ns learning-lord.desktop.cartography
   "The survey uses 100 drawing units per metre inside each architectural plan."
-  (:require [learning-lord.desktop.camera :as camera]
+  (:require [learning-lord.town.industry :as industry]
+            [learning-lord.desktop.camera :as camera]
             [learning-lord.desktop.heraldry :as heraldry]
             [clojure.java.io :as io]
             [learning-lord.town.interface :as town])
@@ -189,6 +190,7 @@
     (.setColor g
                (Color. (case crop
                          :potatoes 0xDDA961
+                         :wheat 0xC99032
                          :onions 0xB8BF73
                          :flax 0x9BAFAC
                          0xE7C58B)))
@@ -288,18 +290,18 @@
       :well (sprite g (@terrain (if has-water? 1 2)) x y size)
       :rock (sprite g (@terrain 3) x y size)
       :sawbench (sprite g (@terrain 4) x y size)
-      :kiln (do (.setColor g (Color. 133 77 48))
-                (.fillRect g
-                           (int (- x (* size 0.55)))
-                           (int (- y (* size 0.4)))
-                           (int (* size 1.1))
-                           (int (* size 0.8)))
-                (.setColor g (Color. 74 45 34))
-                (.drawOval g
-                           (int (- x (* size 0.25)))
-                           (int (- y (* size 0.2)))
-                           (int (* size 0.5))
-                           (int (* size 0.5))))
+      (:kiln :oven) (do (.setColor g (Color. 133 77 48))
+                        (.fillRect g
+                                   (int (- x (* size 0.55)))
+                                   (int (- y (* size 0.4)))
+                                   (int (* size 1.1))
+                                   (int (* size 0.8)))
+                        (.setColor g (Color. 74 45 34))
+                        (.drawOval g
+                                   (int (- x (* size 0.25)))
+                                   (int (- y (* size 0.2)))
+                                   (int (* size 0.5))
+                                   (int (* size 0.5))))
       :clay-deposit (do (.setColor g (Color. 151 99 73))
                         (.fillOval g
                                    (int (- x (* size 0.8)))
@@ -312,17 +314,30 @@
                                    (int (- y (* size 0.35)))
                                    (int (* size 1.6))
                                    (int (* size 0.7))))
-      nil)
+      (when (industry/stations kind)
+        (.setColor g (Color. 168 125 78))
+        (let [r (max 3 (int (* 0.75 scale)))]
+          (.fillRect g (int (- x r)) (int (- y r)) (* 2 r) (* 2 r))
+          (.setColor g ink)
+          (.drawRect g (int (- x r)) (int (- y r)) (* 2 r) (* 2 r))
+          (.drawLine g
+                     (int (- x r))
+                     (int (- y r))
+                     (int (+ x r))
+                     (int (+ y r))))))
     (when (and (>= scale 1)
-               (#{:market-square :forest :well :sawbench :kiln :clay-deposit}
-                kind))
+               (or (and (>= scale 6) (industry/stations kind))
+                   (#{:market-square :forest :well :sawbench :kiln
+                      :clay-deposit}
+                    kind)))
       (let [label (case kind
                     :market-square "Market square"
                     :forest "Woodland"
                     :well (if has-water? "Well" "Dry well")
                     :sawbench "Sawbench"
                     :kiln "Kiln"
-                    :clay-deposit "Clay")]
+                    :clay-deposit "Clay"
+                    (industry/label kind))]
         (.setFont g (Font. Font/SERIF Font/ITALIC 16))
         (.setColor g ink)
         (.drawString

@@ -20,7 +20,8 @@
 
 (defn seller-knows-good?
   [seller good]
-  (or (knowledge/known? seller good)
+  (or (some #(knowledge/known? seller %) (production/methods-by-good good))
+      (knowledge/known? seller good)
       (and (= :farmer (:citizen/profession seller))
            (food/harvest good)
            (knowledge/known? seller :forage))))
@@ -53,18 +54,17 @@
                 (some #(when (= source (:place/id %)) %) stores))
         stock (:chest/inventory store)
         kcal (food/kcal-per-unit good)
-        limit
-          (when (and (or market-time (= :farmer (:citizen/profession seller)))
-                     (pos? kcal))
-            (let [members (homes/members town (:citizen/household seller))
-                  held (+ (reduce +
-                            (map #(food/carried-kcal (:citizen/inventory %))
-                              members))
-                          (reduce +
-                            (map #(food/carried-kcal (:chest/inventory %))
-                              stores)))]
-              (max 0
-                   (quot (- held (* stock-floor-kcal (count members))) kcal))))
+        limit (when (pos? kcal)
+                (let [members (homes/members town (:citizen/household seller))
+                      held (+ (reduce +
+                                (map #(food/carried-kcal (:citizen/inventory %))
+                                  members))
+                              (reduce +
+                                (map #(food/carried-kcal (:chest/inventory %))
+                                  stores)))]
+                  (max 0
+                       (quot (- held (* stock-floor-kcal (count members)))
+                             kcal))))
         n (if (and market-time (committed? town seller good market-time))
             0
             (min (get stock good 0) (or limit Long/MAX_VALUE)))
@@ -188,6 +188,8 @@
         (assoc-in beliefs
           [good seller]
           (cond-> latest
+            (:market? entry) (assoc :market? true)
+            (not (:market? entry)) (dissoc :market?)
             positive? (dissoc :wait-until)
             (and direct? (not positive?)) (assoc :wait-until
                                             (or (:restock-ms entry) ##Inf)))))

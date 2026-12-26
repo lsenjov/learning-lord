@@ -73,6 +73,40 @@
            (get-in (person (sleep refused :alice) :alice)
                    [:citizen/knowledge :garment :state])))))
 
+(deftest an-interrupted-paid-lesson-credits-and-charges-only-time-used
+  (let [db (together)
+        ids (mapv #(:db/id (person db %)) [:alice :edith])
+        arranged (instruction/schedule db
+                                       ids
+                                       300000
+                                       (constantly false)
+                                       (constantly nil))
+        agreed (instruction/finish arranged 330000)
+        interrupted-at
+          (d/db-with
+            agreed
+            [{:citizen/id :alice,
+              :citizen/action (assoc (:citizen/action (person agreed :alice))
+                                :complete-ms 930000),
+              :study/next-ms 930000}
+             {:citizen/id :edith,
+              :citizen/action (assoc (:citizen/action (person agreed :edith))
+                                :complete-ms 930000)}])
+        interrupted (instruction/finish interrupted-at 930000)
+        unchanged (instruction/finish interrupted 930000)
+        consolidated (sleep interrupted :alice)]
+    (is (= 494 (coins interrupted :alice)))
+    (is (= (+ 6 (coins agreed :edith)) (coins interrupted :edith)))
+    (is (= 600000 (knowledge/pending (person interrupted :alice) :garment)))
+    (is (= (coins interrupted :alice) (coins unchanged :alice)))
+    (is (= 600000 (knowledge/pending (person unchanged :alice) :garment)))
+    (is (= 600000
+           (get-in (person consolidated :alice)
+                   [:citizen/knowledge :garment :progress-ms])))
+    (is (= 300000
+           (get-in (person consolidated :alice)
+                   [:citizen/skills :sewing :acquired-ms])))))
+
 (deftest observation-and-experiment-reserve-only-the-pupil
   (let [db (together)
         action {:kind :craft, :good :garment, :complete-ms 2100000}

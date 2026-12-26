@@ -1,24 +1,28 @@
 (ns learning-lord.town.knowledge
-  (:require [datascript.core :as d]))
+  (:require [learning-lord.town.industry :as industry]
+            [datascript.core :as d]))
 
 (def catalogue
-  {:forage ["Foraging" 2],
-   :water ["Fetching drinking water" 2],
-   :potatoes ["Growing potatoes" 24],
-   :onions ["Growing onions" 24],
-   :flax ["Growing flax" 24],
-   :clay ["Digging clay" 8],
-   :bowl ["Making bowls" 80],
-   :water-jug ["Making water jugs" 80],
-   :thread ["Spinning thread" 16],
-   :cloth ["Weaving cloth" 40],
-   :clothing-block ["Cutting clothing blocks" 16],
-   :garment ["Sewing garments" 32],
-   :gather-firewood ["Gathering firewood" 2],
-   :firewood ["Splitting firewood" 8],
-   :logs ["Felling trees" 16],
-   :planks ["Sawing planks" 16],
-   :carpentry ["Carpentry and construction" 120]})
+  (merge (into {}
+               (for [[id {:keys [hours]}] industry/recipes]
+                 [id [(industry/label id) (max 8 (long (* hours 16)))]]))
+         {:forage ["Foraging" 2],
+          :water ["Fetching drinking water" 2],
+          :potatoes ["Growing potatoes" 24],
+          :onions ["Growing onions" 24],
+          :flax ["Growing flax" 24],
+          :clay ["Digging clay" 8],
+          :bowl ["Making bowls" 80],
+          :water-jug ["Making water jugs" 80],
+          :thread ["Spinning thread" 16],
+          :cloth ["Weaving cloth" 40],
+          :clothing-block ["Cutting clothing blocks" 16],
+          :garment ["Sewing garments" 32],
+          :gather-firewood ["Gathering firewood" 2],
+          :firewood ["Splitting firewood" 8],
+          :logs ["Felling trees" 16],
+          :planks ["Sawing planks" 16],
+          :carpentry ["Carpentry and construction" 120]}))
 
 (def ^:private backgrounds
   {:farmer [:potatoes :onions :flax],
@@ -32,6 +36,10 @@
   [profession]
   (zipmap (concat [:forage :water :gather-firewood] (backgrounds profession))
           (repeat {:state :known, :source :background})))
+
+(defn trained
+  [stage profession]
+  (merge (initial profession) (industry/training stage profession)))
 
 (defn records
   [citizen]

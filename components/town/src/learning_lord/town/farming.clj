@@ -11,7 +11,7 @@
 (def load-ms (* 24 hour-ms))
 (def maturity-ms (* 72 hour-ms))
 
-(def yields {:potatoes 3000, :onions 6000, :flax 1000})
+(def yields {:potatoes 3000, :onions 6000, :flax 1000, :wheat 1600})
 
 (defn sections
   [owner [x y]]

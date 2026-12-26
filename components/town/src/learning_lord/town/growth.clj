@@ -2,7 +2,8 @@
   (:require [datascript.core :as d]
             [learning-lord.town.land :as land]
             [learning-lord.town.household :as household]
-            [learning-lord.town.buildings :as buildings]))
+            [learning-lord.town.buildings :as buildings]
+            [learning-lord.town.production :as production]))
 
 (defn- choose-sites
   [town owner occupied sites amount]
@@ -99,32 +100,34 @@
         days (vec (take-last 7 (conj (:household/workdays purse []) today)))
         totals (apply merge-with + {} (mapcat vals days))
         work (reduce + (vals totals))
-        reason (when (and (= 7 (count days))
-                          (not-any? #{:loom :sawbench}
-                                    (:household/needs purse)))
-                 (some #(when (> (* 5 (get totals % 0)) work) %)
-                       [:field :loom :sawbench]))
+        station-kinds (into #{}
+                            (map #(get-in production/recipes [% :workstation]))
+                            production/workstation-recipes)
+        candidates
+          (into [:field] (remove (set (:household/needs purse))) station-kinds)
+        reason (when (= 7 (count days))
+                 (some #(when (> (* 5 (get totals % 0)) work) %) candidates))
         town (d/db-with town
                         (cons {:db/id (:db/id purse), :household/workdays days}
                               (for [c members]
                                 [:db/retract (:db/id c) :citizen/capacity])))]
-    (case reason
-      :field
-        (let [farmer (apply max-key
-                       (fn [c]
-                         (reduce +
-                           (map #(get-in % [(:citizen/id c) :field] 0) days)))
-                       members)
-              larger (add-fields town [farmer] 4)]
-          (if (identical? larger town)
-            town
-            (d/db-with larger
-                       [[:db/retract (:db/id purse) :household/workdays]])))
-      (:loom :sawbench) (d/db-with town
-                                   [[:db/add (:db/id purse) :household/needs
-                                     (conj (:household/needs purse #{})
-                                           reason)]])
-      town)))
+    (cond (= :field reason)
+            (let [farmer (apply max-key
+                           (fn [c]
+                             (reduce +
+                               (map #(get-in % [(:citizen/id c) :field] 0)
+                                 days)))
+                           members)
+                  larger (add-fields town [farmer] 4)]
+              (if (identical? larger town)
+                town
+                (d/db-with larger
+                           [[:db/retract (:db/id purse) :household/workdays]])))
+          (station-kinds reason)
+            (d/db-with town
+                       [[:db/add (:db/id purse) :household/needs
+                         (conj (:household/needs purse #{}) reason)]])
+          :else town)))
 
 (defn finish-day
   [town time]

@@ -1,5 +1,6 @@
 (ns learning-lord.town.simulation
   (:require
+    [learning-lord.town.production :as production]
     [learning-lord.town.availability :as availability]
     [learning-lord.town.gathering :as gathering]
     [learning-lord.town.demand-sales :as sales]
@@ -356,7 +357,7 @@
 
 (defn- farm-job
   [town citizen time provision?]
-  (when (and (some #(knowledge/known? citizen %) [:flax :onions :potatoes])
+  (when (and (some #(knowledge/known? citizen %) (keys farming/yields))
              (farming/could-produce-job? (:citizen/fields citizen) time))
     (let [position (:citizen/position citizen)
           room (household/room-geometry town)
@@ -717,7 +718,7 @@
   (let [citizen (d/entity town e)
         duration (case (:kind v)
                    :drink water/drink-ms
-                   :water-run water/jug-ms
+                   (:water-run :work-water) water/jug-ms
                    :farm (skills/farm-ms citizen :water))
         db (update-citizen town
                            citizen
@@ -746,9 +747,10 @@
                            [[:db/retract id :citizen/action]
                             [:db/add id :citizen/hydration
                              [full-water-ml complete-ms]]])
-         :water-run (update-citizen town
-                                    citizen
-                                    {:citizen/action (assoc next-action
+         (:work-water :water-run) (update-citizen town
+                                                  citizen
+                                                  {:citizen/action
+                                                     (assoc next-action
                                                        :stage :full
                                                        :position home)})
          :farm (update-citizen town
@@ -870,11 +872,11 @@
         finish #(d/db-with % [[:db/retract id :citizen/action]])
         stop (min close-ms (next-decision town citizen time end))]
     (cond (or (>= time close-ms) (not (free-for-market? town citizen time)))
-            [(finish (market/leave town citizen)) time]
+            [(finish (market/finish-trip town citizen time)) time]
           (not= position (:citizen/position citizen))
             (let [[moved until] (move-towards town citizen position time stop)]
               (if (and (< time stop) (identical? town moved))
-                [(finish (market/leave town citizen)) time]
+                [(finish (market/finish-trip town citizen time)) time]
                 [moved until]))
           (< time (or complete-ms open-ms))
             [(update-citizen town citizen {:citizen/activity :at-market})
@@ -907,7 +909,8 @@
                                         :citizen/action
                                           (assoc (market/wait-action time)
                                             :started-ms time)}) time]
-                    :else [(finish (market/leave town citizen)) time])))))
+                    :else [(finish (market/finish-trip town citizen time))
+                           time])))))
 
 (defn- market-trade-step
   [town buyer action time end]
@@ -926,7 +929,8 @@
       [(cond-> (-> town
                    (trade/cancel-inquiry buyer action until)
                    (d/db-with [[:db/retract (:db/id buyer) :citizen/action]]))
-         (not (free-for-market? town buyer until)) (market/leave buyer))
+         (not (free-for-market? town buyer until)) (market/finish-trip buyer
+                                                                       until))
        until])))
 
 (defn- jug-step
@@ -938,7 +942,8 @@
                                     (assoc action
                                       :stage stage
                                       :position point)])]
-    (cond (not (:household/jug? purse)) [(d/db-with town [clear]) time]
+    (cond (and (= :water-run (:kind action)) (not (:household/jug? purse)))
+            [(d/db-with town [clear]) time]
           (not= position (:citizen/position citizen))
             (let [[db until] (move-towards town citizen position time end)]
               [(if (and (< time end) (identical? db town))
@@ -947,11 +952,16 @@
           (= stage :collect)
             [(d/db-with town [(next-leg :fill (:position well))]) time]
           (= stage :fill) [(join-well town citizen action time) time]
-          :else [(d/db-with town
-                            (cond-> [clear]
-                              (= stage :full) (conj [:db/add (:db/id purse)
-                                                     :household/water-ml
-                                                     water/capacity]))) time])))
+          :else [(d/db-with
+                   town
+                   (cond-> [clear]
+                     (and (= stage :full) (= :work-water (:kind action)))
+                       (conj [:db/add (:db/id purse) :household/production-water
+                              (+ (:household/production-water purse 0)
+                                 (:load action))])
+                     (and (= stage :full) (= :water-run (:kind action)))
+                       (conj [:db/add (:db/id purse) :household/water-ml
+                              water/capacity]))) time])))
 
 (defn- farm-step
   [town citizen
@@ -1198,7 +1208,7 @@
                 (and fetch (= :materials (report/purchase-kind fetch))))
           :travel
           :personal)
-      (:buying-planks :work-travel) :travel
+      (:buying-planks :buying-material :work-travel) :travel
       :personal)))
 
 (defn- track-time
@@ -1210,7 +1220,7 @@
                        (:citizen/household citizen)
                        (or fields?
                            (some #(knowledge/known? citizen %)
-                                 [:cloth :planks :bowl :water-jug])))
+                                 production/workstation-recipes)))
         managed-work? (and capacity? (household/managed? town citizen))
         blocked-reason
           (when (and capacity?
@@ -1232,13 +1242,14 @@
                town)]
     (cond-> town
       (knowledge/known? citizen :carpentry)
-        (workload/record-time citizen
-                              start
-                              end
-                              (case activity
-                                (:build-bed :build-object :buying-planks) :busy
-                                :idle :idle
-                                :personal))
+        (workload/record-time
+          citizen
+          start
+          end
+          (case activity
+            (:build-bed :build-object :buying-planks :buying-material) :busy
+            :idle :idle
+            :personal))
       managed-work? (growth/record-time
                       citizen
                       start
@@ -1328,16 +1339,17 @@
                       (market-trade-step town citizen action time end)
                     :market (market-step town citizen action time end)
                     :draw (draw-step town citizen action end)
-                    :experiment-trip (instruction/approach
-                                       town
-                                       citizen
-                                       action
-                                       time
-                                       end
-                                       move-towards
-                                       urgent?
-                                       economy/craft-location)
-                    :water-run (jug-step town citizen action time end)
+                    (:experiment-trip :study-trip) (instruction/approach
+                                                     town
+                                                     citizen
+                                                     action
+                                                     time
+                                                     end
+                                                     move-towards
+                                                     urgent?
+                                                     economy/craft-location)
+                    (:water-run :work-water)
+                      (jug-step town citizen action time end)
                     :study [town end]
                     :breakfast (breakfast-step town citizen action time end)
                     :farm (farm-step town citizen action time end)
@@ -1350,10 +1362,20 @@
                     :household-stock
                       (if (= position (:position action))
                         [(if (or (:commission action)
-                                 (and (= :planks (:fetch action))
-                                      (construction/assigned-order town
-                                                                   citizen)))
-                           (construction/fetch-planks town citizen action time)
+                                 (and (:fetch action)
+                                      (when-let [order
+                                                   (construction/assigned-order
+                                                     town
+                                                     citizen)]
+                                        (contains?
+                                          (construction/required-materials
+                                            town
+                                            order)
+                                          (:fetch action)))))
+                           (construction/fetch-materials town
+                                                         citizen
+                                                         action
+                                                         time)
                            (household/transfer town citizen action)) time]
                         (let [[moved until] (move-towards town
                                                           citizen
@@ -1494,7 +1516,7 @@
                        town)
                 town (if (= :market (:kind target))
                        town
-                       (market/leave town citizen))
+                       (market/finish-trip town citizen time))
                 town (planning/start town citizen activity target time)
                 tx (when (seq problems)
                      (mapcat
@@ -1542,7 +1564,7 @@
                          (market/depart town citizen target time))
                        time
                        (conj instant-actions :market))
-              (#{:farm :trade :dress :craft :install-ware :water-run
+              (#{:farm :trade :dress :craft :install-ware :water-run :work-water
                  :household-stock :build-bed :build-object}
                (:kind target))
                 (recur (update-citizen town

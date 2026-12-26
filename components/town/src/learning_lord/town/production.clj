@@ -1,64 +1,74 @@
 (ns learning-lord.town.production
-  (:require [learning-lord.town.knowledge :as knowledge]
+  (:require [learning-lord.town.industry :as industry]
+            [learning-lord.town.knowledge :as knowledge]
             [learning-lord.town.skills :as skills]
             [learning-lord.town.food :as food]
             [learning-lord.town.goods :as goods]))
 
 (def recipes
-  {:potatoes {:inputs {}, :quantity 3000, :hours 7/2, :profession :farmer},
-   :onions {:inputs {}, :quantity 6000, :hours 7/2, :profession :farmer},
-   :flax {:inputs {}, :quantity 1000, :hours 7/2, :profession :farmer},
-   :clay {:inputs {},
-          :quantity 5000,
-          :hours 1,
-          :profession :potter,
-          :workstation :clay-deposit},
-   :bowl {:inputs {:clay 2000, :firewood 1},
-          :quantity 4,
-          :hours 2,
-          :profession :potter,
-          :workstation :kiln},
-   :water-jug {:inputs {:clay 3000, :firewood 1},
-               :quantity 2,
-               :hours 2,
-               :profession :potter,
-               :workstation :kiln},
-   :thread {:inputs {:flax 200}, :quantity 5, :hours 1, :profession :weaver},
-   :gather-firewood {:inputs {},
-                     :output :firewood,
-                     :quantity 1,
-                     :hours 1/3,
-                     :profession :domestic,
-                     :workstation :forest,
-                     :tradable? false},
-   :firewood
-     {:inputs {:logs 1}, :quantity 10, :hours 1, :profession :woodcutter},
-   :logs {:inputs {},
-          :quantity 1,
-          :hours 1/4,
-          :profession :woodcutter,
-          :workstation :forest,
-          :tradable? false},
-   :planks {:inputs {:logs 1},
-            :quantity 2,
+  (merge
+    industry/recipes
+    {:potatoes {:inputs {}, :quantity 3000, :hours 7/2, :profession :farmer},
+     :onions {:inputs {}, :quantity 6000, :hours 7/2, :profession :farmer},
+     :flax {:inputs {}, :quantity 1000, :hours 7/2, :profession :farmer},
+     :clay {:inputs {},
+            :quantity 5000,
+            :hours 1,
+            :profession :potter,
+            :workstation :clay-deposit},
+     :bowl {:inputs {:clay 2000, :firewood 1},
+            :quantity 4,
+            :hours 2,
+            :profession :potter,
+            :workstation :kiln},
+     :water-jug {:inputs {:clay 3000, :firewood 1},
+                 :quantity 2,
+                 :hours 2,
+                 :profession :potter,
+                 :workstation :kiln},
+     :thread {:inputs {:flax 200}, :quantity 5, :hours 1, :profession :weaver},
+     :gather-firewood {:inputs {},
+                       :output :firewood,
+                       :quantity 1,
+                       :hours 1/3,
+                       :profession :domestic,
+                       :workstation :forest,
+                       :tradable? false},
+     :firewood
+       {:inputs {:logs 1}, :quantity 10, :hours 1, :profession :woodcutter},
+     :logs {:inputs {},
+            :quantity 1,
             :hours 1/4,
             :profession :woodcutter,
-            :workstation :sawbench},
-   :cloth {:inputs {:thread 6},
-           :quantity 2,
-           :hours 1,
-           :profession :weaver,
-           :workstation :loom},
-   :clothing-block {:inputs {:cloth 1, :thread 1},
-                    :quantity 1,
-                    :hours 1,
-                    :profession :tailor},
-   :garment {:inputs {:clothing-block 6, :thread 1},
-             :quantity 1,
+            :workstation :forest,
+            :tradable? false},
+     :planks {:inputs {:logs 1},
+              :quantity 2,
+              :hours 1/4,
+              :profession :woodcutter,
+              :workstation :sawbench},
+     :cloth {:inputs {:thread 6},
+             :quantity 2,
              :hours 1,
-             :profession :tailor}})
+             :profession :weaver,
+             :workstation :loom},
+     :clothing-block {:inputs {:cloth 1, :thread 1},
+                      :quantity 1,
+                      :hours 1,
+                      :profession :tailor},
+     :garment {:inputs {:clothing-block 6, :thread 1},
+               :quantity 1,
+               :hours 1,
+               :profession :tailor}}))
 
 (defn output [recipe] (:output (recipes recipe) recipe))
+
+(def methods-by-good (group-by output (sort (keys recipes))))
+(def workstation-recipes
+  (vec (for [[id {:keys [workstation]}] recipes
+             :when (and workstation
+                        (not (#{:forest :clay-deposit} workstation)))]
+         id)))
 
 (def minimum-hourly-return 20)
 
@@ -99,7 +109,7 @@
                           (input-cost inventory costs buy-prices input amount)))
                      0
                      inputs)]
-    (/ (- (* quantity (get sell-prices good 0)) input-value)
+    (/ (- (* quantity (get sell-prices (output good) 0)) input-value)
        (+ (good-hours citizen good) extra-hours))))
 
 (defn- demand-priority
@@ -141,7 +151,7 @@
             :let [crop? (= :farmer profession)
                   extra (if crop? extra-hours 0)
                   held (get (if crop? (:expected context inventory) inventory)
-                            good
+                            (output good)
                             0)
                   home-food? (and crop?
                                   (< held (get-in context [:needs good] 0))
@@ -158,7 +168,8 @@
                                         buy-prices
                                         sell-prices
                                         extra))
-                  result (score context good held rate)]
+                  result (some-> (score context (output good) held rate)
+                                 (assoc 3 good))]
             :when result]
         result))))
 
@@ -338,7 +349,8 @@
                                      (* quantity (get buy-prices input 0))))
                                 0
                                 missing)
-                   [carry kept] (forecast carry good (:quantity recipe))
+                   [carry kept]
+                     (forecast carry (output good) (:quantity recipe))
                    [stock basis] (if (pos? kept)
                                    (complete-job stock
                                                  basis
@@ -352,7 +364,7 @@
                                    [stock basis])]
                (recur stock
                       carry
-                      (conj started good)
+                      (conj started (output good))
                       basis
                       hours
                       (conj plan

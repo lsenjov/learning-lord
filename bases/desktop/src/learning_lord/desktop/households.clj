@@ -151,6 +151,8 @@
       (lines (map #(str "Needs a " (name %)) (remove #{:bed} needs)))
       (lines (map order-text (distinct (keep identity [order bed-order]))))
       (heading "Shared stock")
+      (when-let [ml (:production-water house)]
+        (line (str "Workshop water " ml " ml")))
       (when water-ml (line (str "Water jug: " water-ml " ml")))
       (when bowls (line (str "Bowls: " bowls)))
       (lines (inventory-lines inventory))

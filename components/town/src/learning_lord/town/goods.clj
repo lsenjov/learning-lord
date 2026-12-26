@@ -1,4 +1,5 @@
-(ns learning-lord.town.goods)
+(ns learning-lord.town.goods
+  (:require [learning-lord.town.industry :as industry]))
 
 (defn stock-cost
   [inventory costs good quantity]
@@ -27,21 +28,22 @@
 (defn clothing-due? [wear-until time] (>= time (or wear-until 0)))
 
 (def grams
-  {:roots 1,
-   :berries 1,
-   :potatoes 1,
-   :onions 1,
-   :flax 1,
-   :thread 40,
-   :cloth 120,
-   :clothing-block 160,
-   :garment 1000,
-   :clay 1,
-   :bowl 500,
-   :water-jug 1500,
-   :firewood 2000,
-   :logs 20000,
-   :planks 9000})
+  (merge industry/grams
+         {:roots 1,
+          :berries 1,
+          :potatoes 1,
+          :onions 1,
+          :flax 1,
+          :thread 40,
+          :cloth 120,
+          :clothing-block 160,
+          :garment 1000,
+          :clay 1,
+          :bowl 500,
+          :water-jug 1500,
+          :firewood 2000,
+          :logs 20000,
+          :planks 9000}))
 
 (def capacity {:chest 100000, :wardrobe 150000, :pack 25000})
 

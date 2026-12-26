@@ -29,25 +29,28 @@
                              :when (production/recipes goal)]
                          [goal
                           (if (= goal :bowl) (- target installed) target)]))
-        planks (reduce +
-                 (for [member members
-                       :when (knowledge/known? member :carpentry)
-                       :let [order (construction/assigned-order town member)]
-                       :when order]
-                   (construction/required-planks town order)))
+        materials (reduce (partial merge-with +)
+                    {}
+                    (for [member members
+                          :when (knowledge/known? member :carpentry)
+                          :let [order (construction/assigned-order town member)]
+                          :when order]
+                      (construction/required-materials town order)))
         needs (cond-> {:garment garments}
                 (:household/home purse) (assoc :bowl
                                           (- (count members) installed)
                                             :water-jug
                                           (if (:household/jug? purse) 0 1)))]
-    {:needs (merge-with max needs promises {:planks planks}),
+    {:needs (merge-with max needs promises materials),
      :materials (into #{}
                       (keep #(when (and (= :material (:task %))
                                         (= (:citizen/id citizen)
                                            (:requester %)))
                                (:goal %)))
                       active),
-     :committed (cond-> (set (keys promises)) (pos? planks) (conj :planks))}))
+     :committed (into (set (keys promises))
+                      (keep (fn [[g n]] (when (pos? n) g)))
+                      materials)}))
 
 (defn- food-targets
   [stock market members]

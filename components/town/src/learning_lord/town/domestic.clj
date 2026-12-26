@@ -107,9 +107,8 @@
     (if (zero? missing)
       [next]
       (concat (when-let [purchase (buy context next good missing)] [purchase])
-              (manufacture context next good missing)
-              (when (= :firewood good)
-                (manufacture context next :gather-firewood missing))
+              (mapcat #(manufacture context next % missing)
+                (production/methods-by-good good))
               ;; A shortage of one input need not force purchase of the
               ;; whole lot.
               (when (and (> missing 1)

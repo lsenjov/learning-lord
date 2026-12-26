@@ -1,11 +1,15 @@
 (ns learning-lord.town.food
-  (:require [learning-lord.town.goods :as stock]))
+  (:require [learning-lord.town.industry :as industry]
+            [learning-lord.town.goods :as stock]))
 
 (def ^:private goods
   {:roots {:grams-per-unit 1, :kcal-per-gram 1},
    :berries {:grams-per-unit 1, :kcal-per-gram 1/2},
    :potatoes {:grams-per-unit 1, :kcal-per-gram 4/5},
    :onions {:grams-per-unit 1, :kcal-per-gram 2/5}})
+
+(def staples [:roots :berries :potatoes :onions])
+(def edible (into (vec (sort (keys industry/meals))) staples))
 
 (def harvest {:roots 50, :berries 50})
 (def batch-ms (* 15 60 1000))
@@ -22,13 +26,15 @@
 (defn kcal-per-unit
   [good]
   (let [{:keys [grams-per-unit kcal-per-gram]} (goods good)]
-    (if grams-per-unit (* grams-per-unit kcal-per-gram) 0)))
+    (if grams-per-unit
+      (* grams-per-unit kcal-per-gram)
+      (industry/meals good 0))))
 
 (defn carried-kcal
   [inventory]
   (transduce (map (fn [good] (* (get inventory good 0) (kcal-per-unit good))))
              +
-             (keys goods)))
+             edible))
 
 (defn replenish [deadline kcal] (+ deadline (long (* kcal ms-per-kcal))))
 
@@ -44,7 +50,7 @@
                   [[inventory costs] (- needed (* eaten kcal))])
                 [source needed])))
     [source kcal-needed]
-    [:roots :berries :potatoes :onions]))
+    edible))
 
 (defn eat-while-hungry
   "Settle hunger in portions of up to 600 kcal at the same decision."

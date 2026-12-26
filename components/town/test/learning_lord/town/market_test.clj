@@ -95,6 +95,80 @@
     (is (nil? (:citizen/market (person (sim/advance thirsty 999) :edith))))
     (is (empty? (trade/ledger after)))))
 
+(deftest personal-market-trip-outcomes-guide-buyers-and-sellers
+  (let [initial (sim/initial-town)
+        seller-target {:kind :market,
+                       :position (:place/position market/square),
+                       :representative? true}
+        seller-trip
+          (market/depart initial (person initial :edith) seller-target open)
+        seller-trip (d/db-with seller-trip
+                               [{:citizen/id :edith,
+                                 :citizen/market
+                                   (assoc (:citizen/market (person seller-trip
+                                                                   :edith))
+                                     :trip {:started-ms open,
+                                            :sales 0,
+                                            :proceeds 0,
+                                            :sold {},
+                                            :load {:cloth 1},
+                                            :representative? true})}])
+        seller-trip (d/db-with seller-trip
+                               [{:citizen/id :edith,
+                                 :citizen/position (:place/position
+                                                     market/square)}])
+        sold (market/record-sale seller-trip
+                                 (person seller-trip :edith)
+                                 :cloth
+                                 1
+                                 24)
+        finished (market/finish-trip sold (person sold :edith) (+ open 60000))
+        attendance (get-in (person finished :edith)
+                           [:citizen/trade-memory :market :attendance])
+        buyer (person initial :alice)
+        order {:kind :trade, :good :cloth, :seller :joan, :wanted 1}
+        market-buyer (d/db-with
+                       initial
+                       [{:citizen/id :alice,
+                         :citizen/trade-memory
+                           {:market {:goods {:cloth {:purchase 2,
+                                                     :missed-market 1,
+                                                     :suppliers
+                                                       {:joan {:purchase 2,
+                                                               :last {:time-ms
+                                                                        0}}},
+                                                     :last {:time-ms 0}}}}}}])
+        visiting (market/shopping-trip market-buyer
+                                       (person market-buyer :alice)
+                                       (- open 300000)
+                                       order)
+        no-evidence (market/shopping-trip initial buyer (- open 300000) order)]
+    (is (= 1 (:trips attendance)))
+    (is (= 1 (:sales attendance)))
+    (is (= 24 (:proceeds attendance)))
+    (is (= 0 (:unsold attendance)))
+    (is (= {} (get-in attendance [:last :unsold])))
+    (is (false? (get-in attendance [:last :unsold?])))
+    (is (= order (:order visiting)))
+    (is (nil? no-evidence))))
+
+(deftest a-market-order-that-finds-nobody-is-remembered-as-a-miss
+  (let [initial (sim/initial-town)
+        target {:kind :market,
+                :position (:place/position market/square),
+                :order {:kind :trade, :good :cloth, :seller :joan, :wanted 1}}
+        trip
+          (market/depart initial (person initial :alice) target (* 7 3600000))
+        ended (market/finish-trip trip (person trip :alice) open)]
+    (is (= 1
+           (get-in (person ended :alice)
+                   [:citizen/trade-memory :market :goods :cloth
+                    :missed-market])))
+    (is (= :missed-market
+           (get-in (person ended :alice)
+                   [:citizen/trade-memory :market :goods :cloth :last
+                    :outcome])))))
+
 (defn- with-stall
   [db id good n]
   (let [chest (first (homes/stores db (person db id)))]

@@ -16,6 +16,11 @@
             [learning-lord.town.trade :as trade]
             [learning-lord.town.workload :as workload]))
 
+(def stations
+  #{:mill :hand-mill :oven :drying-rack :hearth :ropewalk :sheep-pen
+    :butchers-block :tanning-vat :shoemakers-bench :candle-bench :charcoal-mound
+    :furnace :forge :improved-loom :improved-sawbench :kiln :water-barrel})
+
 (def ^:private projects
   {:bed {:planks 2, :hours 2},
    :table {:planks 3, :hours 3},
@@ -26,7 +31,27 @@
    :sawbench {:planks 6, :hours 5, :outdoor? true},
    :extension {:planks 8, :hours 6},
    :building {:planks 12, :hours 8},
-   :well {:planks 8, :hours 8, :outdoor? true}})
+   :well {:planks 8, :hours 8, :outdoor? true},
+   :mill {:materials {:planks 4}, :hours 3, :outdoor? true},
+   :hand-mill {:materials {:planks 2}, :hours 2, :outdoor? true},
+   :oven {:materials {:planks 5, :bricks 8}, :hours 6, :outdoor? true},
+   :drying-rack {:materials {:planks 3, :rope 1}, :hours 3, :outdoor? true},
+   :hearth {:materials {:bricks 4}, :hours 4, :outdoor? true},
+   :ropewalk {:materials {:planks 4}, :hours 4, :outdoor? true},
+   :sheep-pen {:materials {:planks 8, :rope 2}, :hours 6, :outdoor? true},
+   :butchers-block {:materials {:planks 3}, :hours 3, :outdoor? true},
+   :tanning-vat {:materials {:planks 4, :bricks 3}, :hours 5, :outdoor? true},
+   :shoemakers-bench {:materials {:planks 4}, :hours 3, :outdoor? true},
+   :candle-bench {:materials {:planks 3}, :hours 3, :outdoor? true},
+   :charcoal-mound {:materials {:planks 4}, :hours 3, :outdoor? true},
+   :furnace {:materials {:stone 8, :planks 4}, :hours 8, :outdoor? true},
+   :forge {:materials {:stone 8, :planks 4}, :hours 8, :outdoor? true},
+   :improved-loom
+     {:materials {:planks 6, :rope 2, :nails 4}, :hours 7, :outdoor? true},
+   :improved-sawbench
+     {:materials {:planks 8, :nails 4}, :hours 7, :outdoor? true},
+   :kiln {:materials {:stone 8, :planks 2}, :hours 7, :outdoor? true},
+   :water-barrel {:materials {:planks 3}, :hours 3, :outdoor? true}})
 (def ^:private plank-cost (pricing/baseline :planks))
 (def ^:private retry-ms 60000)
 
@@ -54,10 +79,22 @@
 
 (defn- quotation
   [carpenter kind]
-  (let [{:keys [planks hours]} (projects kind)
-        materials (long (Math/ceil (double (material-cost carpenter planks))))]
-    {:asking (+ materials (* hours (workload/hourly-rate carpenter))),
-     :minimum (+ materials
+  (let [{:keys [planks materials hours]} (projects kind)
+        materials (or materials {:planks planks})
+        cost (reduce-kv
+               (fn [total good quantity]
+                 (+ total
+                    (if (= good :planks)
+                      (material-cost carpenter quantity)
+                      (* quantity
+                         (or (trade/remembered-price carpenter :buy good)
+                             (trade/latest-asking-price carpenter good)
+                             (pricing/baseline good))))))
+               0
+               materials)
+        materials-cost (long (Math/ceil (double cost)))]
+    {:asking (+ materials-cost (* hours (workload/hourly-rate carpenter))),
+     :minimum (+ materials-cost
                  (* (/ (project-ms carpenter kind) 3600000)
                     production/minimum-hourly-return))}))
 
@@ -65,10 +102,16 @@
 
 (defn- customer-limit
   [purse budget need kind]
-  (let [{:keys [planks hours]} (projects kind)
+  (let [{:keys [planks hours materials]} (projects kind)
+        materials (or materials {:planks planks})
         extra-days (max 0 (- (household/shortage-days purse need) 2))
         labour (* hours pricing/baseline-hourly-return)
-        value (+ (* planks plank-cost) labour (* extra-days 1/20 labour))]
+        value (+ (reduce-kv (fn [total good quantity]
+                              (+ total (* quantity (pricing/baseline good))))
+                            0
+                            materials)
+                 labour
+                 (* extra-days 1/20 labour))]
     (long (min budget value))))
 
 (defn- negotiate
@@ -105,19 +148,34 @@
         :let [purse (d/entity town e)]]
     (assoc (order purse) :customer (:household/id purse))))
 
-(defn required-planks
+(defn- project-materials
+  [kind]
+  (let [{:keys [materials planks]} (projects kind)]
+    (or materials (when planks {:planks planks}) {})))
+
+(defn required-materials
   [town {:keys [kind position]}]
-  (max 0
-       (- (:planks (projects kind))
-          (get-in (d/entity town [:town/id :town])
-                  [:town/construction-stockpiles position :planks]
-                  0))))
+  (let [pile (get-in (d/entity town [:town/id :town])
+                     [:town/construction-stockpiles position]
+                     {})]
+    (into {}
+          (for [[good quantity] (project-materials kind)]
+            [good (max 0 (- quantity (get pile good 0)))]))))
+
+(defn required-planks
+  [town project]
+  (get (required-materials town project) :planks 0))
+
+(defn missing-materials
+  [town carpenter project]
+  (into {}
+        (for [[good quantity] (required-materials town project)]
+          [good
+           (max 0 (- quantity (get (:citizen/inventory carpenter) good 0)))])))
 
 (defn missing-planks
   [town carpenter project]
-  (max 0
-       (- (required-planks town project)
-          (get (:citizen/inventory carpenter) :planks 0))))
+  (get (missing-materials town carpenter project) :planks 0))
 
 (defn assigned-order
   [town carpenter]
@@ -133,7 +191,7 @@
   [town position pile]
   (let [entity (d/entity town [:town/id :town])
         piles (:town/construction-stockpiles entity {})
-        piles (if (pos? (:planks pile 0))
+        piles (if (some pos? (vals (dissoc pile :cost :costs)))
                 (assoc piles position pile)
                 (dissoc piles position))]
     (d/db-with town
@@ -147,16 +205,16 @@
       (max 0 (- held (required-planks town project)))
       held)))
 
-(defn- plank-allocation
-  [town carpenter project time]
+(defn- material-allocation
+  [town carpenter project time good]
   ;; Each carpenter keeps their own load. Earlier commissions have first
-  ;; claim on both stored and incoming planks.
+  ;; claim on both stored and incoming materials.
   (let [members (household/members town (:citizen/household carpenter))
         supply (supply/forecast town carpenter members time)
         priority (juxt :ordered-ms :carpenter)
         load (fn [member]
-               (+ (get (:citizen/inventory member) :planks 0)
-                  (get-in supply [:incoming (:db/id member) :planks] 0)))
+               (+ (get (:citizen/inventory member) good 0)
+                  (get-in supply [:incoming (:db/id member) good] 0)))
         others (for [member members
                      :when (not= (:db/id member) (:db/id carpenter))
                      :let [order (assigned-order town member)]
@@ -167,39 +225,55 @@
                         :when (or (nil? (:ordered-ms project))
                                   (neg? (compare (priority order)
                                                  (priority project))))]
-                    (max 0 (- (required-planks town order) (load member)))))
+                    (max 0
+                         (- (get (required-materials town order) good 0)
+                            (load member)))))
         reserved (reduce +
                    (for [[member order] others]
-                     (min (required-planks town order) (load member))))
-        stored (get (household/storage-total town carpenter :chest/inventory)
-                    :planks
-                    0)
+                     (min (get (required-materials town order) good 0)
+                          (load member))))
+        stored
+          (get (household/storage-total town carpenter :chest/inventory) good 0)
         available (max 0
-                       (- (get-in supply [:tomorrow :planks] 0)
+                       (- (get-in supply [:tomorrow good] 0)
                           reserved
                           (load carpenter)
                           earlier))
-        missing (max 0 (- (required-planks town project) (load carpenter)))]
+        missing (max 0
+                     (- (get (required-materials town project) good 0)
+                        (load carpenter)))]
     {:buy (max 0 (- missing available)),
      :fetch (min missing (max 0 (- stored earlier)))}))
 
+(defn materials-to-buy
+  [town carpenter project time]
+  (into {}
+        (for [good (keys (project-materials (:kind project)))
+              :let [buy
+                      (:buy
+                        (material-allocation town carpenter project time good))]
+              :when (pos? buy)]
+          [good buy])))
+
 (defn planks-to-buy
   [town carpenter project time]
-  (:buy (plank-allocation town carpenter project time)))
+  (get (materials-to-buy town carpenter project time) :planks 0))
 
 (defn- can-source?
   [town carpenter project]
-  (let [missing (planks-to-buy town
-                               carpenter
-                               project
-                               (:town/time-ms (d/entity town [:town/id :town])
-                                              0))]
-    (or (zero? missing)
-        (let [purse (d/entity town
-                              [:household/id (:citizen/household carpenter)])]
-          (and (not (:plank-order-failed? (:citizen/trade-memory carpenter)))
-               (>= (:household/coins purse 0)
-                   (* missing (expected-plank-price carpenter))))))))
+  (let [missing (materials-to-buy
+                  town
+                  carpenter
+                  project
+                  (:town/time-ms (d/entity town [:town/id :town]) 0))
+        purse (d/entity town [:household/id (:citizen/household carpenter)])]
+    (or (empty? missing)
+        (and (not (:plank-order-failed? (:citizen/trade-memory carpenter)))
+             (>= (:household/coins purse 0)
+                 (reduce-kv (fn [total good quantity]
+                              (+ total (* quantity (pricing/baseline good))))
+                            0
+                            missing))))))
 
 (defn- space-project
   [town purse need]
@@ -286,94 +360,137 @@
 (defn- sourcing?
   [town carpenter {:keys [customer kind], :as project}]
   (let [purse (d/entity town [:household/id customer])]
-    (and (pos? (missing-planks town carpenter project))
+    (and (some pos? (vals (missing-materials town carpenter project)))
          (needed? purse project)
          (valid-site? town purse project)
          (can-source? town carpenter project))))
 
-(defn plank-purchase
+(defn material-purchase
   [town carpenter time coins]
   (when-let [{:keys [customer object ordered-ms kind], :as project}
                (assigned-order town carpenter)]
     (when (and (>= time ordered-ms) (sourcing? town carpenter project))
-      (let [{missing :buy, available :fetch}
-              (plank-allocation town carpenter project time)
-            carried (get (:citizen/inventory carpenter) :planks 0)
-            pile (site-pile town (:position project))
-            load-capacity (goods/pack-space carpenter :planks)
-            fetch-quantity (min available load-capacity)]
-        (cond
-          (zero? load-capacity) (household/unload-food town carpenter)
-          (pos? fetch-quantity)
-            (some-> (household/fetch town carpenter :planks fetch-quantity)
-                    (assoc :commission object))
-          (zero? missing) nil
-          :else
-            (let [held-cost (+ (material-cost carpenter carried) (:cost pile 0))
-                  ;; Price surprises reduce earnings on the agreed job.
-                  budget (min coins
-                              (- (:quoted-net project (:coins project))
-                                 held-cost))]
-              (if-let [action
-                         (trade/decision town carpenter time :planks missing)]
-                (assoc action
-                  :activity :buying-planks
-                  :commission object
-                  :customer customer
-                  :unit-price-limit (/ budget missing))
-                {:activity :explore-commerce,
-                 :purpose :buying-planks,
-                 :questions
-                   [{:type :supplier,
-                     :good :planks,
-                     :cause
-                       {:kind :no-supplier,
-                        :purpose :commission,
-                        :commission object,
-                        :wanted missing,
-                        :time-ms time,
-                        :text
-                          "Could not find anyone who can supply planks for the commissioned project."}}]})))))))
+      (when-let [[good {missing :buy, available :fetch}]
+                   (first (keep (fn [good]
+                                  (let [allocation (material-allocation
+                                                     town
+                                                     carpenter
+                                                     project
+                                                     time
+                                                     good)]
+                                    (when (or (pos? (:buy allocation))
+                                              (pos? (:fetch allocation)))
+                                      [good allocation])))
+                                (keys (project-materials kind))))]
+        (let [carried (get (:citizen/inventory carpenter) good 0)
+              pile (site-pile town (:position project))
+              load-capacity (goods/pack-space carpenter good)
+              fetch-quantity (min available load-capacity)]
+          (cond
+            (zero? load-capacity) (household/unload-food town carpenter)
+            (pos? fetch-quantity)
+              (some-> (household/fetch town carpenter good fetch-quantity)
+                      (assoc :commission object))
+            (zero? missing) nil
+            :else
+              (let [price (or (trade/remembered-price carpenter :buy good)
+                              (trade/latest-asking-price carpenter good)
+                              (pricing/baseline good))
+                    held-cost (+ (* carried price)
+                                 (get-in
+                                   pile
+                                   [:costs good]
+                                   (if (= good :planks) (:cost pile 0) 0)))
+                    ;; Price surprises reduce earnings on the agreed job.
+                    budget (min coins
+                                (- (:quoted-net project (:coins project))
+                                   held-cost))]
+                (if-let [action
+                           (trade/decision town carpenter time good missing)]
+                  (assoc action
+                    :activity
+                      (if (= good :planks) :buying-planks :buying-material)
+                    :commission object
+                    :customer customer
+                    :good good
+                    :unit-price-limit (/ budget missing))
+                  {:activity :explore-commerce,
+                   :purpose
+                     (if (= good :planks) :buying-planks :buying-material),
+                   :questions
+                     [{:type :supplier,
+                       :good good,
+                       :cause
+                         {:kind :no-supplier,
+                          :purpose :commission,
+                          :commission object,
+                          :wanted missing,
+                          :time-ms time,
+                          :text
+                            "Could not find anyone who can supply this construction material."}}]}))))))))
+
+(def plank-purchase material-purchase)
+
+(defn- carried-material
+  [town citizen project]
+  (some (fn [[good quantity]]
+          (when (and (pos? quantity)
+                     (pos? (get (:citizen/inventory citizen) good 0)))
+            good))
+        (required-materials town project)))
 
 (defn decision
   [town citizen]
   (when (knowledge/known? citizen :carpentry)
     (when-let [{:keys [customer kind ordered-ms], :as project}
                  (assigned-order town citizen)]
-      (when (or (not (sourcing? town citizen project))
-                (and (pos? (get (:citizen/inventory citizen) :planks 0))
-                     (zero? (goods/pack-space citizen :planks))))
-        {:kind (if (= kind :bed) :build-bed :build-object),
-         :activity (if (and (sourcing? town citizen project)
-                            (pos? (get (:citizen/inventory citizen) :planks 0)))
-                     :delivering-planks
-                     (case kind
-                       :bed :building-bed
-                       :extension :extending-home
-                       :building :constructing-building
-                       :building-object)),
-         :ordered-ms ordered-ms,
-         :customer customer}))))
+      (let [source? (sourcing? town citizen project)
+            delivery (when (and source?
+                                (some (fn [[good quantity]]
+                                        (and (pos? quantity)
+                                             (zero? (goods/pack-space citizen
+                                                                      good))))
+                                      (missing-materials town citizen project)))
+                       (carried-material town citizen project))]
+        (when (or (not source?) delivery)
+          {:kind (if (= kind :bed) :build-bed :build-object),
+           :activity (if delivery
+                       :delivering-material
+                       (case kind
+                         :bed :building-bed
+                         :extension :extending-home
+                         :building :constructing-building
+                         :building-object)),
+           :ordered-ms ordered-ms,
+           :customer customer})))))
 
 (defn- clear-action
   [carpenter]
   [:db/retract (:db/id carpenter) :citizen/action])
 
-(defn fetch-planks
+(defn fetch-materials
   [town carpenter action time]
   (let [order (assigned-order town carpenter)
+        good (or (:fetch action) (:good action) :planks)
         quantity (when (and order
                             (or (nil? (:commission action))
                                 (= (:commission action) (:object order))))
-                   (:fetch (plank-allocation town carpenter order time)))]
+                   (:fetch
+                     (material-allocation town carpenter order time good)))]
     (if (pos? (or quantity 0))
-      (household/transfer town carpenter (update action :quantity min quantity))
+      (household/transfer town
+                          carpenter
+                          (-> action
+                              (assoc :good good)
+                              (update :quantity min quantity)))
       (d/db-with town [(clear-action carpenter)]))))
+
+(def fetch-planks fetch-materials)
 
 (defn- close-questions
   [carpenter order status time]
   (let [reason (if (= status :resolved)
-                 "I had enough planks to finish the work."
+                 "I had enough materials to finish the work."
                  "The commission was cancelled.")]
     (mapcat #(when (= (:object order) (:commission (peek (:question/causes %))))
                (questions/close % status time reason))
@@ -391,15 +508,18 @@
   ([town carpenter action time end]
    (step-purchase town carpenter action time end nil))
   ([town carpenter
-    {:keys [commission customer wanted unit-price-limit], :as action} time end
-    estimate]
+    {:keys [commission customer wanted unit-price-limit good], :as action} time
+    end estimate]
    (let [purse (when customer (d/entity town [:household/id customer]))
          {:keys [kind], :as project} (order purse)
          interrupted #(trade/cancel-inquiry town carpenter action time)]
      (cond (or (not project)
                (not= commission (:object project))
                (not= (:citizen/id carpenter) (:carpenter project))
-               (not= wanted (planks-to-buy town carpenter project time)))
+               (not= wanted
+                     (get (materials-to-buy town carpenter project time)
+                          (or good :planks)
+                          0)))
              [(d/db-with (interrupted) [(clear-action carpenter)]) time]
            (not (and (needed? purse project) (valid-site? town purse project)))
              (cancel (interrupted) carpenter purse kind project time)
@@ -435,7 +555,7 @@
                     (assigned-order town carpenter))]
     (let [purse (d/entity town [:household/id customer])]
       (and (<= ordered-ms time)
-           (zero? (missing-planks town carpenter order))
+           (not-any? pos? (vals (missing-materials town carpenter order)))
            (needed? purse order)
            (valid-site? town purse order)
            (when-let [point (work-position town kind position)]
@@ -447,21 +567,38 @@
   [town carpenter purse kind {:keys [object position coins shell], :as order}
    time]
   (let [payee (d/entity town [:household/id (:citizen/household carpenter)])
-        {:keys [planks]} (projects kind)
+        materials (project-materials kind)
         pile (site-pile town position)
-        from-pile (min planks (:planks pile 0))
-        from-pack (- planks from-pile)
-        [inventory costs] (goods/remove-stock (:citizen/inventory carpenter)
-                                              (:citizen/costs carpenter {})
-                                              :planks
-                                              from-pack)
-        pile-left (- (:planks pile 0) from-pile)
-        pile-cost-left (if (pos? pile-left)
-                         (* (:cost pile 0) (/ pile-left (:planks pile)))
-                         0)
+        initial-costs (cond-> (:costs pile {})
+                        (and (pos? (:planks pile 0))
+                             (not (contains? (:costs pile {}) :planks)))
+                          (assoc :planks (:cost pile 0)))
+        [inventory costs remaining-pile remaining-costs]
+          (reduce-kv
+            (fn [[inventory costs remaining-pile remaining-costs] good quantity]
+              (let [from-pile (min quantity (get pile good 0))
+                    from-pack (- quantity from-pile)
+                    [inventory costs]
+                      (goods/remove-stock inventory costs good from-pack)
+                    left (- (get pile good 0) from-pile)
+                    spent (get-in pile
+                                  [:costs good]
+                                  (if (= good :planks) (:cost pile 0) 0))
+                    left-cost
+                      (if (pos? left) (* spent (/ left (get pile good))) 0)]
+                [inventory costs
+                 (if (pos? left)
+                   (assoc remaining-pile good left)
+                   (dissoc remaining-pile good))
+                 (if (pos? left)
+                   (assoc remaining-costs good left-cost)
+                   (dissoc remaining-costs good))]))
+            [(:citizen/inventory carpenter) (:citizen/costs carpenter {})
+             (dissoc pile :cost :costs) initial-costs]
+            materials)
         town (set-site-pile town
                             position
-                            {:planks pile-left, :cost pile-cost-left})
+                            (assoc remaining-pile :costs remaining-costs))
         [town net] (tax/collect-revenue town carpenter coins)
         attribute (order-attribute kind)]
     (d/db-with
@@ -486,13 +623,15 @@
   (let [purse (d/entity town [:household/id customer])
         {:keys [ordered-ms position kind shell], :as order} (order purse)
         work-target (:work-position action)
-        delivering? (= :delivering-planks (:activity action))]
+        delivering? (#{:delivering-planks :delivering-material}
+                     (:activity action))]
     (cond
       (not= (:citizen/id carpenter) (:carpenter order))
         [(d/db-with town [(clear-action carpenter)]) time]
       (< time ordered-ms) [town (min ordered-ms end)]
       (or (not (needed? purse order))
-          (and (not delivering?) (pos? (missing-planks town carpenter order))))
+          (and (not delivering?)
+               (some pos? (vals (missing-materials town carpenter order)))))
         (cancel town carpenter purse kind order time)
       (and complete-ms (> complete-ms end)) [town end]
       (and complete-ms (not (valid-site? town purse order)))
@@ -527,21 +666,28 @@
                                         (assoc action :work-position target)))
                        next-time]))
                 :else
-                  (let [inventory (:citizen/inventory carpenter {})
+                  (let [good (or (:good action)
+                                 (when (= :delivering-planks (:activity action))
+                                   :planks)
+                                 (carried-material town carpenter order))
+                        inventory (:citizen/inventory carpenter {})
                         costs (:citizen/costs carpenter {})
-                        quantity (min (get inventory :planks 0)
-                                      (max 0
-                                           (- (:planks (projects kind))
-                                              (:planks (site-pile town position)
-                                                       0))))
+                        quantity (min
+                                   (get inventory good 0)
+                                   (get (required-materials town order) good 0))
                         [inventory costs cost]
-                          (goods/remove-stock inventory costs :planks quantity)
+                          (goods/remove-stock inventory costs good quantity)
                         pile (site-pile town position)
-                        next (set-site-pile town
-                                            position
-                                            {:planks (+ (:planks pile 0)
-                                                        quantity),
-                                             :cost (+ (:cost pile 0) cost)})]
+                        old-quantity (get pile good 0)
+                        old-cost (get-in pile
+                                         [:costs good]
+                                         (if (= good :planks) (:cost pile 0) 0))
+                        next (set-site-pile
+                               town
+                               position
+                               (-> pile
+                                   (assoc good (+ old-quantity quantity))
+                                   (assoc-in [:costs good] (+ old-cost cost))))]
                     [(d/db-with next
                                 [{:db/id (:db/id carpenter),
                                   :citizen/inventory inventory,

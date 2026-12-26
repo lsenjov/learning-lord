@@ -27,6 +27,7 @@
 (def add-bed household/add-bed)
 (def add-object household/add-object)
 (def initial-town simulation/initial-town)
+(def expanded-town settlement/expanded)
 (def time-ms simulation/time-ms)
 (def clock-minute simulation/clock-minute)
 (def civil-time-ms simulation/civil-time-ms)

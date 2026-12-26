@@ -9,6 +9,7 @@
             [learning-lord.town.knowledge :as knowledge]
             [learning-lord.town.memory :as memory]
             [learning-lord.town.market :as market]
+            [learning-lord.town.market-learning :as market-learning]
             [learning-lord.town.navigation :as navigation]
             [learning-lord.town.pricing :as pricing]
             [learning-lord.town.production :as production]
@@ -416,8 +417,18 @@
                       buyer
                       (d/entity town [:citizen/id seller])
                       action
-                      (ledger-entry buyer seller action time :cancelled)))]
-      (availability/record db-after (d/entity db-after (tempids "purchase"))))
+                      (ledger-entry buyer seller action time :cancelled)))
+          purchase (d/entity db-after (tempids "purchase"))
+          db-after (if (:market? action)
+                     (market/record-buyer-outcome db-after
+                                                  (d/entity db-after
+                                                            (:db/id buyer))
+                                                  (:good action)
+                                                  seller
+                                                  :cancelled
+                                                  time)
+                     db-after)]
+      (availability/record db-after purchase))
     town))
 
 (defn- settle-trade
@@ -470,10 +481,15 @@
         deal {:good good, :quantity quantity, :coins amount, :time-ms time}
         sold-out? (and sale? (= quantity (:total source)))
         contact? (and seller (not= :lost-contact outcome))
+        result (if (and (= :accepted outcome) (not sale?))
+                 :unavailable-at-settlement
+                 outcome)
         buyer-memory
           (cond-> (if contact?
                     (remember buyer seller)
                     (:citizen/trade-memory buyer {}))
+            (:market? action)
+              (market-learning/record-buyer-outcome good seller-id result time)
             quote (assoc-in [:quotes [seller-id good]] quote)
             (and (:commission action) (#{:unaffordable :rejected} outcome))
               (assoc :plank-order-failed? true)
@@ -509,25 +525,27 @@
                               :quantity 1}
                              deal)
                       :materials (materials seller good))))
-        result (if (and (= :accepted outcome) (not sale?))
-                 :unavailable-at-settlement
-                 outcome)
         entry (cond-> (ledger-entry buyer seller-id action time result)
                 sale? (assoc :coins
                         amount :sold-out?
                         sold-out?)
                 (and sale? clearance?) (assoc :clearance? true))
-        transaction (into
-                      (cond-> [[:db/retract (:db/id buyer) :citizen/action]
-                               {:db/id (:db/id buyer),
-                                :citizen/trade-memory buyer-memory}]
-                        contact? (conj {:db/id (:db/id seller),
-                                        :citizen/trade-memory seller-memory}))
-                      ;; Losing contact during an introduction is logged,
-                      ;; but neither party has discussed a trade yet.
-                      (if (= :introduction (:inquiry action))
-                        [{:trade/entry entry}]
-                        (experience/transaction buyer seller action entry)))]
+        transaction
+          (into (cond-> [[:db/retract (:db/id buyer) :citizen/action]
+                         {:db/id (:db/id buyer),
+                          :citizen/trade-memory buyer-memory}]
+                  (and (:market? action) (get-in buyer [:citizen/market :trip]))
+                    (conj {:db/id (:db/id buyer),
+                           :citizen/market (assoc-in (:citizen/market buyer)
+                                             [:trip :attempted?]
+                                             true)})
+                  contact? (conj {:db/id (:db/id seller),
+                                  :citizen/trade-memory seller-memory}))
+                ;; Losing contact during an introduction is logged,
+                ;; but neither party has discussed a trade yet.
+                (if (= :introduction (:inquiry action))
+                  [{:trade/entry entry}]
+                  (experience/transaction buyer seller action entry)))]
     (if sale?
       (let [[town net] (tax/collect-revenue town seller amount)
             held (get (inventory buyer) good 0)
@@ -573,18 +591,21 @@
                                    {:db/id (:db/id seller),
                                     :citizen/inventory seller-stock,
                                     :citizen/costs seller-costs}])]
-        (d/with town
-                (into transaction
-                      (concat
-                        transfers
-                        (when (not= (:db/id buyer-purse) (:db/id seller-purse))
-                          [(report/payment buyer-purse
-                                           {(report/purchase-kind
-                                              (or (:domestic action) good))
-                                              (- amount)})
-                           (report/payment seller-purse
-                                           {:sales amount,
-                                            :revenue-tax (- net amount)})])))))
+        (let [payments (when (not= (:db/id buyer-purse) (:db/id seller-purse))
+                         [(report/payment buyer-purse
+                                          {(report/purchase-kind
+                                             (or (:domestic action) good))
+                                             (- amount)})
+                          (report/payment seller-purse
+                                          {:sales amount,
+                                           :revenue-tax (- net amount)})])
+              sale-update (when (:market? action)
+                            (market/sale-update seller good quantity amount))]
+          (d/with town
+                  (into transaction
+                        (concat transfers
+                                payments
+                                (when sale-update [sale-update]))))))
       (d/with town transaction))))
 
 (defn- close-trade

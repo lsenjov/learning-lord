@@ -1,5 +1,6 @@
 (ns learning-lord.town.settlement
-  (:require [learning-lord.town.world :as world]
+  (:require [learning-lord.town.industry :as industry]
+            [learning-lord.town.world :as world]
             [learning-lord.town.knowledge :as knowledge]
             [learning-lord.town.skills :as skills]
             [learning-lord.town.personality :as personality]
@@ -13,7 +14,8 @@
 
 (def max-members 100)
 
-(def professions [:farmer :weaver :woodcutter :carpenter :tailor :potter])
+(def professions
+  [:farmer :weaver :woodcutter :carpenter :tailor :potter :miller :baker])
 
 (defn- next-id
   [town]
@@ -62,8 +64,8 @@
       (throw (ex-info (str "No " (name kind) " site fits within this grant")
                       {})))))
 
-(defn settle
-  [town rect profession member-count]
+(defn- establish
+  [town rect profession member-count names stage]
   (when-not (and (some #{profession} professions)
                  (pos-int? member-count)
                  (<= member-count max-members))
@@ -72,16 +74,19 @@
   (when-not (land/free? town rect)
     (throw (ex-info "Settlement needs ungranted land within the town"
                     {:rect rect})))
-  (let [owner (next-id town)
+  (let [owner (or (first names) (next-id town))
         home (keyword (str (name owner) "-home"))
         town (-> town
-                 (d/db-with [{:household/id owner, :household/coins 3000}])
+                 (d/db-with [{:household/id owner,
+                              :household/coins
+                                (if names (* 10000 member-count) 3000)}])
                  (land/grant owner rect))
         center (or (home-site town owner rect profession)
                    (throw (ex-info "No clear home site fits within this grant"
                                    {})))
-        ids (mapv #(keyword (str (name owner) "-" (inc %)))
-              (range member-count))
+        ids (or names
+                (mapv #(keyword (str (name owner) "-" (inc %)))
+                  (range member-count)))
         base (d/db-with town
                         (concat [{:place/id home,
                                   :place/kind :home,
@@ -102,6 +107,9 @@
                (= :woodcutter profession) (add-station owner :sawbench)
                (= :potter profession) (world/with-clay)
                (= :potter profession) (add-station owner :kiln))
+        base (reduce #(add-station %1 owner %2)
+               base
+               (industry/equipment profession))
         base (if (= :farmer profession)
                (let [result (growth/add-fields
                               base
@@ -113,20 +121,67 @@
                             {:farmers member-count, :fields-per-farmer 12})))
                  result)
                base)]
-    (d/db-with base
-               (for [id ids
-                     :let [person (d/entity base [:citizen/id id])]]
-                 (let [discovery (sim/sight base center person)
-                       discovery (if (= :potter profession)
-                                   (update discovery
-                                           :citizen/discovered-places assoc
-                                           :clay-deposit
-                                             {:id :clay-deposit,
-                                              :kind :clay-deposit,
-                                              :position (:place/position
-                                                          (d/entity
-                                                            base
-                                                            [:place/id
-                                                             :clay-deposit]))})
-                                   discovery)]
-                   (assoc discovery :db/id (:db/id person)))))))
+    (d/db-with
+      base
+      (for [id ids
+            :let [person (d/entity base [:citizen/id id])]]
+        (let [discovery (sim/sight base center person)
+              discovery (if (= :potter profession)
+                          (update discovery
+                                  :citizen/discovered-places assoc
+                                  :clay-deposit
+                                    {:id :clay-deposit,
+                                     :kind :clay-deposit,
+                                     :position (:place/position
+                                                 (d/entity base
+                                                           [:place/id
+                                                            :clay-deposit]))})
+                          discovery)]
+          (assoc discovery
+            :db/id (:db/id person)
+            :citizen/knowledge (knowledge/trained stage profession)))))))
+
+(defn settle
+  [town rect profession member-count]
+  (establish town rect profession member-count nil 4))
+
+(def households
+  [[1 :farmer [:margaret :walter] [340 295]]
+   [1 :farmer [:geoffrey :isabel] [700 255]] [1 :potter [:beatrice] [550 648]]
+   [1 :miller [:ralph] [660 456]] [1 :baker [:matilda :simon] [476 510]]
+   [1 :baker [:alan] [642 526]]])
+
+(defn- plot
+  [profession [x y]]
+  (let [size (if (= :farmer profession) 80 26)] [x y (+ x size) (+ y size)]))
+
+(defn expanded
+  ([stage] (expanded stage 0))
+  ([stage seed]
+   (let [town (sim/initial-town :households seed)
+         town (d/db-with town
+                         (concat
+                           [{:town/id :town, :town/expansion stage}
+                            {:place/id :north-well,
+                             :place/kind :well,
+                             :well/has-water? true,
+                             :place/position [506.0 352.0]}
+                            {:place/id :east-well,
+                             :place/kind :well,
+                             :well/has-water? true,
+                             :place/position [752.0 566.0]}]
+                           (for [{:keys [e v]}
+                                   (d/datoms town :aevt :citizen/profession)]
+                             {:db/id e,
+                              :citizen/knowledge (knowledge/trained stage v)})))
+         town (reduce (fn [db [level p names xy]]
+                        (if (<= level stage)
+                          (establish db (plot p xy) p (count names) names stage)
+                          db))
+                town
+                households)]
+     (d/db-with town
+                (for [{:keys [e]} (d/datoms town :aevt :citizen/id)
+                      :let [person (d/entity town e)]]
+                  (assoc (sim/sight town (:citizen/position person) person)
+                    :db/id e))))))
