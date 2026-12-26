@@ -31,7 +31,8 @@
 (defn- manufacture
   [{:keys [citizen available? rate], :as context} state good amount]
   (when-let [{:keys [inputs quantity]} (production/recipes good)]
-    (when (and (not= :farmer (:profession (production/recipes good)))
+    (when (and (not= good :sheep)
+               (not= :farmer (:profession (production/recipes good)))
                (knowledge/known? citizen good)
                (available? good))
       (when-let [[n carry output] (batches context
@@ -108,7 +109,8 @@
       [next]
       (concat (when-let [purchase (buy context next good missing)] [purchase])
               (mapcat #(manufacture context next % missing)
-                (production/methods-by-good good))
+                (filter #(= good (production/output %))
+                  (production/methods-by-good good)))
               ;; A shortage of one input need not force purchase of the
               ;; whole lot.
               (when (and (> missing 1)

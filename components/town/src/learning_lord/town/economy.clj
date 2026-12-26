@@ -1,5 +1,8 @@
 (ns learning-lord.town.economy
-  (:require [learning-lord.town.industry :as industry]
+  (:require [learning-lord.town.benefits :as benefits]
+            [learning-lord.town.flock :as flock]
+            [learning-lord.town.supply :as supply]
+            [learning-lord.town.industry :as industry]
             [learning-lord.town.equipment :as equipment]
             [learning-lord.town.resources :as resources]
             [learning-lord.town.availability :as availability]
@@ -326,7 +329,7 @@
   [citizen good]
   (let [{:keys [inputs quantity]} (production/recipes good)]
     (<= (+ (goods/weight (:citizen/inventory citizen {}))
-           (* quantity (goods/grams (production/output good) 1)))
+           (goods/weight (production/outputs good)))
         (+ (goods/capacity :pack) (goods/weight inputs)))))
 
 (defn- craft-site
@@ -639,12 +642,14 @@
 
 (defn- workstation-busy?
   [town citizen workstation]
-  (some (fn [{other-id :e, action :v}]
-          (and (not= other-id (:db/id citizen))
-               (= workstation (:workstation action))
-               (:complete-ms action)
-               (exclusive? (:workstation (production/recipes (:good action))))))
-        (d/datoms town :aevt :citizen/action)))
+  (or (:place/batch (d/entity town [:place/id workstation]))
+      (some (fn [{other-id :e, action :v}]
+              (and (not= other-id (:db/id citizen))
+                   (= workstation (:workstation action))
+                   (:complete-ms action)
+                   (exclusive? (:workstation (production/recipes (:good
+                                                                   action))))))
+            (d/datoms town :aevt :citizen/action))))
 
 (defn- workstation-job
   ([town citizen good activity]
@@ -667,6 +672,9 @@
                  :when (and fixture
                             (= position (:place/position fixture))
                             (usable-workstation? citizen fixture workstation)
+                            (or (not= kind :sheep-pen)
+                                (and (:flock/state fixture)
+                                     (flock/ready? fixture time good)))
                             (or (not available?)
                                 (not (workstation-busy? town citizen id))))
                  :let [approach
@@ -735,8 +743,7 @@
         log-hours (when (pos? share)
                     (/ (production/good-hours citizen :logs) share))
         hours (+ (production/good-hours citizen good) (or log-hours 0))
-        revenue (* (:quantity (production/recipes good))
-                   (get (proceeds town citizen [good]) good))]
+        revenue (production/proceeds good (proceeds town citizen [good :bark]))]
     (when (and (knowledge/known? citizen good)
                (or (pos? (get inventory :logs 0))
                    (and log-hours (knowledge/known? citizen :logs)))
@@ -847,7 +854,7 @@
 (defn restock-estimate
   "Estimate the next saleable batch from the seller's household plans."
   [town seller good time]
-  (when (production/recipes good)
+  (when (seq (production/methods-by-good good))
     (let [members (household/members town (:citizen/household seller))
           batches (if (farming/yields good)
                     (farming/expected-harvests town members time)
@@ -856,14 +863,17 @@
                                   (:citizen/action member)]
                           :when (and (= :craft kind)
                                      complete-ms
-                                     (= good (production/output recipe)))]
-                      [complete-ms member good
-                       (:quantity (production/recipes recipe))]))]
+                                     (get (production/outputs recipe) good))]
+                      [(+ complete-ms
+                          (* 3600000
+                             (:passive-hours (production/recipes recipe) 0)))
+                       member good (get (production/outputs recipe) good)]))]
       (first-surplus
         town
         seller
         good
         (concat batches
+                (filter #(= good (nth % 2)) (supply/passive-output town seller))
                 (when-not (= :craft (:kind (:citizen/action seller)))
                   (when-let [intended (intended-batch town seller good time)]
                     [intended])))))))
@@ -915,6 +925,7 @@
       (for [good goods
             :when (and
                     (knowledge/known? citizen good)
+                    (not= :sheep-pen (:workstation (production/recipes good)))
                     (if-let [tool (:requires (production/recipes good))]
                       (equipment/active town citizen tool)
                       true)
@@ -1013,8 +1024,8 @@
                   due? (goods/clothing-due? (:citizen/clothing-until-ms other)
                                             time)]
               (or
-                (when (and due? (zero? (get accessible :garment 0)))
-                  (deliver :garment 1 [-1 0 0 :garment]))
+                (when (and due? (zero? (goods/clothing-count accessible)))
+                  (some #(deliver % 1 [-1 0 0 %]) goods/garments))
                 (when (knowledge/known? other :carpentry)
                   (when-let [project (construction/assigned-order town other)]
                     (let [stored (household/storage-total town
@@ -1069,14 +1080,77 @@
         timber
         workshop)))
 
+(def garments goods/garments)
+
+(defn- clothing-options
+  [town citizen]
+  (let [owned (household/stock town citizen)
+        days #(second (equipment/life %))]
+    (sort-by
+      (fn [good] [(cond (pos? (get (:citizen/inventory citizen) good 0)) 0
+                        (pos? (get owned good 0)) 1
+                        :else 2) (/ (personal-limit citizen good) (days good))
+                  good])
+      (filter #(or (= % :garment)
+                   (pos? (get owned % 0))
+                   (knowledge/known? citizen %)
+                   (some (fn [other] (contains? (:goods other) %))
+                         (vals (get-in citizen
+                                       [:citizen/trade-memory :people])))
+                   (>= (:town/expansion (d/entity town [:town/id :town]) 0) 3))
+        garments))))
+
 (defn clothing-action
   [town citizen time]
   (when (goods/clothing-due? (:citizen/clothing-until-ms citizen) time)
-    (if (pos? (get (:citizen/inventory citizen) :garment 0))
-      {:kind :dress, :activity :dressing}
-      (or (fetch town citizen :garment 1)
-          (when (plans/available? citizen :garment time)
-            (domestic-action town citizen time :garment 1))))))
+    (some (fn [good]
+            (if (pos? (get (:citizen/inventory citizen) good 0))
+              {:kind :dress, :good good, :activity :dressing}
+              (or (fetch town citizen good 1)
+                  (when (plans/available? citizen good time)
+                    (domestic-action town citizen time good 1)))))
+          (clothing-options town citizen))))
+
+(defn- improvement
+  [town citizen time]
+  (when (seq (:citizen/benefits citizen))
+    (let [purse (household/purse town citizen)
+          wage (max (domestic/hourly-value town citizen)
+                    production/minimum-hourly-return)
+          footwear? (or (equipment/active town citizen :boots)
+                        (equipment/active town citizen :shoes))]
+      (some
+        (fn [good]
+          (when (and (production/recipes good)
+                     (not (equipment/active town citizen good))
+                     (case good
+                       (:boots :shoes) (not footwear?)
+                       :candle (and (zero? (:household/candles purse 0))
+                                    (<= (:household/lit-until-ms purse 0) time))
+                       :blanket (pos? (:citizen/floor-sleep-nights citizen 0))
+                       false)
+                     (let [price (personal-limit citizen good)]
+                       (and (< (* 2 price) (:household/coins purse 0))
+                            (benefits/worthwhile? citizen good price wage))))
+            (when-let [a (:action (ware-choice town citizen time good 1))]
+              (assoc a :improvement good))))
+        [:boots :shoes :blanket :candle]))))
+
+(defn- install
+  [town citizen good]
+  (if (= :candle good)
+    (let [[stock costs] (goods/remove-stock (:citizen/inventory citizen)
+                                            (:citizen/costs citizen {})
+                                            good
+                                            1)
+          h (household/purse town citizen)]
+      (d/db-with town
+                 [{:db/id (:db/id citizen),
+                   :citizen/inventory stock,
+                   :citizen/costs costs}
+                  {:db/id (:db/id h),
+                   :household/candles (inc (:household/candles h 0))}]))
+    (equipment/equip town citizen good)))
 
 (defn- prepare-food
   [town citizen time]
@@ -1090,6 +1164,24 @@
             (sort-by #(production/good-hours citizen %)
                      (keys industry/meals))))))
 
+(defn- collect-batch
+  [town citizen time]
+  (some
+    (fn [[fixture {:keys [good ready-ms], :as batch}]]
+      (when (and (<= ready-ms time) (knowledge/known? citizen good))
+        (if (<= (+ (goods/weight (:citizen/inventory citizen))
+                   (goods/weight (production/outputs good)))
+                (goods/capacity :pack))
+          (when-let [pos (household/workstation-position town citizen fixture)]
+            {:kind :craft,
+             :activity :collecting,
+             :good good,
+             :workstation (:place/id fixture),
+             :collecting batch,
+             :position pos})
+          (household/unload-food town citizen))))
+    (supply/processing town citizen)))
+
 (defn decision
   ([town citizen time provision?] (decision town citizen time provision? nil))
   ([town citizen time provision? farm]
@@ -1097,28 +1189,34 @@
      (or (prepare-food town citizen time)
          (food-purchase town citizen time)
          {:activity :explore-commerce, :fallback :forage})
-     (or (clothing-action town citizen time)
-         (when (and farm (not= :sow (:job farm))) farm)
-         (ware-action town citizen time)
-         (let [seek-clothes?
-                 (when (goods/clothing-due? (:citizen/clothing-until-ms citizen)
-                                            time)
-                   (let [{:keys [needs tomorrow]}
-                           (demand/context town citizen time)]
-                     (> (:garment needs) (get tomorrow :garment 0))))
-               job (or (when (knowledge/known? citizen :carpentry)
-                         (construction/material-purchase town
-                                                         citizen
-                                                         time
-                                                         (balance town
-                                                                  citizen)))
-                       (production-choice town citizen time farm)
-                       (when seek-clothes? {:activity :explore-commerce}))]
-           (cond-> job
-             (and seek-clothes? (pos? (balance town citizen)))
-               (update :questions
-                       (fnil conj [])
-                       (supplier-question :garment :clothing 1 time))))))))
+     (or
+       (clothing-action town citizen time)
+       (collect-batch town citizen time)
+       (when (knowledge/known? citizen :tend) (craft-site town citizen :tend))
+       (when (and farm (not= :sow (:job farm))) farm)
+       (ware-action town citizen time)
+       (improvement town citizen time)
+       (let [seek-clothes? (when (goods/clothing-due?
+                                   (:citizen/clothing-until-ms citizen)
+                                   time)
+                             (let [{:keys [needs tomorrow]}
+                                     (demand/context town citizen time)]
+                               (> (:garment needs) (get tomorrow :garment 0))))
+             job (or (when (knowledge/known? citizen :carpentry)
+                       (construction/material-purchase town
+                                                       citizen
+                                                       time
+                                                       (balance town citizen)))
+                     (production-choice town citizen time farm)
+                     (when seek-clothes? {:activity :explore-commerce}))]
+         (cond-> job
+           (and seek-clothes? (pos? (balance town citizen)))
+             (update :questions
+                     (fnil conj [])
+                     (supplier-question (first (clothing-options town citizen))
+                                        :clothing
+                                        1
+                                        time))))))))
 
 (defn- finish-action
   [town citizen inventory costs extra]
@@ -1174,55 +1272,92 @@
                      (pos? (get (:missing job) :firewood 0))
                      (and (= good (:good job)) (empty? (:missing job))))))))))))
 
+(defn- obtain-output
+  [town citizen {:keys [good input-cost domestic labour-cost]}]
+  (let [[town kept] (reduce-kv
+                      (fn [[db stock] output n]
+                        (if (pos? n)
+                          (let [[db qty]
+                                  (tax/collect-output db citizen output n)]
+                            [db (cond-> stock (pos? qty) (assoc output qty))])
+                          [db stock]))
+                      [town {}]
+                      (production/outputs good))
+        [stock basis] (production/complete-batch
+                        (:citizen/inventory citizen {})
+                        (:citizen/costs citizen {})
+                        (prices citizen :buy)
+                        good
+                        (+ input-cost (or labour-cost 0))
+                        kept
+                        citizen
+                        (cond labour-cost 0
+                              domestic (domestic/hourly-value town citizen)
+                              :else production/minimum-hourly-return))
+        deposits (when (and (not domestic)
+                            (not= good :logs)
+                            (household/managed? town citizen))
+                   (filterv #(zero? (food/kcal-per-unit %)) (keys kept)))]
+    (finish-action town
+                   citizen
+                   stock
+                   basis
+                   (cond-> {}
+                     (seq deposits) (assoc :citizen/deposit
+                                      (first deposits) :citizen/byproducts
+                                      (vec (rest deposits)))))))
+
+(defn- complete-work
+  [town citizen {:keys [workstation good complete-ms domestic], :as action}]
+  (let [{:keys [workstation-kind passive-hours]} (production/recipes good)
+        station (when workstation (d/entity town [:place/id workstation]))
+        town (if (and station (exclusive? (:place/kind station)))
+               (d/db-with town
+                          [[:db/add (:db/id station) :place/released-ms
+                            (max complete-ms (:place/released-ms station 0))]])
+               town)]
+    (if passive-hours
+      (let [batch (assoc (select-keys action
+                                      [:good :input-cost :domestic
+                                       :labour-cost])
+                    :ready-ms (+ complete-ms (* 3600000 passive-hours)))]
+        (d/db-with town
+                   [[:db/add (:db/id station) :place/batch batch]
+                    [:db/retract (:db/id citizen) :citizen/action]]))
+      (obtain-output town citizen action))))
+
 (defn- craft-step
   [town citizen
-   {:keys [good position complete-ms input-cost workstation], :as action} time
-   end move-towards]
+   {:keys [good position complete-ms input-cost workstation collecting],
+    :as action} time end move-towards]
   (let [inventory (:citizen/inventory citizen {})
-        costs (:citizen/costs citizen {})]
+        costs (:citizen/costs citizen {})
+        station (when workstation (d/entity town [:place/id workstation]))
+        cancel #(d/db-with town
+                           [[:db/retract (:db/id citizen) :citizen/action]])]
     (cond
-      complete-ms
-        (if (> complete-ms end)
-          [town end]
-          (let [[town retained] (tax/collect-output
-                                  town
-                                  citizen
-                                  (production/output good)
-                                  (:quantity (production/recipes good)))
-                [stock basis] (if (pos? retained)
-                                (production/complete-job
-                                  inventory
-                                  costs
-                                  (prices citizen :buy)
-                                  good
-                                  input-cost
-                                  retained
-                                  citizen
-                                  (if (:domestic action)
-                                    (domestic/hourly-value town citizen)
-                                    production/minimum-hourly-return))
-                                [inventory costs])]
-            [(cond-> (finish-action town
+      complete-ms (if (> complete-ms end)
+                    [town end]
+                    [(complete-work town citizen action) complete-ms])
+      collecting
+        (cond (or (not= collecting (:place/batch station))
+                  (< time (:ready-ms collecting))
+                  (not (knowledge/known? citizen good))
+                  (not= (:place/owner station) (:citizen/household citizen))
+                  (> (+ (goods/weight inventory)
+                        (goods/weight (production/outputs good)))
+                     (goods/capacity :pack)))
+                [(cancel) time]
+              (not= position (:citizen/position citizen))
+                (move-towards town citizen position time end)
+              :else [(obtain-output (d/db-with town
+                                               [[:db/retract (:db/id station)
+                                                 :place/batch]])
                                     citizen
-                                    stock
-                                    basis
-                                    (if (and (pos? retained)
-                                             (not= good :logs)
-                                             (not (:domestic action))
-                                             (household/managed? town citizen))
-                                      {:citizen/deposit (production/output
-                                                          good)}
-                                      {}))
-               ;; Later citizens can still be at the beginning of this
-               ;; slice.
-               (and workstation
-                    (exclusive? (:workstation (production/recipes good)))
-                    (d/entity town [:place/id workstation]))
-                 (d/db-with [[:db/add [:place/id workstation] :place/released-ms
-                              (max complete-ms
-                                   (:place/released-ms
-                                     (d/entity town [:place/id workstation])
-                                     0))]])) complete-ms]))
+                                    collecting) time])
+      (and (= :sheep-pen (:place/kind station))
+           (not (flock/ready? station time good)))
+        [(cancel) time]
       (or (not (knowledge/known? citizen good))
           (not (batch-fits? citizen good)))
         [(d/db-with town [[:db/retract (:db/id citizen) :citizen/action]]) time]
@@ -1281,12 +1416,22 @@
                                    costs
                                    (prices citizen :buy (keys inputs))
                                    good)
-              finish (+ time
-                        (skills/hours-ms
-                          (skills/good-hours citizen good hours)))]
+              active (skills/good-hours citizen good hours)
+              [town duration] (if (and (#{:weaver :tailor :shoemaker :chandler
+                                          :ropemaker :blacksmith}
+                                        (:profession (production/recipes good)))
+                                       (>= (:town/expansion
+                                             (d/entity town [:town/id :town])
+                                             0)
+                                           3))
+                                (benefits/illuminate town citizen time active)
+                                [town active])
+              finish (+ time (skills/hours-ms duration))]
           [(d/db-with
              (cond->
                (sales/record-start town citizen (production/output good) time)
+               (= :sheep-pen (:place/kind station))
+                 (#(first (flock/work % station time good)))
                (resources/kinds (:workstation (production/recipes good)))
                  (resources/visit citizen
                                   {:id workstation}
@@ -1316,6 +1461,11 @@
                :citizen/costs basis,
                :citizen/action (assoc action
                                  :input-cost cost
+                                 :labour-cost
+                                   (* (/ (- finish time) 3600000)
+                                      (if (:domestic action)
+                                        (domestic/hourly-value town citizen)
+                                        production/minimum-hourly-return))
                                  :complete-ms finish)}]) time]))))
 
 (defn- purchase-plan
@@ -1409,22 +1559,21 @@
             clear #(d/db-with town
                               [[:db/retract (:db/id citizen) :citizen/action]])]
         (cond (or (nil? point)
-                  (not (some #{good} (household/ware-needs town citizen)))
+                  (not (or (= good (:improvement action))
+                           (some #{good} (household/ware-needs town citizen))))
                   (zero? (get inventory good 0)))
                 [(clear) time]
               (not= point (:citizen/position citizen))
                 (move-towards town citizen point time end)
-              :else [(d/db-with (equipment/equip town citizen good)
+              :else [(d/db-with (install town citizen good)
                                 [[:db/retract (:db/id citizen)
                                   :citizen/action]]) time]))
     :craft (craft-step town citizen action time end move-towards)
-    :dress (let [[stock basis] (goods/remove-stock (:citizen/inventory citizen)
-                                                   (:citizen/costs citizen {})
-                                                   :garment
-                                                   1)]
-             [(finish-action town
-                             citizen
-                             stock
-                             basis
-                             {:citizen/clothing-until-ms
-                                (+ time goods/garment-life-ms)}) time])))
+    :dress (let [good (or good :garment)
+                 life-ms (* 86400000 (second (equipment/life good)))
+                 db (reduce #(equipment/wear %1 citizen %2 45) town garments)
+                 db (equipment/equip db citizen good)]
+             [(d/db-with db
+                         [[:db/retract (:db/id citizen) :citizen/action]
+                          [:db/add (:db/id citizen) :citizen/clothing-until-ms
+                           (+ time life-ms)]]) time])))

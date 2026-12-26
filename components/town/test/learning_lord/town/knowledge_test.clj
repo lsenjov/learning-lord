@@ -51,7 +51,7 @@
         old (d/db-with db
                        [[:db/retract [:citizen/id :alice] :citizen/knowledge]])
         migrated (town/advance old 1)]
-    (is (= (knowledge/initial :tailor)
+    (is (= (knowledge/trained 4 :tailor)
            (:citizen/knowledge (d/entity db [:citizen/id newcomer]))))
     (is (= (knowledge/initial :weaver)
            (:citizen/knowledge (d/entity migrated [:citizen/id :alice]))))))

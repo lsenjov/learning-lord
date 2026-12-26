@@ -1,5 +1,6 @@
 (ns learning-lord.town.settlement
-  (:require [learning-lord.town.equipment :as equipment]
+  (:require [learning-lord.town.flock :as flock]
+            [learning-lord.town.equipment :as equipment]
             [learning-lord.town.resources :as resources]
             [learning-lord.town.industry :as industry]
             [learning-lord.town.world :as world]
@@ -18,7 +19,7 @@
 
 (def professions
   [:farmer :weaver :woodcutter :carpenter :tailor :potter :miller :baker :fisher
-   :ropemaker :cook])
+   :ropemaker :cook :shepherd :butcher :tanner :shoemaker :chandler])
 
 (defn- next-id
   [town]
@@ -124,6 +125,7 @@
                                                        :cooking-pot 1)}])]
               (equipment/equip db (d/entity db (:db/id person)) :cooking-pot))
             base)
+        base (if (= :shepherd profession) (flock/seed base owner) base)
         base (if (= :farmer profession)
                (let [result (growth/add-fields
                               base
@@ -168,11 +170,19 @@
    [1 :miller [:ralph] [660 456]] [1 :baker [:matilda :simon] [476 510]]
    [1 :baker [:alan] [642 526]] [2 :farmer [:oswin :dora] [806 595]]
    [2 :fisher [:francis :ellen] [420 595]] [2 :fisher [:cecily] [445 673]]
-   [2 :cook [:lucy :gilbert] [580 410]] [2 :ropemaker [:henry] [495 450]]])
+   [2 :cook [:lucy :gilbert] [580 410]] [2 :ropemaker [:henry] [495 450]]
+   [3 :farmer [:martin :emily] [320 720]] [3 :weaver [:helen] [608 650]]
+   [3 :shepherd [:william :evelyn] [445 275]] [3 :shepherd [:hilda] [640 330]]
+   [3 :butcher [:robin] [530 381]] [3 :tanner [:martha] [570 705]]
+   [3 :shoemaker [:peter] [655 593]] [3 :chandler [:sybil] [677 678]]])
 
 (defn- plot
   [profession [x y]]
-  (let [size (if (= :farmer profession) 80 26)] [x y (+ x size) (+ y size)]))
+  (let [size (case profession
+               :farmer 80
+               :shepherd 46
+               26)]
+    [x y (+ x size) (+ y size)]))
 
 (defn expanded
   ([stage] (expanded stage 0))

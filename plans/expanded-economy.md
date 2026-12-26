@@ -52,3 +52,11 @@ The seed-zero 25-person replay advanced 11,000 one-second ticks in 148.1
 seconds. At 09:00 the ledger contained 156 entries, including inquiries.
 The first full pass found three calls to the earlier food allocation arity.
 The compatibility fix and review corrections passed 70 focused tests.
+
+## Stage 3 verification
+
+The 35-person settlement completed 4,000 one-second ticks in 155.3 seconds
+in a development run. Observing places while walking was the largest
+sampled cost. Targeted scenarios exercise passive batches, the split
+between food and animal byproducts, live surplus, travel and meal timing.
+The timber tests now check the combined cost of the timber product and bark.

@@ -1,5 +1,6 @@
 (ns learning-lord.town.availability
-  (:require [datascript.core :as d]
+  (:require [learning-lord.town.flock :as flock]
+            [datascript.core :as d]
             [learning-lord.town.calendar :as calendar]
             [learning-lord.town.food :as food]
             [learning-lord.town.goods :as goods]
@@ -16,6 +17,8 @@
   (let [recipe (production/recipes good)]
     (when (:tradable? recipe true)
       (or (:profession recipe)
+          (:profession (production/recipes (first (production/methods-by-good
+                                                    good))))
           (when (pos? (food/kcal-per-unit good)) :farmer)))))
 
 (defn seller-knows-good?
@@ -33,9 +36,10 @@
     (or (some (fn [plan]
                 (let [goal (:goal (:commitment/spec plan))]
                   (or (= goal good)
+                      (and (= :garment goal) (some #{good} goods/garments))
                       (and (= goal :food) (pos? (food/kcal-per-unit good))))))
               (:commitment/_active-for purse))
-        (and (= good :garment)
+        (and (some #{good} goods/garments)
              (some #(goods/clothing-due? (:citizen/clothing-until-ms %) time)
                    members))
         (and (#{:bowl :water-jug} good)
@@ -46,7 +50,7 @@
                      (concat (d/datoms town :aevt :household/order)
                              (d/datoms town :aevt :household/bed-order))))))))
 
-(defn sale-stock
+(defn- stored-stock
   [town seller good source market-time]
   (let [stores (homes/stores town seller)
         store (if (= source :choose)
@@ -83,6 +87,26 @@
          :costs (:citizen/costs seller {}),
          :total total,
          :available (min total (get (:citizen/inventory seller {}) good 0))}))))
+
+(defn sale-stock
+  [town seller good source market-time]
+  (if (= good :sheep)
+    (when-not market-time
+      (let [pen (flock/pen-for town (:citizen/household seller))
+            available (if (and (:flock/state pen)
+                               (flock/ready? pen
+                                             (:town/time-ms
+                                               (d/entity town [:town/id :town])
+                                               0)
+                                             :sheep))
+                        1
+                        0)]
+        {:chest (:place/id pen),
+         :stock {:sheep available},
+         :costs {},
+         :total available,
+         :available available}))
+    (stored-stock town seller good source market-time)))
 
 (defn on-sale?
   [town seller good]

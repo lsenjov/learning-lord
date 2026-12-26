@@ -23,6 +23,12 @@
       [(update inventory good - quantity)
        (if (contains? costs good) (update costs good - cost) costs) cost])))
 
+(def garments [:garment :woollen-garment :reinforced-garment])
+(defn clothing-count [stock] (reduce + (map #(get stock % 0) garments)))
+(defn units
+  [stock goal]
+  (if (= goal :garment) (clothing-count stock) (get stock goal 0)))
+
 (def garment-life-ms (* 20 24 60 60 1000))
 
 (defn clothing-due? [wear-until time] (>= time (or wear-until 0)))
@@ -59,7 +65,9 @@
 
 (defn pack-space
   [citizen good]
-  (fits (:citizen/inventory citizen {}) :pack good))
+  (if (= good :sheep)
+    (max 0 (- 1 (get (:citizen/inventory citizen) :sheep 0)))
+    (fits (:citizen/inventory citizen {}) :pack good)))
 
 (defn move
   [[stock costs] [target basis] good quantity]

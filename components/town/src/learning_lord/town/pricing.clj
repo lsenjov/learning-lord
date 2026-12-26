@@ -4,24 +4,38 @@
 
 (def baseline-hourly-return 40)
 
-(defn baseline
+(defn- reference-price
   [good]
-  (if-let [{:keys [inputs quantity hours]} (production/recipes good)]
-    (/ (+ (* baseline-hourly-return hours)
-          (reduce-kv (fn [total input amount]
-                       (+ total (* (baseline input) amount)))
-                     0
-                     inputs))
-       quantity)
-    (get {:roots 2/15, :berries 1/15} good 0)))
+  (case good
+    :bark 1/500
+    :tend 0
+    (if-let [method (if (production/recipes good)
+                      good
+                      (first (production/methods-by-good good)))]
+      (let [{:keys [inputs hours quantity]} (production/recipes method)
+            total (+ (* baseline-hourly-return hours)
+                     (reduce-kv (fn [sum input n]
+                                  (+ sum (* n (reference-price input))))
+                                0
+                                inputs))]
+        ;; Preserve the original reference prices for the carpenter's
+        ;; quotes.
+        (* total
+           (if (#{:planks :firewood} good)
+             (/ 1 quantity)
+             (get production/unit-shares [method good] 0))))
+      (get {:roots 2/15, :berries 1/15} good 0))))
 
 (def starting-prices
   (into {}
-        (map (fn [good] [good (baseline good)]))
+        (map (fn [good] [good (reference-price good)]))
         (concat (for [[good recipe] production/recipes
-                      :when (:tradable? recipe true)]
-                  (production/output good))
+                      :when (:tradable? recipe true)
+                      output-good (keys (production/outputs good))]
+                  output-good)
                 [:roots :berries])))
+
+(defn baseline [good] (or (starting-prices good) (reference-price good)))
 
 (defn seller-floor
   ([inventory costs good quantity]
@@ -64,10 +78,9 @@
                                         (* needed unit-price)))))
                                0
                                inputs)
-                           margin (- (* output-quantity
-                                        (get sell-prices
-                                             (production/output good)
-                                             (baseline good)))
+                           margin (- (production/proceeds good
+                                                          (merge starting-prices
+                                                                 sell-prices))
                                      other-cost
                                      (* (or labour-hours hours)
                                         production/minimum-hourly-return))]

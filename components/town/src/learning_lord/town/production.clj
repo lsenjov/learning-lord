@@ -34,8 +34,11 @@
                        :profession :domestic,
                        :workstation :forest,
                        :tradable? false},
-     :firewood
-       {:inputs {:logs 1}, :quantity 10, :hours 1, :profession :woodcutter},
+     :firewood {:inputs {:logs 1},
+                :quantity 10,
+                :hours 1,
+                :profession :woodcutter,
+                :joint {:bark 1000}},
      :logs {:inputs {},
             :quantity 1,
             :hours 1/4,
@@ -46,7 +49,8 @@
               :quantity 2,
               :hours 1/4,
               :profession :woodcutter,
-              :workstation :sawbench},
+              :workstation :sawbench,
+              :joint {:bark 1000}},
      :cloth {:inputs {:thread 6},
              :quantity 2,
              :hours 1,
@@ -63,7 +67,72 @@
 
 (defn output [recipe] (:output (recipes recipe) recipe))
 
-(def methods-by-good (group-by output (sort (keys recipes))))
+(declare good-hours)
+
+(defn outputs
+  [recipe-id]
+  (let [{:keys [quantity joint]} (recipes recipe-id)]
+    (merge {(output recipe-id) quantity} joint)))
+
+(defn proceeds
+  [recipe-id sell-prices]
+  (reduce-kv (fn [total good quantity]
+               (+ total (* quantity (get sell-prices good 0))))
+             0
+             (outputs recipe-id)))
+
+(def baseline-output-weights
+  {:meat 1/100, :hide 30, :tallow 1/100, :firewood 5, :planks 10, :bark 1/500})
+
+(defn- output-weights
+  [retained]
+  (let [weighted (into {}
+                       (map (fn [[good quantity]]
+                              [good
+                               (* quantity
+                                  (get baseline-output-weights good 1))]))
+                       retained)
+        total (reduce + (vals weighted))]
+    (if (pos? total)
+      (into {} (map (fn [[good weight]] [good (/ weight total)]) weighted))
+      {})))
+
+(def unit-shares
+  (into {}
+        (for [[recipe _] recipes
+              :let [batch (outputs recipe)]
+              [good share] (output-weights batch)]
+          [[recipe good] (/ share (batch good))])))
+
+(defn complete-batch
+  [inventory costs buy-prices recipe-id total-input-cost retained citizen
+   hourly-rate]
+  (let [labour-cost (* hourly-rate (good-hours citizen recipe-id))
+        total-cost (+ total-input-cost labour-cost)]
+    (reduce-kv
+      (fn [[stock basis] good quantity]
+        (if (pos? quantity)
+          (let [basis (if (or (contains? basis good) (zero? (get stock good 0)))
+                        basis
+                        (assoc basis
+                          good (* (get stock good) (get buy-prices good 0))))]
+            (goods/add-stock stock
+                             basis
+                             good
+                             quantity
+                             (* total-cost
+                                (get (output-weights retained) good 0))))
+          [stock basis]))
+      [inventory costs]
+      retained)))
+
+(def methods-by-good
+  (reduce (fn [methods id]
+            (reduce #(update %1 %2 (fnil conj []) id)
+              methods
+              (keys (outputs id))))
+    {}
+    (sort (keys recipes))))
 (def workstation-recipes
   (vec (for [[id {:keys [workstation]}] recipes
              :when (and workstation
@@ -111,7 +180,7 @@
                           (input-cost inventory costs buy-prices input amount)))
                      0
                      inputs)]
-    (/ (- (* quantity (get sell-prices (output good) 0)) input-value)
+    (/ (- (proceeds good sell-prices) input-value)
        (+ (good-hours citizen good) extra-hours))))
 
 (defn- demand-priority
@@ -149,14 +218,15 @@
       (for [[good {:keys [profession quantity], :as recipe}] recipes
             :when (and (known good)
                        (:tradable? recipe true)
-                       (not= :woodcutter profession))
+                       (not= :woodcutter profession)
+                       (not= good :sheep))
             :let [crop? (= :farmer profession)
                   extra (if crop? extra-hours 0)
-                  held (get (if crop? (:expected context inventory) inventory)
-                            (output good)
-                            0)
+                  output-goods (keys (outputs good))
+                  held-map (if crop? (:expected context inventory) inventory)
                   home-food? (and crop?
-                                  (< held (get-in context [:needs good] 0))
+                                  (< (get held-map (output good) 0)
+                                     (get-in context [:needs good] 0))
                                   (pos? (food/kcal-per-unit good)))
                   rate (if home-food?
                          (/ (* quantity
@@ -170,8 +240,15 @@
                                         buy-prices
                                         sell-prices
                                         extra))
-                  result (some-> (score context (output good) held rate)
-                                 (assoc 3 good))]
+                  candidate-scores
+                    (keep (fn [target-output]
+                            (some-> (score context
+                                           target-output
+                                           (get held-map target-output 0)
+                                           rate)
+                                    (assoc 3 good)))
+                          output-goods)
+                  result (first (sort candidate-scores))]
             :when result]
         result))))
 
@@ -277,22 +354,15 @@
                  citizen
                  minimum-hourly-return))
   ([inventory costs buy-prices good input-cost quantity citizen hourly-rate]
-   (let [hours (good-hours citizen good)
-         good (output good)
-         costs (if (and (not (contains? costs good))
-                        (pos? (get inventory good 0)))
-                 (assoc costs
-                   good (owned-cost inventory
-                                    costs
-                                    buy-prices
-                                    good
-                                    (get inventory good)))
-                 costs)]
-     (goods/add-stock inventory
-                      costs
-                      good
-                      quantity
-                      (+ input-cost (* hourly-rate hours))))))
+   (let [goods-map {(output good) quantity}]
+     (complete-batch inventory
+                     costs
+                     buy-prices
+                     good
+                     input-cost
+                     goods-map
+                     citizen
+                     hourly-rate))))
 
 (defn material-plan
   ([worker inventory prices] (material-plan worker inventory prices nil))
@@ -351,18 +421,24 @@
                                      (* quantity (get buy-prices input 0))))
                                 0
                                 missing)
-                   [carry kept]
-                     (forecast carry (output good) (:quantity recipe))
-                   [stock basis] (if (pos? kept)
-                                   (complete-job stock
-                                                 basis
-                                                 buy-prices
-                                                 good
-                                                 (+ (reduce +
-                                                      (vals owned-costs))
-                                                    expected-purchases)
-                                                 kept
-                                                 worker)
+                   [carry retained]
+                     (reduce-kv (fn [[carry retained] output quantity]
+                                  (let [[carry kept]
+                                          (forecast carry output quantity)]
+                                    [carry (assoc retained output kept)]))
+                                [carry {}]
+                                (outputs good))
+                   [stock basis] (if (some pos? (vals retained))
+                                   (complete-batch stock
+                                                   basis
+                                                   buy-prices
+                                                   good
+                                                   (+ (reduce +
+                                                        (vals owned-costs))
+                                                      expected-purchases)
+                                                   retained
+                                                   worker
+                                                   minimum-hourly-return)
                                    [stock basis])]
                (recur stock
                       carry

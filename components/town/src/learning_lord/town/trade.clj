@@ -1,5 +1,7 @@
 (ns learning-lord.town.trade
-  (:require [learning-lord.town.availability :as availability]
+  (:require [learning-lord.town.flock :as flock]
+            [learning-lord.town.availability :as availability]
+            [learning-lord.town.comfort :as comfort]
             [learning-lord.town.tax :as tax]
             [learning-lord.town.trade-experience :as experience]
             [datascript.core :as d]
@@ -29,11 +31,16 @@
 
 (declare expected-price)
 
+(defn- price-recipe
+  [good]
+  (if (production/recipes good) good (first (production/methods-by-good good))))
+
 (defn- materials
   [citizen good]
-  (let [{:keys [inputs quantity]} (production/recipes good)]
+  (let [method (price-recipe good)
+        {:keys [inputs]} (production/recipes method)]
     (if (seq inputs)
-      (/ (reduce-kv (fn [sum input n]
+      (* (reduce-kv (fn [sum input n]
                       (let [internal? (knowledge/known? citizen input)]
                         (+ sum
                            (* n
@@ -42,7 +49,7 @@
                                               input)))))
                     0
                     inputs)
-         quantity)
+         (get production/unit-shares [method good] 0))
       0)))
 
 (defn- price-estimate
@@ -62,9 +69,14 @@
                                                 :citizen/knowledge])
                                   good))
                      0))))
-      (if (and (= side :sell) (seq (:inputs (production/recipes good))))
-        (let [{:keys [hours quantity]} (production/recipes good)]
-          (+ cost (/ (* pricing/baseline-hourly-return hours) quantity)))
+      (if (and (= side :sell)
+               (seq (:inputs (production/recipes (price-recipe good)))))
+        (let [method (price-recipe good)
+              hours (:hours (production/recipes method))]
+          (+ cost
+             (* pricing/baseline-hourly-return
+                hours
+                (get production/unit-shares [method good] 0))))
         (pricing/baseline good)))))
 
 (defn expected-price
@@ -296,7 +308,9 @@
     [:people (:citizen/id other)]
     {:profession (:citizen/profession other),
      :home (:citizen/home other),
-     :goods (cond-> (knowledge/known other)
+     :goods (cond-> (into (knowledge/known other)
+                          (mapcat #(keys (production/outputs %)))
+                          (filter production/recipes (knowledge/known other)))
               (availability/seller-knows-good? other :roots)
                 (into #{:roots :berries})),
      :position (:citizen/position other)}))
@@ -547,7 +561,10 @@
                   [{:trade/entry entry}]
                   (experience/transaction buyer seller action entry)))]
     (if sale?
-      (let [[town net] (tax/collect-revenue town seller amount)
+      (let [town (if (= good :sheep)
+                   (first (flock/work town fixture time :sheep))
+                   town)
+            [town net] (tax/collect-revenue town seller amount)
             held (get (inventory buyer) good 0)
             costs (:citizen/costs buyer {})
             costs (if (and (pos? held) (not (contains? costs good)))
@@ -820,7 +837,8 @@
 
 (defn- move-towards
   [town citizen route remaining elapsed]
-  (let [travel (min (* speed-per-ms elapsed) remaining)]
+  (let [travel (min (comfort/travel-distance town citizen elapsed) remaining)
+        [town _] (comfort/travel town citizen travel)]
     (if (pos? travel)
       (d/db-with
         town
@@ -973,8 +991,10 @@
                  (if (or (nil? remaining) (< remaining arrival-tolerance))
                    [(miss town buyer action) time]
                    (let [arrival (+ time
-                                    (long (Math/ceil (/ remaining
-                                                        speed-per-ms))))
+                                    (long (Math/ceil (comfort/travel-ms
+                                                       town
+                                                       buyer
+                                                       remaining))))
                          stop (min end arrival)]
                      [(move-towards town buyer route remaining (- stop time))
                       stop]))))))))
@@ -984,7 +1004,29 @@
    move-towards]
   (let [store (d/entity town [:place/id chest])
         approach (homes/collection-position town buyer store)]
-    (cond (or (nil? approach) (> quantity (goods/pack-space buyer good))) [town
+    (cond (:leading? action)
+            (if (= position (:citizen/position buyer))
+              (let [[stock costs] (goods/add-stock (inventory buyer)
+                                                   (:citizen/costs buyer {})
+                                                   good
+                                                   quantity
+                                                   coins)]
+                [(d/db-with town
+                            [[:db/retract (:db/id buyer) :citizen/action]
+                             {:db/id (:db/id buyer),
+                              :citizen/inventory stock,
+                              :citizen/costs costs}]) time])
+              (move-towards town buyer position time end))
+          (and (= good :sheep) (= approach (:citizen/position buyer)))
+            [(d/db-with town
+                        (into [{:db/id (:db/id buyer),
+                                :citizen/activity :leading-sheep,
+                                :citizen/action
+                                  (assoc action
+                                    :leading? true
+                                    :position (homes/home-point town buyer))}]
+                              (experience/collection buyer time))) time]
+          (or (nil? approach) (> quantity (goods/pack-space buyer good))) [town
                                                                            end]
           (= approach (:citizen/position buyer))
             (let [[stock costs] (goods/add-stock (inventory buyer)

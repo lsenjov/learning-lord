@@ -15,7 +15,42 @@
          attributes))
 
 (def recipes
-  {:bricks (batch 1 :potter :pottery :kiln 2 {:clay 4000, :firewood 1} 4),
+  {:wool (batch 3 :shepherd :shearing :sheep-pen 1 {} 1200),
+   :sheep (batch 3 :shepherd :husbandry :sheep-pen 2 {} 1),
+   :tend (batch 3 :shepherd :husbandry :sheep-pen 1/2 {} 0 {:tradable? false}),
+   :meat (batch 3 :butcher
+                :butchery :butchers-block
+                2 {:sheep 1}
+                12000 {:joint {:hide 1, :tallow 2000}}),
+   :leather (batch 3 :tanner
+                   :tanning :tanning-vat
+                   1 {:hide 1, :bark 1000}
+                   4 {:water-ml 3000, :passive-hours 36}),
+   :yarn (batch 3 :weaver :spinning nil 1 {:wool 400} 8),
+   :woollen-cloth (batch 3 :weaver :weaving :loom 1 {:yarn 6} 2),
+   :woollen-garment
+     (batch 3 :tailor :sewing nil 4 {:woollen-cloth 4, :yarn 2} 1),
+   :reinforced-garment
+     (batch 3 :tailor :sewing nil 5 {:cloth 5, :leather 2, :thread 3} 1),
+   :blanket (batch 3 :tailor :sewing nil 2 {:woollen-cloth 4, :yarn 1} 1),
+   :candle
+     (batch 3 :chandler :chandlery :candle-bench 1 {:tallow 1000, :thread 1} 8),
+   :shoes (batch 3
+                 :shoemaker
+                 :shoemaking
+                 :shoemakers-bench
+                 2
+                 {:leather 2, :thread 1}
+                 1),
+   :meat-pie (batch 3 :baker
+                    :baking :oven
+                    3/2 {:meat 1500, :flour 1250, :onions 400, :firewood 1}
+                    10 {:water-ml 500}),
+   :meat-stew (batch 3 :cook
+                     :cooking :hearth
+                     1 {:meat 1500, :potatoes 1400, :onions 600, :firewood 1}
+                     7 {:water-ml 1800, :requires :cooking-pot}),
+   :bricks (batch 1 :potter :pottery :kiln 2 {:clay 4000, :firewood 1} 4),
    :wheat (batch 1 :farmer :cultivation nil 7/2 {} 1600),
    :flour (batch 1 :miller :milling :mill 3/4 {:wheat 1600} 1400),
    :coarse-meal (batch 1 :miller :milling :mill 1/2 {:wheat 1600} 1550),
@@ -59,7 +94,23 @@
                      7 {:water-ml 2000, :requires :cooking-pot})})
 
 (def grams
-  {:bricks 1000,
+  {:wool 1,
+   :sheep 0,
+   :meat 1,
+   :hide 3000,
+   :tallow 1,
+   :bark 1,
+   :leather 500,
+   :yarn 50,
+   :woollen-cloth 150,
+   :woollen-garment 700,
+   :reinforced-garment 1700,
+   :blanket 650,
+   :candle 130,
+   :shoes 1000,
+   :meat-pie 300,
+   :meat-stew 550,
+   :bricks 1000,
    :wheat 1,
    :flour 1,
    :coarse-meal 1,
@@ -76,14 +127,21 @@
    :vegetable-stew 650,
    :fish-stew 600})
 (def meals
-  {:bread 600,
+  {:meat-stew 600,
+   :meat-pie 600,
+   :bread 600,
    :smoked-fish 600,
    :vegetable-pie 600,
    :porridge 600,
    :vegetable-stew 600,
    :fish-stew 600})
 (def equipment
-  {:miller [:mill],
+  {:shepherd [:sheep-pen],
+   :butcher [:butchers-block],
+   :tanner [:tanning-vat :water-barrel],
+   :shoemaker [:shoemakers-bench],
+   :chandler [:candle-bench],
+   :miller [:mill],
    :baker [:oven :water-barrel],
    :cook [:hearth :water-barrel],
    :ropemaker [:ropewalk],

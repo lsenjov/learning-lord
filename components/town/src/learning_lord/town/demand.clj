@@ -84,11 +84,14 @@
 (defn context
   [town citizen time]
   (let [members (vec (household/members town (:citizen/household citizen)))
-        {:keys [expected], :as supply}
+        {:keys [expected tomorrow], :as supply}
           (supply/forecast town citizen members time)
         market (sales/forecast members time)
         {:keys [needs], :as requirements}
           (requirements town citizen members time)
+        alternatives (- (goods/clothing-count tomorrow)
+                        (get tomorrow :garment 0))
+        needs (update needs :garment #(max 0 (- % alternatives)))
         rule (tax/effective town citizen :socage)]
     (merge supply
            requirements

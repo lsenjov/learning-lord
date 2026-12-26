@@ -79,7 +79,10 @@
     (is (= [2 2 1] (mapv #(inventory % :logs) [working completed later])))
     (is (= 2 (inventory completed :planks)))
     (is (= 4 (inventory later :planks)))
-    (is (= 20 (get (household/stock-costs later (agnes later)) :planks)))))
+    (is (= 20
+           (reduce +
+             (vals (select-keys (household/stock-costs later (agnes later))
+                                [:planks :bark])))))))
 
 (defn- with-planks
   [db quantity]
@@ -119,7 +122,10 @@
                                                :logs)}])
         completed (town/advance unpriced 960000)]
     (is (= 15
-           (get (household/stock-costs completed (agnes completed)) :planks)))))
+           (reduce +
+             (vals (select-keys (household/stock-costs completed
+                                                       (agnes completed))
+                                [:planks :bark])))))))
 
 (deftest a-woodcutter-needs-a-usable-bench
   (let [initial (stocked)
@@ -152,7 +158,10 @@
     (is (zero? (inventory splitting :logs)))
     (is (= 12 (inventory done :planks)))
     (is (= 10 (inventory done :firewood)))
-    (is (= 25 (get (household/stock-costs done (agnes done)) :firewood)))))
+    (is (= 25
+           (reduce +
+             (vals (select-keys (household/stock-costs done (agnes done))
+                                [:firewood :bark])))))))
 
 (deftest gathering-competes-with-purchasing-and-produces-usable-fuel
   (let [db (ready)

@@ -1,6 +1,8 @@
 (ns learning-lord.town.simulation
   (:require
+    [learning-lord.town.benefits :as benefits]
     [learning-lord.town.equipment :as equipment]
+    [learning-lord.town.comfort :as comfort]
     [learning-lord.town.production :as production]
     [learning-lord.town.availability :as availability]
     [learning-lord.town.gathering :as gathering]
@@ -321,6 +323,8 @@
                                      (:citizen/outcomes citizen {}))
         (:citizen/social-visits citizen) (assoc :gatherings
                                            (gathering/estimates citizen))
+        (:citizen/benefits citizen) (assoc :benefits
+                                      (:citizen/benefits citizen))
         (:citizen/meals citizen) (assoc :meals (:citizen/meals citizen))
         (:citizen/resource-memory citizen) (assoc :resources
                                              (:citizen/resource-memory citizen))
@@ -346,14 +350,14 @@
         [:seeking-food target]))))
 
 (defn- walking-ms
-  [distance]
+  [town citizen distance]
   ;; Match navigation/walk's tolerance so rounding across ticks cannot swap
   ;; turns.
-  (long (Math/ceil (* 1000.0 (/ (- distance 1e-9) walking-speed)))))
+  (long (Math/ceil (- (comfort/travel-ms town citizen distance) 1e-9))))
 
 (defn- travel-ms
   [room from to]
-  (walking-ms (navigation/path-distance room from to)))
+  (walking-ms nil nil (navigation/path-distance room from to)))
 
 (defn- farming-only?
   [town]
@@ -841,7 +845,8 @@
                                :citizen/foraging [(:id target) time]})
       :home (let [night (bedtime time)
                   outcome (:outcome target)
-                  floor? (= :floor (:surface outcome))]
+                  floor? (= :floor (:surface outcome))
+                  [town duration] (comfort/sleep town citizen floor?)]
               (cond-> (-> town
                           (begin-experience citizen time :sleeping)
                           (planning/bedtime citizen time)
@@ -849,7 +854,7 @@
                             citizen
                             (cond-> {:citizen/activity :sleeping,
                                      :citizen/last-bedtime-ms night,
-                                     :citizen/wake-ms (+ time sleep-ms)}
+                                     :citizen/wake-ms (+ time duration)}
                               outcome (assoc :citizen/sleep-outcome
                                         (assoc outcome :night-ms night))
                               floor? (assoc :citizen/floor-sleep-nights
@@ -875,14 +880,17 @@
                                      position
                                      destination)]
       (let [distance (navigation/route-length position route)
-            arrival (+ time (walking-ms distance))
+            arrival (+ time (walking-ms town citizen distance))
             next-time (min end arrival)
+            travelled
+              (if (<= arrival end)
+                distance
+                (min distance
+                     (comfort/travel-distance town citizen (- next-time time))))
+            [town _] (comfort/travel town citizen travelled)
             next-position (if (<= arrival end)
                             destination
-                            (navigation/walk
-                              position
-                              route
-                              (* walking-speed (/ (- next-time time) 1000.0))))]
+                            (navigation/walk position route travelled))]
         [(update-citizen town
                          citizen
                          (assoc (sight town next-position citizen)
@@ -1046,12 +1054,15 @@
 
 (defn- gather
   [town members time {:keys [walks], :as plan}]
-  (let [walks (mapv (fn [{:keys [from route], :as walk}]
+  (let [walks (mapv (fn [member {:keys [from route], :as walk}]
                       (assoc walk
                         :arrival-ms (+ time
-                                       (walking-ms (navigation/route-length
+                                       (walking-ms town
+                                                   member
+                                                   (navigation/route-length
                                                      from
                                                      route)))))
+                members
                 walks)
         serve-ms (apply max (map :arrival-ms walks))
         action {:kind :breakfast,
@@ -1115,23 +1126,34 @@
     (let [until (cond-> (min end complete-ms)
                   (< time arrival-ms) (min arrival-ms)
                   (< time serve-ms) (min serve-ms))
+          walked (:travelled (:citizen/action citizen) 0)
+          remaining (if route (- (navigation/route-length from route) walked) 0)
+          distance (if (>= until arrival-ms)
+                     remaining
+                     (min
+                       remaining
+                       (comfort/travel-distance town citizen (- until time))))
+          town (if (pos? distance)
+                 (first (comfort/travel town citizen distance))
+                 town)
           here (if (>= until arrival-ms)
                  position
-                 (navigation/walk from
-                                  route
-                                  (* walking-speed
-                                     (/ (- until started-ms) 1000.0))))
+                 (navigation/walk from route (+ walked distance)))
           activity
             (if (< until serve-ms) :gathering-for-breakfast :eating-breakfast)]
-      [(update-citizen town
-                       citizen
-                       (cond-> {:citizen/activity activity}
-                         (and route (>= until arrival-ms))
-                           (assoc :citizen/action
-                             (dissoc (:citizen/action citizen) :route :from))
-                         (not= here (:citizen/position citizen))
-                           (merge (sight town here citizen)
-                                  {:citizen/position here}))) until])))
+      [(update-citizen
+         town
+         citizen
+         (cond-> {:citizen/activity activity}
+           (and route (< until arrival-ms)) (assoc :citizen/action
+                                              (assoc (:citizen/action citizen)
+                                                :travelled (+ walked distance)))
+           (and route (>= until arrival-ms))
+             (assoc :citizen/action
+               (dissoc (:citizen/action citizen) :route :from :travelled))
+           (not= here (:citizen/position citizen))
+             (merge (sight town here citizen) {:citizen/position here})))
+       until])))
 
 (defn- cancel-breakfast
   [town members]
@@ -1780,6 +1802,13 @@
                (conversation/advance served active stop urgent?)
                (conversation/progress-active served active stop urgent?))
         town (cond-> town
+               (and (> stop start)
+                    (zero? (mod stop instruction/interval))
+                    (or (>= (:town/expansion (d/entity town [:town/id :town]) 0)
+                            3)
+                        (seq (d/datoms town :aevt :household/candles))
+                        (seq (d/datoms town :aevt :flock/state))))
+                 (benefits/observe stop)
                midnight? (-> (commitments/expire stop)
                              (workload/finish-day stop)
                              (growth/finish-day stop)

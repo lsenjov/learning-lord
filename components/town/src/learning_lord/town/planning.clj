@@ -45,7 +45,7 @@
 (defn- needs-clothes?
   [person time]
   (and (goods/clothing-due? (:citizen/clothing-until-ms person) time)
-       (zero? (get (:citizen/inventory person) :garment 0))))
+       (zero? (goods/clothing-count (:citizen/inventory person)))))
 
 (defn- supplies
   [town people time]
@@ -53,7 +53,7 @@
         members (count (household/members town (:citizen/household person)))
         stored (household/storage-total town person :chest/inventory)
         wearers (mapv :citizen/id (filter #(needs-clothes? % time) people))]
-    (concat (when (> (count wearers) (get stored :garment 0))
+    (concat (when (> (count wearers) (goods/clothing-count stored))
               [{:goal :garment,
                 :task :clothing,
                 :wearers wearers,
@@ -127,9 +127,9 @@
                              (if (= mode :bid) quantity 1))))
     (let [target (stock-target town spec time)
           needed (- target
-                    (get (household/storage-total town person :chest/inventory)
-                         goal
-                         0))]
+                    (goods/units
+                      (household/storage-total town person :chest/inventory)
+                      goal))]
       (when (pos? needed)
         (let [requester? (= (:requester spec) (:citizen/id person))
               held (get (:citizen/inventory person) goal 0)]
@@ -365,9 +365,9 @@
       :water-jug (if (:household/jug? purse) 1 0)
       (:net :cooking-pot :storage-jar :crucible)
         (if (equipment/active town citizen goal) 1 0)
-      (+
-        (- target (stock-target town spec time))
-        (get (household/storage-total town citizen :chest/inventory) goal 0)))))
+      (+ (- target (stock-target town spec time))
+         (goods/units (household/storage-total town citizen :chest/inventory)
+                      goal)))))
 
 (defn- enough
   [goal]

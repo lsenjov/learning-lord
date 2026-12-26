@@ -1,5 +1,8 @@
 (ns learning-lord.town.expansion-test
-  (:require [learning-lord.town.equipment :as equipment]
+  (:require [learning-lord.town.supply :as supply]
+            [learning-lord.town.availability :as availability]
+            [learning-lord.town.flock :as flock]
+            [learning-lord.town.equipment :as equipment]
             [learning-lord.town.household :as household]
             [clojure.test :refer [is deftest]]
             [datascript.core :as d]
@@ -116,3 +119,55 @@
            (:remaining (equipment/active cooked
                                          (d/entity cooked [:citizen/id :lucy])
                                          :cooking-pot))))))
+
+(def textile-town (delay (town/expanded-town 3)))
+
+(deftest a-live-animal-needs-a-surplus-and-the-butchers-batch-is-indivisible
+  (let [db @textile-town
+        seller #(d/entity % [:citizen/id :hilda])
+        pen (flock/pen-for db :hilda)
+        grown (d/db-with db
+                         [{:db/id (:db/id pen),
+                           :flock/state (assoc (:flock/state pen) :sheep 3)}])
+        stocked (d/db-with db
+                           [{:citizen/id :robin,
+                             :citizen/inventory {:sheep 1},
+                             :citizen/costs {:sheep 100}}])
+        after (perform stocked :robin :meat)
+        butcher (d/entity after [:citizen/id :robin])]
+    (is (= 35 (count (town/peasants db))))
+    (is (= 26 (count (town/plots db))))
+    (is (not (availability/on-sale? db (seller db) :sheep)))
+    (is (availability/on-sale? grown (seller grown) :sheep))
+    (is (nil? (availability/sale-stock grown (seller grown) :sheep :choose 0)))
+    (is (= {:meat 12000, :hide 1, :tallow 2000} (:citizen/inventory butcher)))
+    (is (= 140 (reduce + (vals (:citizen/costs butcher)))))))
+
+(deftest unattended-tanning-survives-a-night-and-can-only-be-collected-once
+  (let [db (d/db-with @textile-town
+                      [{:citizen/id :martha,
+                        :citizen/inventory {:hide 1, :bark 1000},
+                        :citizen/costs {:hide 20, :bark 2}}
+                       {:household/id :martha,
+                        :household/production-water 3000}])
+        person #(d/entity % [:citizen/id :martha])
+        started (perform db :martha :leather)
+        [vat batch] (first (supply/processing started (person started)))
+        time (:ready-ms batch)
+        collect (#'economy/collect-batch started (person started) time)
+        pickup #(first (economy/step % (person %) collect time (inc time) nil))
+        result (pickup started)]
+    (is (empty? (:citizen/inventory (person started))))
+    (is (nil? (:citizen/action (person started))))
+    (is (= (* 37 3600000) time))
+    (is (nil? (#'economy/collect-batch started (person started) (dec time))))
+    (is (nil? (economy/craft-location started (person started) :leather)))
+    (is (= 4
+           (get-in
+             (supply/forecast started (person started) [(person started)] 0)
+             [:expected :leather])))
+    (is (= {}
+           (:tomorrow
+             (supply/forecast started (person started) [(person started)] 0))))
+    (is (= 4 (:leather (:citizen/inventory (person (pickup result))))))
+    (is (nil? (:place/batch (d/entity result (:db/id vat)))))))

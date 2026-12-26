@@ -41,7 +41,7 @@
         questions (sort-by :question/opened-ms (questions/active citizen))
         problems
           (concat
-            (when (and (zero? (get stock :garment 0))
+            (when (and (zero? (goods/clothing-count stock))
                        (:citizen/clothing-until-ms citizen)
                        (goods/clothing-due? (:citizen/clothing-until-ms citizen)
                                             time))

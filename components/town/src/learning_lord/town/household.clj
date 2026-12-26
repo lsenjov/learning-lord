@@ -649,11 +649,13 @@
 
 (defn storage-space
   [store good]
-  (max 0
-       (quot (- (goods/capacity (:place/kind store))
-                (goods/weight (:chest/inventory store))
-                (:chest/reserved-grams store 0))
-             (goods/grams good))))
+  (if (= good :sheep)
+    0
+    (max 0
+         (quot (- (goods/capacity (:place/kind store))
+                  (goods/weight (:chest/inventory store))
+                  (:chest/reserved-grams store 0))
+               (goods/grams good)))))
 
 (defn- stock-action
   [town citizen store]
@@ -881,21 +883,26 @@
                             (> (get pack fetch 0)
                                (get (:citizen/inventory citizen) fetch 0)))
                 false)]
-        (d/db-with town
-                   (cond-> [clear
-                            {:db/id (:db/id citizen),
-                             :citizen/inventory pack,
-                             :citizen/costs pack-costs}
-                            {:db/id (:db/id fixture),
-                             :chest/inventory store,
-                             :chest/costs store-costs}]
-                     (and fetch (pos? (food/kcal-per-unit fetch)))
-                       (conj [:db/add (:db/id citizen) :citizen/preparing-until
-                              (+ 600000
-                                 (:town/time-ms (d/entity town [:town/id :town])
-                                                0))])
-                     clear-deposit? (conj [:db/retract (:db/id citizen)
-                                           :citizen/deposit]))))
+        (d/db-with
+          town
+          (cond-> [clear
+                   {:db/id (:db/id citizen),
+                    :citizen/inventory pack,
+                    :citizen/costs pack-costs}
+                   {:db/id (:db/id fixture),
+                    :chest/inventory store,
+                    :chest/costs store-costs}]
+            (and fetch (pos? (food/kcal-per-unit fetch)))
+              (conj [:db/add (:db/id citizen) :citizen/preparing-until
+                     (+ 600000
+                        (:town/time-ms (d/entity town [:town/id :town]) 0))])
+            clear-deposit? (conj [:db/retract (:db/id citizen)
+                                  :citizen/deposit])
+            (and clear-deposit? (seq (:citizen/byproducts citizen)))
+              (conj {:db/id (:db/id citizen),
+                     :citizen/deposit (first (:citizen/byproducts citizen)),
+                     :citizen/byproducts (vec (rest (:citizen/byproducts
+                                                      citizen)))}))))
       (d/db-with town [clear]))))
 
 (defn food-needed
