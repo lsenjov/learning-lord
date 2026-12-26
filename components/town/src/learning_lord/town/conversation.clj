@@ -200,7 +200,7 @@
       (start town citizens time :breakfast topic false)
       town)))
 
-(defn- nearby
+(defn nearby
   [town]
   ;; Sweep positions by x so only neighbours need a distance and wall
   ;; check.
@@ -225,6 +225,16 @@
                     roll (mod (hash [pair time]) 100)]
                 (if-let [topic (when (and (< roll 30)
                                           (every? available? citizens)
+                                          (every?
+                                            (fn [[person other]]
+                                              (let [partner (get-in
+                                                              person
+                                                              [:citizen/company
+                                                               :partner])]
+                                                (or (nil? partner)
+                                                    (= partner
+                                                       (:citizen/id other)))))
+                                            [[a b] [b a]])
                                           (or (zero? (mod time stationary-ms))
                                               (some walking? citizens))
                                           (not (recent? time citizens))

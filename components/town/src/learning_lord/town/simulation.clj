@@ -14,6 +14,7 @@
     [learning-lord.town.needs :as needs]
     [learning-lord.town.leisure :as leisure]
     [learning-lord.town.engagement :as engagement]
+    [learning-lord.town.company :as company]
     [clojure.java.io :as io]
     [learning-lord.town.calendar :as calendar]
     [learning-lord.town.tax :as tax]
@@ -180,9 +181,9 @@
                :energy-kcal (food/energy-kcal (energy-deadline town citizen)
                                               time),
                :thirsty? (<= ml thirsty-water-ml),
-               :activity (if (:citizen/stopped-to-talk? citizen)
-                           :talking
-                           (:citizen/activity citizen :idle))}))
+               :activity (cond (:citizen/stopped-to-talk? citizen) :talking
+                               (:citizen/company citizen) :socialising
+                               :else (:citizen/activity citizen :idle))}))
       (entities town :citizen/id))))
 
 (defn explored-regions
@@ -312,6 +313,7 @@
                                                          :wake-ms wake}
                                (>= time sleep) {:status :needs-sleep}
                                :else {:due-ms sleep})}}
+        (:citizen/company citizen) (assoc :company (:citizen/company citizen))
         (:citizen/leisure citizen) (assoc :leisure
                                      (:citizen/leisure citizen) :outcomes
                                      (:citizen/outcomes citizen {}))
@@ -1428,7 +1430,8 @@
                 town (if (zero? (mod (civil-time-ms time) day-ms))
                        (track-time town citizen time idle-until-ms :idle)
                        town)]
-            (cond (and (:place outing) (interrupt-outing? town citizen time))
+            (cond (and (or (:place outing) (:citizen/company citizen))
+                       (interrupt-outing? town citizen time))
                     (recur (d/db-with
                              town
                              [[:db/retract entity-id :citizen/idle-until-ms]
@@ -1524,6 +1527,10 @@
                                        time
                                        until
                                        :idle)]
+                  ;; Resolve invitations before either participant starts
+                  ;; walking.
+                  (when (and boundary choice)
+                    (vswap! boundary #(min (or % time) time)))
                   (recur town time (conj instant-actions :idle)))
               (= :market (:kind target))
                 (recur (if (:complete-ms target)
@@ -1614,9 +1621,10 @@
     ;; Movement order must not delay another citizen's sleep or a
     ;; negotiation interrupting a conversation.
     (loop [stop end]
-      (let [[snapshot contact] (walk stop)
+      (let [[snapshot interaction] (walk stop)
             pending (arrivals snapshot)
-            earliest (some->> [(:v (first pending)) contact (arrival snapshot)
+            earliest (some->> [(:v (first pending)) interaction
+                               (arrival snapshot)
                                (woodland/first-check town snapshot start)]
                               (keep identity)
                               seq
@@ -1643,10 +1651,16 @@
                     ;; only in the tentative endpoint. Halve the walk until
                     ;; both snapshots agree instead of retrying every ms.
                     (if (> stop (inc start))
-                      (recur (if contact
+                      (recur (if interaction
                                (+ start (quot (- stop start) 2))
                                (inc start)))
                       [(commit-sleep-arrivals snapshot pending) stop]))))))))
+
+(defn- interactions
+  [town time]
+  (-> town
+      (company/reconcile time free-for-market?)
+      (engagement/sync-partners time)))
 
 (defn- advance-slice
   [town citizens start end]
@@ -1655,9 +1669,8 @@
                                         start
                                         urgent?
                                         economy/craft-location)
-        town (if (identical? town scheduled)
-               town
-               (engagement/sync-partners scheduled start))
+        town
+          (if (identical? town scheduled) town (interactions scheduled start))
         end (reduce (fn [limit {:keys [v]}] (min limit (:complete-ms v limit)))
               (instruction/deadline town start end)
               (draws town))
@@ -1685,6 +1698,7 @@
         end (if (some #(get-in % [:v :walking?]) active)
               (min end (+ start interval-ms))
               end)
+        end (company/deadline town start end)
         end (conversation/deadline town active start end false next-decision)
         [snapshot stop] (advance-to-event town citizens start end)
         midnight? (and (> stop start) (zero? (mod (civil-time-ms stop) day-ms)))
@@ -1706,10 +1720,9 @@
     (if midnight?
       ;; Offer new conversations only once the next drawer is known.
       (let [[settled _] (advance-slice town citizens stop stop)]
-        [(engagement/sync-partners
-           (conversation/advance settled [] stop urgent?)
-           stop) stop])
-      [(engagement/sync-partners town stop) stop])))
+        [(interactions (conversation/advance settled [] stop urgent?) stop)
+         stop])
+      [(interactions town stop) stop])))
 
 (defn- migrate-food
   [town citizens start]
@@ -1822,7 +1835,10 @@
                                (instruction/deadline
                                  town
                                  start
-                                 (min midnight (+ start quiet-window-ms)))
+                                 (company/deadline
+                                   town
+                                   start
+                                   (min midnight (+ start quiet-window-ms))))
                                true
                                next-decision)
         (entities town :citizen/id)))))
@@ -1844,7 +1860,7 @@
                     (conversation/progress-active (conversation/active town)
                                                   start
                                                   urgent?)
-                    (engagement/sync-partners start))
+                    (interactions start))
            time start]
       (if (= time end)
         town

@@ -4,7 +4,9 @@
 
 (defn- groups
   [town]
-  (concat (for [{:keys [e]} (d/datoms town :aevt :conversation/state)]
+  (concat (for [{:keys [e v]} (d/datoms town :aevt :citizen/company)]
+            [(:citizen/id (d/entity town e)) (:partner v)])
+          (for [{:keys [e]} (d/datoms town :aevt :conversation/state)]
             (:conversation/participants (d/entity town e)))
           (for [{:keys [e v]} (d/datoms town :aevt :study/session)
                 :when (#{:household :instruction} (:mode v))]
