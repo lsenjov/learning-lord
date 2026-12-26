@@ -133,7 +133,8 @@
   [citizen]
   (and (not (water/waiting? (:citizen/action citizen)))
        (not (:citizen/foraging citizen))
-       (not (:citizen/idle-until-ms citizen))
+       (or (= :walking (:citizen/activity citizen))
+           (not (:citizen/idle-until-ms citizen)))
        (not (:complete-ms (:citizen/action citizen)))))
 
 (defn- start
@@ -241,6 +242,9 @@
                         stop? (and (or interesting? fresh?)
                                    (< roll 12)
                                    (some walking? citizens)
+                                   (not-any? #(#{:walking :visiting}
+                                                (:citizen/activity %))
+                                             citizens)
                                    (every? #(or (walking? %)
                                                 (:citizen/idle-until-ms %))
                                            citizens))]

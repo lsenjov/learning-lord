@@ -12,6 +12,7 @@
     [learning-lord.town.skills :as skills]
     [learning-lord.town.personality :as personality]
     [learning-lord.town.needs :as needs]
+    [learning-lord.town.leisure :as leisure]
     [learning-lord.town.engagement :as engagement]
     [clojure.java.io :as io]
     [learning-lord.town.calendar :as calendar]
@@ -44,7 +45,7 @@
 (def ^:private walking-speed 1.4)
 (def ^:private max-step-ms 1000)
 (def ^:private quiet-window-ms 60000)
-(def ^:private idle-wait-ms 300000)
+(def ^:private idle-wait-ms leisure/wait-ms)
 (def ^:private hour-ms 3600000)
 (def ^:private day-ms calendar/day-ms)
 (def ^:private first-bedtime-ms (* 16 hour-ms))
@@ -311,6 +312,9 @@
                                                          :wake-ms wake}
                                (>= time sleep) {:status :needs-sleep}
                                :else {:due-ms sleep})}}
+        (:citizen/leisure citizen) (assoc :leisure
+                                     (:citizen/leisure citizen) :outcomes
+                                     (:citizen/outcomes citizen {}))
         (:citizen/social-visits citizen) (assoc :gatherings
                                            (gathering/estimates citizen))
         (:citizen/woodland citizen) (assoc :woodland
@@ -431,13 +435,29 @@
         (when (and destination
                    (not= position destination)
                    (navigation/route world position destination))
-          [:going-home {:position destination}])))))
+          [:going-home {:position destination, :purpose :idle}])))))
 
 (defn- free-for-market?
   [town citizen time]
   (not (or (urgent? town citizen time)
            (seq (commitments/assigned town citizen))
            (construction/assigned-order town citizen))))
+
+(defn- spare-time
+  [town citizen home-memory time]
+  (let [home (return-home town citizen home-memory time)
+        waited (:citizen/idle-since-ms citizen)]
+    (if (and waited
+             (>= (- time waited) idle-wait-ms)
+             (free-for-market? town citizen time)
+             (not (:citizen/conversation citizen)))
+      (let [options
+              (leisure/options town citizen (:position (second home)) travel-ms)
+            choice (leisure/choose citizen time options)]
+        (if (= :home (:kind choice))
+          [:going-home (assoc (second home) :choice choice)]
+          [:idle {:choice choice}]))
+      (or home [:idle nil]))))
 
 (defn- market-choice
   [town citizen time]
@@ -472,8 +492,7 @@
                       (farm-job town citizen time false)))
         fallback (fn []
                    (or (when-let [job @farm] [(:activity job) job])
-                       (return-home town citizen home-memory time)
-                       [:idle nil]))]
+                       (spare-time town citizen home-memory time)))]
     (or
       (when sleep-due?
         (if (= :home (:kind home-memory))
@@ -547,6 +566,25 @@
                  food/provision-kcal)
           (forage-decision town citizen position)))
       (fallback))))
+
+(defn- work-choice
+  [town citizen time]
+  (let [[activity target problems :as result] (decision town citizen time)
+        trip (when (and (or (= :trade (:kind target))
+                            (some #(= :supplier (:type %)) problems))
+                        (free-for-market? town citizen time))
+               (market/shopping-trip town
+                                     citizen
+                                     time
+                                     (when (= :trade (:kind target)) target)))]
+    (if trip [(:activity trip) trip problems] result)))
+
+(defn- interrupt-outing?
+  [town citizen time]
+  (or (not (free-for-market? town citizen time))
+      (and (zero? (mod time quiet-window-ms))
+           (< (:citizen/idle-since-ms citizen) time)
+           (not= :idle (first (work-choice town citizen time))))))
 
 (defn- update-citizen
   [town citizen attributes]
@@ -740,7 +778,13 @@
                (needs/transition
                  citizen
                  time
-                 source
+                 (if (= :idle activity)
+                   (when-let [outing (leisure/active citizen)]
+                     (when (:place outing)
+                       (if (:arrived-ms outing)
+                         [:place (:place outing)]
+                         :walking)))
+                   source)
                  (if sleep? #{} (get-in citizen [:citizen/needs :partners] #{}))
                  sleep?)]
       (d/db-with town [[:db/add (:db/id citizen) :citizen/needs state]])
@@ -1254,6 +1298,9 @@
         (throw (citizen-loop-failure citizen time instant-actions)))
       (cond
         practice-change (recur practice-change time instant-actions)
+        (and (get-in citizen [:citizen/leisure :prior-contact-ms])
+             (or action wake-ms (not idle-until-ms) (<= idle-until-ms time)))
+          (recur (leisure/finish town citizen time) time instant-actions)
         (and wake-ms (< time wake-ms))
           (let [town (track-time town citizen time (min end wake-ms) :sleeping)]
             (if (<= wake-ms end) (recur town wake-ms []) town))
@@ -1375,13 +1422,34 @@
                      [])
               town))
         (and idle-until-ms (< time idle-until-ms))
-          (let [town (begin-experience town citizen time :idle)
+          (let [outing (leisure/active citizen)
+                destination (:position outing)
+                town (begin-experience town citizen time :idle)
                 town (if (zero? (mod (civil-time-ms time) day-ms))
-                       ;; Midnight closes all open capacity and workload
-                       ;; intervals.
                        (track-time town citizen time idle-until-ms :idle)
                        town)]
-            (if (<= idle-until-ms end) (recur town idle-until-ms []) town))
+            (cond (and (:place outing) (interrupt-outing? town citizen time))
+                    (recur (d/db-with
+                             town
+                             [[:db/retract entity-id :citizen/idle-until-ms]
+                              [:db/retract entity-id :citizen/idle-since-ms]])
+                           time
+                           instant-actions)
+                  (and destination
+                       (not (:arrived-ms outing))
+                       (= position destination))
+                    (recur (leisure/arrive town (d/entity town entity-id) time)
+                           time
+                           instant-actions)
+                  (and destination (not (:arrived-ms outing)) (< time end))
+                    (let [[moved until] (move-towards town
+                                                      citizen
+                                                      destination
+                                                      time
+                                                      (min end idle-until-ms))]
+                      (recur moved until []))
+                  (<= idle-until-ms end) (recur town idle-until-ms [])
+                  :else town))
         ;; Publish every carpenter's rate together before any midnight
         ;; quotes.
         (and (= time end)
@@ -1416,17 +1484,11 @@
                                       (household/stock-target town citizen))]
                       [(:activity target) target]
                       [:seeking-water well])
-                    (decision town citizen time))
-                trip (when (and (or (= :trade (:kind target))
-                                    (some #(= :supplier (:type %)) problems))
-                                (free-for-market? town citizen time))
-                       (market/shopping-trip town
-                                             citizen
-                                             time
-                                             (when (= :trade (:kind target))
-                                               target)))
-                target (or trip target)
-                activity (if trip (:activity trip) activity)
+                    (work-choice town citizen time))
+                choice (:choice target)
+                town (if choice
+                       (update-citizen town citizen {:citizen/leisure choice})
+                       town)
                 town (if (= :market (:kind target))
                        town
                        (market/leave town citizen))
@@ -1450,16 +1512,19 @@
               (= :idle activity)
                 (let [until
                         (next-decision town citizen time (+ time idle-wait-ms))
-                      town (-> (track-time town citizen time until :idle)
-                               (update-citizen citizen
-                                               {:citizen/activity :idle,
-                                                :citizen/idle-since-ms time,
-                                                :citizen/idle-until-ms until}))]
-                  (if (<= until end)
-                    (recur town
-                           until
-                           (if (= time until) (conj instant-actions :idle) []))
-                    town))
+                      town (update-citizen
+                             town
+                             citizen
+                             {:citizen/activity
+                                (if (:place choice) :walking :idle),
+                              :citizen/idle-since-ms time,
+                              :citizen/idle-until-ms until})
+                      town (track-time town
+                                       (d/entity town entity-id)
+                                       time
+                                       until
+                                       :idle)]
+                  (recur town time (conj instant-actions :idle)))
               (= :market (:kind target))
                 (recur (if (:complete-ms target)
                          (update-citizen town
@@ -1724,7 +1789,7 @@
                  [thirsty-water-ml (time-ms town)]]])))
 
 (defn- waiting-until
-  [start {:citizen/keys [wake-ms action foraging idle-until-ms]}]
+  [start {:citizen/keys [wake-ms action foraging idle-until-ms activity]}]
   (cond wake-ms wake-ms
         action (case (:kind action)
                  (:study :farm :craft :build-bed :build-object)
@@ -1736,6 +1801,7 @@
                  start)
         foraging (let [[_ since] foraging]
                    (+ since (* (forage-batch since start) food/batch-ms)))
+        (= :walking activity) start
         idle-until-ms idle-until-ms
         :else start))
 

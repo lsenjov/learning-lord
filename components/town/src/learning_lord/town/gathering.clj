@@ -8,14 +8,14 @@
 (def ^:private empty-summary
   {:visits 0, :with-company 0, :distinct-total 0, :company-total 0.0})
 
-(defn- period
+(defn period
   [time]
   (let [hour (mod (quot (calendar/civil-time-ms time) hour-ms) 24)]
     (cond (<= 6 hour 11) :morning
           (<= 12 hour 17) :afternoon
           :else :evening)))
 
-(defn- public-places
+(defn public-places
   [town]
   (for [{:keys [e v]} (d/datoms town :aevt :place/kind)
         :when (#{:well :market-square} v)
