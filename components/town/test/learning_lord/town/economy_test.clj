@@ -1,6 +1,7 @@
 (ns learning-lord.town.economy-test
   (:require [clojure.test :refer [deftest is]]
             [datascript.core :as d]
+            [learning-lord.town.economy :as economy]
             [learning-lord.town.goods :as goods]
             [learning-lord.town.interface :as town]
             [learning-lord.town.trade :as trade]))
@@ -45,6 +46,26 @@
     (is (= 200 (:flax (:citizen/inventory buyer))))
     (is (= :crafting (:citizen/activity buyer)))
     (is (pos? (:thread (:citizen/inventory (citizen after-work :alice)) 0)))))
+
+(deftest workshop-reuses-supplier-searches-within-a-decision
+  (let [db (workshop-fixture)
+        buyer (citizen db :alice)
+        calls (atom [])
+        decide #(economy/decision db buyer 100 false)]
+    (with-redefs [trade/decision
+                    (fn [_ _ _ good _] (swap! calls conj good) nil)]
+      (is (= :explore-commerce (:activity (decide))))
+      (is (= {:flax 1, :thread 1} (frequencies @calls))))
+    (is (= [:flax 400] ((juxt :good :wanted) (decide))))))
+
+(deftest a-baker-checks-for-firewood-once-across-fuel-and-workshop-plans
+  (let [db (town/expanded-town 1)
+        calls (atom [])]
+    (with-redefs [trade/decision
+                    (fn [_ _ _ good _] (swap! calls conj good) nil)]
+      (is (= :explore-commerce
+             (:activity (economy/decision db (citizen db :matilda) 0 false))))
+      (is (= {:firewood 1, :flour 1} (frequencies @calls))))))
 
 (deftest replace-worn-garment
   (let [db (d/db-with (town/initial-town :economy)

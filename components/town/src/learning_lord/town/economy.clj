@@ -422,10 +422,9 @@
                  (some (fn [[input n]] (fetch town citizen input n)) needed)
                  (craft-action town citizen good))})))
 
-(defn domestic-choice
-  [town citizen time target quantity]
-  (let [offer #(purchase town citizen time %1 %2)
-        {:keys [step cost hours]} (domestic/plan
+(defn- choose-domestic
+  [town citizen time target quantity offer]
+  (let [{:keys [step cost hours]} (domestic/plan
                                     town
                                     citizen
                                     target
@@ -444,13 +443,23 @@
        :hours hours,
        :expenses (- cost (* hours (domestic/hourly-value town citizen)))})))
 
+(defn domestic-choice
+  [town citizen time target quantity]
+  (choose-domestic town
+                   citizen
+                   time
+                   target
+                   quantity
+                   #(purchase town citizen time %1 %2)))
+
 (defn domestic-action
   [town citizen time target quantity]
   (:action (domestic-choice town citizen time target quantity)))
 
 (defn- fuel-action
-  [town citizen time plan]
-  (when-let [action (domestic-action town citizen time :firewood 1)]
+  [town citizen time plan buy]
+  (when-let [action (:action
+                      (choose-domestic town citizen time :firewood 1 buy))]
     (cond-> (dissoc action :domestic)
       (= :trade (:kind action)) (assoc :plan plan))))
 
@@ -560,15 +569,11 @@
                    target))}))
 
 (defn- shop-for-inputs
-  [town citizen time missing plan]
+  [town citizen time missing plan buy]
   (let [quantities (shortages plan)]
-    (or (when (:firewood missing) (fuel-action town citizen time plan))
+    (or (when (:firewood missing) (fuel-action town citizen time plan buy))
         (some (fn [material]
-                (when-let [action (purchase town
-                                            citizen
-                                            time
-                                            material
-                                            (get quantities material 0))]
+                (when-let [action (buy material (get quantities material 0))]
                   (assoc action :plan plan)))
               (sort (keys missing))))))
 
@@ -577,6 +582,12 @@
   (let [inventory (:tomorrow context)
         {:keys [worker ranked forecast scores]}
           (workshop-options town citizen context)
+        supplier (memoize #(purchase town citizen time % 1))
+        buy (fn [good quantity]
+              (when (pos? quantity)
+                (when-let [action (supplier good)]
+                  (cond-> action
+                    (= :trade (:kind action)) (assoc :wanted quantity)))))
         routes (mapcat #(workshop-routes
                           worker
                           (production/input-stock context % inventory)
@@ -596,7 +607,8 @@
                                                      citizen
                                                      time
                                                      missing
-                                                     (forecast worker target))}
+                                                     (forecast worker target)
+                                                     buy)}
                            (when (empty? (production/missing-inputs good
                                                                     @stock))
                              (craft-plan town citizen good)))
