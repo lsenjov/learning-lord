@@ -107,6 +107,91 @@
     (is (= 1 (:quantity deliver) (:quantity fetch)))
     (is (= :cloth (:good (act ready :alice))))))
 
+(defn- weaving-town
+  [pack stored]
+  (let [db (-> (town/initial-town)
+               (fixture/sale :alice :cloth 8)
+               (d/db-with [{:citizen/id :hugh, :citizen/inventory {:roots 600}}
+                           {:place/id :alice-chest,
+                            :chest/inventory {:thread stored, :roots 12000}}]))
+        here (household/delivery db (person db :alice) :thread 1)]
+    (d/db-with db
+               [{:citizen/id :alice,
+                 :citizen/inventory pack,
+                 :citizen/position (:position here),
+                 :citizen/hydration [900 0]}])))
+
+(defn- occupy-loom
+  [db]
+  (d/db-with db
+             [{:citizen/id :hugh,
+               :citizen/action {:kind :craft,
+                                :good :cloth,
+                                :workstation :alice-loom,
+                                :complete-ms 3600000}}]))
+
+(deftest a-weaver-waits-with-one-batch-while-the-loom-is-busy
+  (let [db (occupy-loom (weaving-town {:roots 600} 8))
+        after (town/advance db 1)
+        alice (person after :alice)
+        free (d/db-with after
+                        [[:db/retract [:citizen/id :hugh] :citizen/action]])]
+    (is (= 6 (:thread (:citizen/inventory alice))))
+    (is (= 2
+           (:thread (:chest/inventory (d/entity after
+                                                [:place/id :alice-chest])))))
+    (is (= :loom (:activity (:citizen/capacity alice))))
+    (is (= :cloth
+           (:good (economy/decision free (person free :alice) 1 false))))))
+
+(deftest a-weaver-can-share-the-surplus-while-waiting
+  (let [db (occupy-loom (weaving-town {:roots 600, :thread 8} 0))
+        action (economy/decision db (person db :alice) 0 false)]
+    (is (= [:thread 2] ((juxt :deliver :quantity) action)))))
+
+(deftest alternative-work-does-not-trigger-a-delivery-and-immediate-refetch
+  (let [pack {:roots 600, :thread 6, :clothing-block 6}
+        db (occupy-loom (weaving-town pack 2))
+        alice (person db :alice)
+        db (d/db-with db
+                      [{:citizen/id :alice,
+                        :citizen/knowledge (assoc (:citizen/knowledge alice)
+                                             :garment {:state :known}),
+                        :citizen/skills (assoc (:citizen/skills alice)
+                                          :sewing {:multiplier 1})}])]
+    (is (= :garment (:good (economy/decision db (person db :alice) 0 false))))))
+
+(deftest a-weaver-without-room-for-a-batch-shares-and-leaves-the-thread
+  (let [full (weaving-town {:roots 600, :clay 24240, :thread 4} 4)
+        alice (person full :alice)
+        delivery (economy/decision full alice 0 false)
+        after (household/transfer full alice delivery)]
+    (is (= [:thread 2] ((juxt :deliver :quantity) delivery)))
+    (is (nil? (:fetch
+                (economy/decision after (person after :alice) 0 false))))))
+
+(deftest a-weaver-unloads-spare-food-before-fetching-a-batch
+  (let [act #(economy/decision % (person % :alice) 0 false)
+        spare-food (weaving-town {:roots 24900} 8)
+        unload (act spare-food)
+        ready (household/transfer spare-food (person spare-food :alice) unload)]
+    (is (= :household-stock (:kind unload)))
+    (is (= 600 (:roots (:citizen/inventory (person ready :alice)))))
+    (is (= [:thread 6] ((juxt :fetch :quantity) (act ready))))))
+
+(deftest inputs-must-fit-together
+  (let [db (d/db-with (town/initial-town)
+                      [{:citizen/id :robert, :citizen/inventory {:clay 24880}}
+                       {:place/id :robert-chest,
+                        :chest/inventory {:cloth 1, :thread 1}}])
+        fits (d/db-with db
+                        [{:citizen/id :robert,
+                          :citizen/inventory {:clay 24840}}])
+        collect #(:action
+                   (#'economy/craft-plan % (person % :robert) :clothing-block))]
+    (is (nil? (collect db)))
+    (is (#{:cloth :thread} (:fetch (collect fits))))))
+
 (deftest paid-inputs-stop-another-household-purchase
   (let [db (town/initial-town)
         action {:kind :trade,
