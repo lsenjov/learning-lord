@@ -905,20 +905,27 @@
            (+ talking-distance arrival-tolerance))
        (navigation/direct? room first-position second-position)))
 
+(defn- within-position-bound?
+  [[x y] [px py] radius]
+  (and (<= (Math/abs (double (- px x))) radius)
+       (<= (Math/abs (double (- py y))) radius)))
+
 (defn- potential-contacts
-  [town buyer good eligible?]
+  [town buyer good eligible? max-distance]
   (let [people (:people (:citizen/trade-memory buyer))
-        profession (availability/supplier-profession good)]
-    (filter (fn [other]
-              (let [id (:citizen/id other)
-                    contact (get people id)]
-                (and (not (#{:study :experiment-trip}
-                           (:kind (:citizen/action other))))
-                     (not= (:db/id other) (:db/id buyer))
-                     (not (same-household? buyer other))
+        profession (availability/supplier-profession good)
+        position (:citizen/position buyer)]
+    (for [{:keys [e v]} (d/datoms town :aevt :citizen/position)
+          :when (and (not= e (:db/id buyer))
+                     (within-position-bound? position v max-distance))
+          :let [other (d/entity town e)
+                id (:citizen/id other)
+                contact (get people id)]
+          :when (and id
+                     (trading-partner? buyer other)
                      (or (not contact) (supplier-lead? contact profession good))
-                     (eligible? id))))
-      (citizens town))))
+                     (eligible? id))]
+      other)))
 
 (defn nearby-contact
   [town room buyer {:keys [good]} time]
@@ -926,7 +933,11 @@
           (availability/supplier-search buyer good time)
         position (:citizen/position buyer)
         {:keys [people]} (:citizen/trade-memory buyer)]
-    (->> (potential-contacts town buyer good eligible?)
+    (->> (potential-contacts town
+                             buyer
+                             good
+                             eligible?
+                             (+ talking-distance arrival-tolerance))
          (filter #(in-talking-range? room position (:citizen/position %)))
          (sort-by (juxt #(supplier-rank reports (:citizen/id %) nil)
                         #(if (contains? people (:citizen/id %)) 0 1)
@@ -1041,15 +1052,25 @@
                                                      (d/entity moved id))
         duration (- end start)]
     (when (and (> duration 1) (<= (or started-ms start) start))
-      (let [others (if seller
-                     (when-let [named (d/entity origin [:citizen/id seller])]
-                       [named])
-                     (potential-contacts
-                       origin
-                       buyer
-                       good
-                       (:eligible?
-                         (availability/supplier-search buyer good start))))
+      ;; Both people can move towards one another. Only rule out pairs
+      ;; that cannot meet even at their fastest speed.
+      (let [reach (+ talking-distance
+                     arrival-tolerance
+                     (* 2 (comfort/max-travel-distance duration)))
+            others
+              (if seller
+                (when-let [named (d/entity origin [:citizen/id seller])]
+                  (when (or next-turn
+                            (within-position-bound? (:citizen/position buyer)
+                                                    (:citizen/position named)
+                                                    reach))
+                    [named]))
+                (potential-contacts
+                  origin
+                  buyer
+                  good
+                  (:eligible? (availability/supplier-search buyer good start))
+                  reach))
             transition (if next-turn lost-contact first-contact)
             check
               (fn [other]

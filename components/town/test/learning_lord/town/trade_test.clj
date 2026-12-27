@@ -2,8 +2,10 @@
   (:require [clojure.test :refer [deftest is]]
             [datascript.core :as d]
             [learning-lord.town.learning :as learning]
+            [learning-lord.town.availability :as availability]
             [learning-lord.town.calendar :as calendar]
             [learning-lord.town.commitments :as plans]
+            [learning-lord.town.comfort :as comfort]
             [learning-lord.town.decision :as decision]
             [learning-lord.town.economy :as economy]
             [learning-lord.town.interface :as town]
@@ -453,6 +455,40 @@
              613.4732139139753))
       (is (= :trade (:kind (:citizen/action (citizen result :lucy)))))
       (is (= 1704635 (:contact-ms (:citizen/action (citizen result :lucy))))))))
+
+(deftest distant-people-skip-eligibility-and-footwear-checks
+  (let [town (d/db-with (fixture)
+                        [{:citizen/id :farmer, :citizen/position [100 0]}
+                         {:citizen/id :weaver,
+                          :citizen/action
+                            {:kind :trade, :seller :farmer, :good :flax}}])
+        buyer (citizen town :weaver)
+        unexpected (fn [& _] (throw (ex-info "Unreachable contact" {})))]
+    (with-redefs [availability/supplier-search (constantly {:eligible?
+                                                              unexpected})]
+      (is (nil? (trade/nearby-contact town nil buyer {:good :flax} 0))))
+    (with-redefs [comfort/travel-distance unexpected]
+      (is (nil? (trade/contact-change town town nil (:db/id buyer) 0 1000))))))
+
+(deftest fast-walkers-can-meet-before-the-step-ends
+  (let [town (d/db-with (fixture)
+                        [{:town/id :town, :town/expansion 4}
+                         {:citizen/id :farmer, :citizen/position [5.3 0.0]}
+                         {:citizen/id :weaver,
+                          :citizen/position [0.0 0.0],
+                          :citizen/action {:kind :trade, :good :flax}}])
+        moved (d/db-with town
+                         [{:citizen/id :weaver, :citizen/position [1.652 0.0]}
+                          {:citizen/id :farmer,
+                           :citizen/position [3.648 0.0]}])]
+    (with-redefs [comfort/footwear (fn [_ _] {:good :boots, :remaining 1000})]
+      (is (= 999
+             (trade/contact-change town
+                                   moved
+                                   nil
+                                   (:db/id (citizen town :weaver))
+                                   0
+                                   1000))))))
 
 (deftest moving-trade-contact-starts-at-first-shared-position
   (let [town (moving-contact-fixture
