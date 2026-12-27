@@ -215,6 +215,35 @@
                                   :citizen/hydration [900 time]})))]
     (town/advance ready 30000)))
 
+(deftest floor-sleep-leaves-time-for-shared-breakfast
+  (let [base (d/db-with (town/expanded-town 1)
+                        [{:place/id :alice-chest,
+                          :chest/inventory {:roots 1200}}])
+        blanket {:id [:alice 1],
+                 :good :blanket,
+                 :holder :hugh,
+                 :user :hugh,
+                 :remaining 120}]
+    (doseq [items [{} {[:alice 1] blanket}]]
+      (let [db (d/db-with base [{:household/id :alice, :household/items items}])
+            asleep (sleep-on-night db 1 :alice)
+            dawn (d/db-with asleep
+                            [{:town/id :town,
+                              :town/time-ms (dec (* 24 hour-ms))}])
+            morning (town/advance dawn 60000)]
+        (is (= :bed (:surface (outcome asleep :alice))))
+        (is (= :floor (:surface (outcome asleep :hugh))))
+        (is (= items
+               (:household/items (d/entity asleep [:household/id :alice]))))
+        (is (nil? (get-in (citizen asleep :hugh) [:citizen/benefits :blanket])))
+        (doseq [id [:alice :hugh]]
+          (let [c (citizen asleep id)]
+            (is (= (* 8 hour-ms)
+                   (- (:citizen/wake-ms c)
+                      (get-in c [:citizen/needs :at-ms])))))
+          (is (= :eating-breakfast
+                 (:citizen/activity (citizen morning id)))))))))
+
 (deftest completed-bed-clears-the-households-need
   (let [first-night (sleep-on-night (town/initial-town) 1 :alice)
         second-night (sleep-on-night first-night 2 :hugh)

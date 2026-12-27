@@ -1072,27 +1072,24 @@
                     production/minimum-hourly-return)
           footwear (delay (some #(household/known-equipment town citizen %)
                                 [:boots :shoes]))]
-      (some
-        (fn [good]
-          (when (and (get (:citizen/benefits citizen) good)
-                     (plans/available? citizen good time)
-                     (if (#{:boots :shoes} good)
-                       (not @footwear)
-                       (and (not (household/known-equipment town citizen good))
-                            (case good
-                              :candle (and (zero? (:household/candles purse 0))
-                                           (<= (:household/lit-until-ms purse 0)
-                                               time))
-                              :blanket
-                                (pos? (:citizen/floor-sleep-nights citizen 0))
-                              (useful-tool? citizen good))))
-                     (let [price (personal-limit citizen good)]
-                       (and (< (* 2 price) (:household/coins purse 0))
-                            (benefits/worthwhile? citizen good price wage))))
-            (when-let [a (:action (ware-choice town citizen time good 1))]
-              (assoc a :improvement good))))
-        [:boots :shoes :blanket :candle :axe :pickaxe :hoe :sickle :knife
-         :shears :hammer :rope]))))
+      (some (fn [good]
+              (when (and
+                      (get (:citizen/benefits citizen) good)
+                      (plans/available? citizen good time)
+                      (if (#{:boots :shoes} good)
+                        (not @footwear)
+                        (and (not (household/known-equipment town citizen good))
+                             (if (= :candle good)
+                               (and (zero? (:household/candles purse 0))
+                                    (<= (:household/lit-until-ms purse 0) time))
+                               (useful-tool? citizen good))))
+                      (let [price (personal-limit citizen good)]
+                        (and (< (* 2 price) (:household/coins purse 0))
+                             (benefits/worthwhile? citizen good price wage))))
+                (when-let [a (:action (ware-choice town citizen time good 1))]
+                  (assoc a :improvement good))))
+            [:boots :shoes :candle :axe :pickaxe :hoe :sickle :knife :shears
+             :hammer :rope]))))
 
 (defn- install
   [town citizen good]

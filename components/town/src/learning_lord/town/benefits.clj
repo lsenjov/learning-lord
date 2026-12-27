@@ -18,8 +18,7 @@
      {:purpose :build, :skill :blacksmithing, :hours 20.0, :life-units 100},
    :candle {:purpose :light, :hours 1.0, :life-units 6},
    :shoes {:purpose :protect-feet, :hours 2.0, :life-units 60000},
-   :boots {:purpose :protect-feet, :hours 5.0, :life-units 150000},
-   :blanket {:purpose :keep-warm, :hours 45.0, :life-units 120}})
+   :boots {:purpose :protect-feet, :hours 5.0, :life-units 150000}})
 
 (def ^:private profession-knowledge
   {:woodcutter #{:axe},
@@ -32,7 +31,7 @@
    :carpenter #{:hammer :axe},
    :tanner #{:knife},
    :cook #{:knife},
-   :tailor #{:shears :blanket},
+   :tailor #{:shears},
    :chandler #{:candle}})
 
 (defn- entry

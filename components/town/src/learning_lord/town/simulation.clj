@@ -872,8 +872,7 @@
                                :citizen/foraging [(:id target) time]})
       :home (let [night (bedtime time)
                   outcome (:outcome target)
-                  floor? (= :floor (:surface outcome))
-                  [town duration] (comfort/sleep town citizen floor?)]
+                  floor? (= :floor (:surface outcome))]
               (cond-> (-> town
                           (begin-experience citizen time :sleeping)
                           (planning/bedtime citizen time)
@@ -881,7 +880,7 @@
                             citizen
                             (cond-> {:citizen/activity :sleeping,
                                      :citizen/last-bedtime-ms night,
-                                     :citizen/wake-ms (+ time duration)}
+                                     :citizen/wake-ms (+ time sleep-ms)}
                               outcome (assoc :citizen/sleep-outcome
                                         (assoc outcome :night-ms night))
                               floor? (assoc :citizen/floor-sleep-nights

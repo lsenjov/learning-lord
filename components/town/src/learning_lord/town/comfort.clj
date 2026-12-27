@@ -58,13 +58,3 @@
                                     equipped-distance)]
       [used (- base-ms (* saved 3600000.0))])
     [town (/ (* 1000.0 distance) 1.4)]))
-
-(defn sleep
-  [town citizen floor?]
-  (if (and (expansion? town) floor? (equipment/active town citizen :blanket))
-    [(benefits/record-use (equipment/wear town citizen :blanket 1)
-                          citizen
-                          :blanket
-                          0.75
-                          1) 29700000]
-    [town (* (if (and (expansion? town) floor?) 9 8) 3600000)]))

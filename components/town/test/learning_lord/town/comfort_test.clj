@@ -71,19 +71,6 @@
               {:household/id :h, :household/bowls 2, :household/jug? true}])]
     (is (= 1.0 (comfort/speed-factor db (d/entity db [:citizen/id :c]))))))
 
-(deftest floor-sleep-uses-blanket-and-expansion-gates-change
-  (let [town (fixture true {:good :blanket, :remaining 120})
-        citizen (d/entity town [:citizen/id :c])
-        [town duration] (comfort/sleep town citizen true)
-        legacy (fixture false {:good :blanket, :remaining 120})
-        [_ legacy-duration]
-          (comfort/sleep legacy (d/entity legacy [:citizen/id :c]) true)]
-    (is (= 29700000 duration))
-    (is (= 119
-           (get-in (d/entity town [:household/id :h])
-                   [:household/items [:h 1] :remaining])))
-    (is (= (* 8 3600000) legacy-duration))))
-
 (deftest standing-still-does-not-use-shoes
   (let [db (fixture true {:good :shoes})
         [result ms] (comfort/travel db (d/entity db [:citizen/id :c]) 0)]

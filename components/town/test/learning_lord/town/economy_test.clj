@@ -138,6 +138,18 @@
         (is (= 1 (:wanted action)))
         (is (seq (:plan action)))))))
 
+(deftest past-blanket-savings-no-longer-prompt-a-purchase
+  (let [db (d/db-with (town/initial-town)
+                      [{:citizen/id :alice,
+                        :citizen/floor-sleep-nights 1,
+                        :citizen/benefits {:blanket {:expected-hours-saved 90,
+                                                     :uses 1}},
+                        :citizen/trade-memory
+                          {:people {:edith {:profession :tailor,
+                                            :position [541 507]}}}}])]
+    (is (not= :blanket
+              (:good (economy/decision db (citizen db :alice) 0 false))))))
+
 (deftest replace-worn-garment
   (let [db (d/db-with (town/initial-town :economy)
                       [{:citizen/id :edith,
