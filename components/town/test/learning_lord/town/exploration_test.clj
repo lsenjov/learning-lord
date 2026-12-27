@@ -212,3 +212,62 @@
                         (town/advance first-step)
                         (town/advance (- 1000 first-step)))]
           (is (= 550 (:citizen/idle-since-ms (d/entity after id)))))))))
+
+(defn- commerce-walk
+  [db]
+  (let [id [:citizen/id :joan]
+        target {:position [48.0 48.0], :looking-for [:flax]}
+        walk (#'simulation/begin-walk db (d/entity db id) 0 :exploring target)]
+    (d/db-with
+      db
+      [{:db/id id, :citizen/activity :exploring, :citizen/walk walk}])))
+
+(defn- continuing?
+  [db time]
+  (boolean (#'simulation/resume-walk
+            db
+            (d/entity db [:citizen/id :joan])
+            time
+            (inc time))))
+
+(deftest personal-trade-opportunities-interrupt-commercial-exploration
+  (let [base (d/db-with (town/initial-town :exploration)
+                        [{:citizen/id :joan,
+                          :citizen/position [90.0 144.0],
+                          :citizen/explored-regions #{},
+                          :citizen/hydration [900 0],
+                          :citizen/availability {:flax {:will {:wait-until
+                                                                 2000}}}}])
+        walking (commerce-walk base)
+        near (d/db-with walking
+                        [{:citizen/id :will, :citizen/position [170.0 144.0]}])
+        far (d/db-with walking
+                       [{:citizen/id :will, :citizen/position [180.0 144.0]}])
+        news (d/db-with walking
+                        [{:citizen/id :joan,
+                          :citizen/availability {:flax {:will {:kind
+                                                                 :restock}}}}])]
+    (is (continuing? walking 1999))
+    (is (not (continuing? walking 2000)))
+    (is (continuing? far 100))
+    (is (not (continuing? near 100)))
+    (is (not (continuing? news 100)))))
+
+(deftest a-supplier-retry-waits-until-the-next-decision-boundary
+  (let [id [:citizen/id :joan]
+        db (d/db-with (town/initial-town :exploration)
+                      [[:db/retractEntity [:citizen/id :will]]
+                       {:db/id id,
+                        :citizen/hydration [900 0],
+                        :citizen/explored-regions #{},
+                        :citizen/availability {:flax {:will {:wait-until
+                                                               550}}}}])
+        calls (atom [])
+        choose (fn [_ _ time]
+                 (swap! calls conj time)
+                 [:exploring {:position [336.0 144.0], :looking-for [:flax]}])]
+    (with-redefs [simulation/work-choice choose]
+      (let [after (town/advance db 1000)]
+        (is (= [0] @calls))
+        (town/advance after 1000)
+        (is (= [0 1000] @calls))))))

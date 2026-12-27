@@ -1,6 +1,7 @@
 (ns learning-lord.town.market
   (:require [datascript.core :as d]
             [learning-lord.town.calendar :as calendar]
+            [learning-lord.town.comfort :as comfort]
             [learning-lord.town.household :as household]
             [learning-lord.town.market-learning :as learning]
             [learning-lord.town.navigation :as navigation]))
@@ -35,23 +36,45 @@
   (and (:representative? (:citizen/market citizen))
        (present? town citizen time)))
 
+(defn- arrival-ms
+  [town citizen time position]
+  (+ time
+     (/ (navigation/path-distance (household/room-geometry town)
+                                  (:citizen/position citizen)
+                                  position)
+        0.0014)))
+
 (defn- trip
   [town citizen time]
   (when-let [position (get-in (:citizen/discovered-places citizen)
                               [:market-square :position])]
     (let [[open close] (hours time)]
       (when (and (< time close) (d/entity town [:place/id :market-square]))
-        (let [walk (/ (navigation/path-distance (household/room-geometry town)
-                                                (:citizen/position citizen)
-                                                position)
-                      0.0014)
-              arrival (+ time walk)]
+        (let [arrival (arrival-ms town citizen time position)]
           (when (and (<= open (+ arrival check-ms)) (< arrival close))
             {:kind :market,
              :position position,
              :activity :going-to-market,
              :open-ms open,
              :close-ms close}))))))
+
+(defn departure-check-ms
+  "Earliest time a walk could put arrival inside the market window."
+  [town citizen time]
+  (when (and (:citizen/household citizen)
+             (not (:citizen/market citizen))
+             (not= (calendar/calendar-day time)
+                   (:citizen/market-shopping-day citizen)))
+    (when-let [position (get-in (:citizen/discovered-places citizen)
+                                [:market-square :position])]
+      (let [[open _] (hours time)
+            earliest (- open check-ms)]
+        (when (and (< time earliest) (d/entity town [:place/id :market-square]))
+          ;; Walking directly away increases travel time while the clock
+          ;; advances.
+          (let [gap (- earliest (arrival-ms town citizen time position))
+                rate (+ 1.0 (comfort/speed-factor town citizen))]
+            (when (pos? gap) (+ time (long (Math/ceil (/ gap rate)))))))))))
 
 (declare prefer-market? attendance-score)
 

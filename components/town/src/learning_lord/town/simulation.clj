@@ -12,6 +12,7 @@
     [learning-lord.town.demand-sales :as sales]
     [learning-lord.town.exploration :as exploration]
     [learning-lord.town.planning :as planning]
+    [learning-lord.town.supply :as supply]
     [learning-lord.town.water :as water]
     [learning-lord.town.commitments :as commitments]
     [learning-lord.town.instruction :as instruction]
@@ -584,7 +585,9 @@
                                                                   citizen
                                                                   position)]
                               [:exploring
-                               (assoc target :purpose (:purpose action))])
+                               (assoc target
+                                 :purpose (:purpose action)
+                                 :looking-for (mapv :good questions))])
                             (when (= :forage (:fallback action))
                               (forage-decision town citizen position))
                             (fallback))
@@ -1458,18 +1461,60 @@
             dissoc
             :household/items)))
 
+(defn- next-opportunity
+  "Recheck at a decision boundary without splitting movement for a possible trade."
+  [town citizen time]
+  (reduce min
+    Long/MAX_VALUE
+    (filter #(and % (< time %))
+      (concat [(market/departure-check-ms town citizen time)
+               (:citizen/clothing-until-ms citizen)
+               (:citizen/preparing-until citizen)]
+              (vals (:citizen/repair-retries citizen))
+              (for [[_ suppliers] (:citizen/availability citizen)
+                    [_ evidence] suppliers]
+                (:wait-until evidence))
+              (map (comp :ready-ms second) (supply/processing town citizen))))))
+
+(defn- responsibilities
+  [town citizen]
+  [(into #{} (map :db/id) (:memory/_expecting citizen))
+   (when (knowledge/known? citizen :carpentry)
+     (:object (construction/assigned-order town citizen)))])
+
 (defn- begin-walk
   [town citizen time activity target]
-  (when (and (= activity :seeking-water) (nil? (:kind target)))
-    {:activity activity,
-     :target target,
-     :day (calendar-day time),
-     :needs (walk-needs town citizen time),
-     :home (at-home-supplies town citizen),
-     :deadline (reduce min
-                 Long/MAX_VALUE
-                 (filter #(< time %) (farming/field-deadlines citizen))),
-     :provisions (known-provisions citizen)}))
+  (when (or (and (= activity :seeking-water) (nil? (:kind target)))
+            (contains? target :looking-for))
+    (let [walk {:activity activity,
+                :target target,
+                :day (calendar-day time),
+                :needs (walk-needs town citizen time),
+                :home (at-home-supplies town citizen),
+                :deadline (reduce min
+                            Long/MAX_VALUE
+                            (filter #(< time %)
+                              (farming/field-deadlines citizen)))}]
+      (if (and (= activity :seeking-water)
+               (not= :work-travel (:purpose target)))
+        (assoc walk :provisions (known-provisions citizen))
+        (assoc walk
+          :contacts (trade/visible-contacts town citizen)
+          :responsibilities (responsibilities town citizen)
+          :opportunity-ms (next-opportunity town citizen time))))))
+
+(defn- same-opportunities?
+  [town citizen time walk learned?]
+  (if (:provisions walk)
+    (or (not (learned? :citizen/discovered-places))
+        (= (:provisions walk) (known-provisions citizen)))
+    (and (< time (:opportunity-ms walk))
+         (not-any? learned?
+                   [:citizen/discovered-places :citizen/availability
+                    :citizen/trade-memory :citizen/fields
+                    :citizen/production-plans])
+         (= (:responsibilities walk) (responsibilities town citizen))
+         (= (:contacts walk) (trade/visible-contacts town citizen)))))
 
 (defn- resume-walk
   [town citizen time end]
@@ -1493,8 +1538,7 @@
                  (not-any? learned?
                            [:citizen/inventory :citizen/last-conversations
                             :citizen/knowledge])
-                 (or (not (learned? :citizen/discovered-places))
-                     (= (:provisions walk) (known-provisions citizen))))
+                 (same-opportunities? town citizen time walk learned?))
         (if (= time end)
           walk
           (when-let [route (navigation/route (household/room-geometry town)

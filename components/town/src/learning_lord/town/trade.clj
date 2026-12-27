@@ -208,23 +208,35 @@
           (= evidence :quote) 2
           :else 3)))
 
+(defn- trading-partner?
+  [citizen other]
+  (and (not= (:citizen/id citizen) (:citizen/id other))
+       (not (same-household? citizen other))
+       (not (#{:study :experiment-trip} (:kind (:citizen/action other))))))
+
+(defn visible-contacts
+  [town citizen]
+  (let [here (:citizen/position citizen)
+        room (homes/room-geometry town)]
+    (into #{}
+          (keep (fn [{:keys [e v]}]
+                  (when (and (not= e (:db/id citizen))
+                             (navigation/visible? room here v true)
+                             (trading-partner? citizen (d/entity town e)))
+                    e)))
+          (d/datoms town :aevt :citizen/position))))
+
 (defn- shopping-scan
   [town citizen _time]
   (let [position (:citizen/position citizen)
         room (homes/room-geometry town)
-        eligible (remove #(or (#{:study :experiment-trip}
-                               (:kind (:citizen/action %)))
-                              (= (:citizen/id citizen) (:citizen/id %))
-                              (same-household? citizen %))
-                   (citizens town))
+        eligible (filter #(trading-partner? citizen %) (citizens town))
         eligible-ids (into #{} (map :citizen/id) eligible)
         nearby (into {}
                      (keep (fn [other]
                              (let [point (:citizen/position other)]
-                               (when (and
-                                       (<= (navigation/distance position point)
-                                           84)
-                                       (navigation/direct? room position point))
+                               (when
+                                 (navigation/visible? room position point true)
                                  [(:citizen/id other) point]))))
                      eligible)]
     {:room room, :eligible-ids eligible-ids, :nearby nearby}))

@@ -1,8 +1,10 @@
 (ns learning-lord.town.market-test
   (:require [clojure.test :refer [deftest is]]
             [datascript.core :as d]
+            [learning-lord.town.calendar :as calendar]
             [learning-lord.town.household :as homes]
             [learning-lord.town.market :as market]
+            [learning-lord.town.navigation :as navigation]
             [learning-lord.town.simulation :as sim]
             [learning-lord.town.trade :as trade]))
 
@@ -51,6 +53,40 @@
     (is (market/representative? arrived (person arrived :hugh) open))
     (is (not (market/representative? arrived (person arrived :hugh) close)))
     (is (empty? (trade/ledger arrived)))))
+
+(deftest departure-checks-cover-the-market-arrival-window
+  (let [db (sim/initial-town)
+        hugh (person db :hugh)
+        citizen (assoc (into {} hugh) :citizen/position [0.0 0.0])
+        distance 1000.0
+        speed 1.0
+        window-open (- open 300000)
+        path-distance (fn [_ from _] (+ distance (first from)))
+        check (with-redefs [navigation/path-distance path-distance]
+                (market/departure-check-ms db citizen 0))
+        moved (assoc citizen :citizen/position [(* 0.0014 speed check) 0.0])]
+    (is (= (long (Math/ceil (/ (- window-open (/ distance 0.0014))
+                               (+ 1 speed))))
+           check))
+    (is (< check (market/closing-time check)))
+    (is (with-redefs [navigation/path-distance path-distance]
+          (market/shopping-trip db moved check nil)))))
+
+(deftest departure-checks-skip-ineligible-market-visits
+  (let [db (sim/initial-town)
+        hugh (person db :hugh)
+        hugh (into {} hugh)
+        no-market (sim/initial-town :economy)
+        unknown (assoc hugh :citizen/discovered-places {})
+        no-household (assoc hugh :citizen/household nil)
+        visited (assoc hugh
+                  :citizen/market-shopping-day (calendar/calendar-day 0))]
+    (is (nil? (market/departure-check-ms db unknown 0)))
+    (is (nil? (market/departure-check-ms no-market hugh 0)))
+    (is (nil? (market/departure-check-ms db no-household 0)))
+    (is (nil? (market/departure-check-ms db visited 0)))
+    (is (nil? (market/departure-check-ms db hugh open)))
+    (is (nil? (market/departure-check-ms db hugh close)))))
 
 (deftest cancelling-before-arrival-does-not-teach-market-failure
   (let [db (sim/initial-town)
