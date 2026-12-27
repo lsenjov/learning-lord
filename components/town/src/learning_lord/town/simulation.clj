@@ -248,7 +248,9 @@
   "Record the well at the citizen's current position, if any."
   [town citizen]
   (if-let [well (well-at town (d/entity town [:citizen/id citizen]))]
-    (d/db-with town [(inspection citizen well (time-ms town))])
+    (d/db-with town
+               [(inspection citizen well (time-ms town))
+                [:db/retract [:citizen/id citizen] :citizen/walk]])
     town))
 
 (defn- nearest
@@ -896,30 +898,37 @@
       (< time hunger) (min hunger))))
 
 (defn move-towards
-  [town citizen destination time end]
-  (let [position (:citizen/position citizen)]
-    (if-let [route (navigation/route (household/room-geometry town)
-                                     position
-                                     destination)]
-      (let [distance (navigation/route-length position route)
-            arrival (+ time (walking-ms town citizen distance))
-            next-time (min end arrival)
-            travelled
-              (if (<= arrival end)
-                distance
-                (min distance
-                     (comfort/travel-distance town citizen (- next-time time))))
-            [town _] (comfort/travel town citizen travelled)
-            next-position (if (<= arrival end)
-                            destination
-                            (navigation/walk position route travelled))]
-        [(update-citizen
-           town
-           citizen
-           (merge (sight town next-position citizen)
-                  (household/leaving-home town citizen position next-position)
-                  {:citizen/position next-position})) next-time])
-      [town end])))
+  ([town citizen destination time end]
+   (move-towards town
+                 citizen
+                 destination
+                 time
+                 end
+                 (navigation/route (household/room-geometry town)
+                                   (:citizen/position citizen)
+                                   destination)))
+  ([town citizen destination time end route]
+   (if route
+     (let [position (:citizen/position citizen)
+           distance (navigation/route-length position route)
+           arrival (+ time (walking-ms town citizen distance))
+           next-time (min end arrival)
+           travelled
+             (if (<= arrival end)
+               distance
+               (min distance
+                    (comfort/travel-distance town citizen (- next-time time))))
+           [town _] (comfort/travel town citizen travelled)
+           next-position (if (<= arrival end)
+                           destination
+                           (navigation/walk position route travelled))]
+       [(update-citizen
+          town
+          citizen
+          (merge (sight town next-position citizen)
+                 (household/leaving-home town citizen position next-position)
+                 {:citizen/position next-position})) next-time])
+     [town end])))
 
 (defn- market-step
   [town citizen {:keys [position order close-ms complete-ms open-ms]} time end]
@@ -1427,6 +1436,118 @@
       (let [current (d/entity updated id)]
         [updated current (decision/within updated current time work-choice)]))))
 
+(defn- walk-needs
+  [town citizen time]
+  [(>= time (thirst-time citizen time)) (>= time (energy-deadline town citizen))
+   (>= time (sleep-deadline citizen time))])
+
+(defn- known-provisions
+  [citizen]
+  (into #{}
+        (filter #(or (= :well (:kind %))
+                     (= (:citizen/home citizen) (:id %))
+                     (household/storage? (:kind %))))
+        (vals (:citizen/discovered-places citizen))))
+
+(defn- at-home-supplies
+  [town citizen]
+  (when (household/at-home? town citizen)
+    ;; Wearing shoes while walking changes their remaining life every step.
+    (update (household/home-memory town citizen)
+            :purse
+            dissoc
+            :household/items)))
+
+(defn- begin-walk
+  [town citizen time activity target]
+  (when (and (= activity :seeking-water) (nil? (:kind target)))
+    {:activity activity,
+     :target target,
+     :day (calendar-day time),
+     :needs (walk-needs town citizen time),
+     :home (at-home-supplies town citizen),
+     :deadline (reduce min
+                 Long/MAX_VALUE
+                 (filter #(< time %) (farming/field-deadlines citizen))),
+     :provisions (known-provisions citizen)}))
+
+(defn- resume-walk
+  [town citizen time end]
+  (when-let [walk (:citizen/walk citizen)]
+    (let [point (get-in walk [:target :position])
+          here (:citizen/position citizen)
+          id (:db/id citizen)
+          ;; Compare observation times without copying the citizen's map
+          ;; into each walk.
+          started (:tx (d/find-datom town :eavt id :citizen/walk))
+          learned? #(> (:tx (d/find-datom town :eavt id %) 0) started)]
+      (when (and (= (:activity walk) (:citizen/activity citizen))
+                 (not= point here)
+                 (not (contains? (:citizen/explored-regions citizen) point))
+                 (= (:day walk) (calendar-day time))
+                 (< time (:deadline walk))
+                 (= (:needs walk) (walk-needs town citizen time))
+                 (if-let [home (at-home-supplies town citizen)]
+                   (= (:home walk) home)
+                   true)
+                 (not-any? learned?
+                           [:citizen/inventory :citizen/last-conversations
+                            :citizen/knowledge])
+                 (or (not (learned? :citizen/discovered-places))
+                     (= (:provisions walk) (known-provisions citizen))))
+        (if (= time end)
+          walk
+          (when-let [route (navigation/route (household/room-geometry town)
+                                             here
+                                             point)]
+            (assoc walk :route route)))))))
+
+(defn- choose-task
+  [town citizen time]
+  (let [entity-id (:db/id citizen)
+        position (:citizen/position citizen)
+        idle-until-ms (:citizen/idle-until-ms citizen)
+        town (if (:citizen/walk citizen)
+               (d/db-with town [[:db/retract entity-id :citizen/walk]])
+               town)
+        well (when (and (knowledge/known? citizen :water)
+                        (>= time (thirst-time citizen time)))
+               (drink-target town citizen position))
+        leaving-home? (and (= :well (:kind well))
+                           (household/at-home? town citizen))
+        town (if (and well (not leaving-home?)) town (eat town citizen time))
+        town (update-restocking town (d/entity town entity-id))
+        town (planning/reconcile town (d/entity town entity-id) time)
+        citizen (d/entity town entity-id)
+        [town citizen [activity target problems]]
+          (if well
+            [town citizen
+             (if-let [target (when leaving-home?
+                               (household/stock-target town citizen))]
+               [(:activity target) target]
+               [:seeking-water well])]
+            (decision/within town citizen time prepare-work))
+        choice (:choice target)
+        town (if choice
+               (update-citizen town citizen {:citizen/leisure choice})
+               town)
+        town (if (= :market (:kind target))
+               town
+               (market/finish-trip town citizen time))
+        town (planning/start town citizen activity target time)
+        tx (when (seq problems)
+             (mapcat (fn [{:keys [type good cause]}]
+                       (when (pos? (goods/pack-space citizen good))
+                         (questions/raise citizen type good time cause)))
+               problems))
+        town (if (seq tx) (d/db-with town tx) town)
+        town (if (and idle-until-ms (not= :idle activity))
+               (d/db-with town
+                          [[:db/retract entity-id :citizen/idle-until-ms]
+                           [:db/retract entity-id :citizen/idle-since-ms]])
+               town)]
+    [town citizen activity target]))
+
 (defn- advance-citizen
   [town entity-id start end & [boundary origin pending]]
   (loop [town town
@@ -1619,46 +1740,12 @@
              (zero? (mod (civil-time-ms end) day-ms)))
           town
         :else
-          (let [well (when (and (knowledge/known? citizen :water)
-                                (>= time (thirst-time citizen time)))
-                       (drink-target town citizen position))
-                leaving-home? (and (= :well (:kind well))
-                                   (household/at-home? town citizen))
-                town (if (and well (not leaving-home?))
-                       town
-                       (eat town citizen time))
-                town (update-restocking town (d/entity town entity-id))
-                town (planning/reconcile town (d/entity town entity-id) time)
-                citizen (d/entity town entity-id)
-                [town citizen [activity target problems]]
-                  (if well
-                    [town citizen
-                     (if-let [target (when leaving-home?
-                                       (household/stock-target town citizen))]
-                       [(:activity target) target]
-                       [:seeking-water well])]
-                    (decision/within town citizen time prepare-work))
+          (let [walk (resume-walk town citizen time end)
+                [town citizen activity target]
+                  (if walk
+                    [town citizen (:activity walk) (:target walk)]
+                    (choose-task town citizen time))
                 choice (:choice target)
-                town (if choice
-                       (update-citizen town citizen {:citizen/leisure choice})
-                       town)
-                town (if (= :market (:kind target))
-                       town
-                       (market/finish-trip town citizen time))
-                town (planning/start town citizen activity target time)
-                tx (when (seq problems)
-                     (mapcat
-                       (fn [{:keys [type good cause]}]
-                         (when (pos? (goods/pack-space citizen good))
-                           (questions/raise citizen type good time cause)))
-                       problems))
-                town (if (seq tx) (d/db-with town tx) town)
-                town (if (and idle-until-ms (not= :idle activity))
-                       (d/db-with
-                         town
-                         [[:db/retract entity-id :citizen/idle-until-ms]
-                          [:db/retract entity-id :citizen/idle-since-ms]])
-                       town)
                 deadline (next-decision town citizen time end)
                 destination (:position target)]
             (cond
@@ -1709,11 +1796,25 @@
                          time
                          (conj instant-actions activity)))
               (and destination (< time deadline))
-                (let [town (update-citizen town
-                                           citizen
-                                           {:citizen/activity activity})
+                (let [task (or walk
+                               (begin-walk town citizen time activity target))
+                      deadline (min deadline (:deadline task Long/MAX_VALUE))
+                      town (if walk
+                             town
+                             (update-citizen
+                               town
+                               citizen
+                               (cond-> {:citizen/activity activity}
+                                 task (assoc :citizen/walk task))))
                       [moved next-time]
-                        (move-towards town citizen destination time deadline)
+                        (if walk
+                          (move-towards town
+                                        citizen
+                                        destination
+                                        time
+                                        deadline
+                                        (:route walk))
+                          (move-towards town citizen destination time deadline))
                       here (:citizen/position (d/entity moved entity-id))
                       tracked (track-time moved
                                           citizen
@@ -1723,6 +1824,7 @@
                   ;; Let other residents advance before reconsidering work.
                   ;; An urgent walker may have just spotted a resource.
                   (if (and (= next-time end)
+                           (not= next-time (:deadline task))
                            (not= position here)
                            (not= destination here)
                            (not (urgent? moved citizen end)))

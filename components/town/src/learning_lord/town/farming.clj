@@ -33,6 +33,19 @@
       :growth (+ growth advance)
       :water (- water advance))))
 
+(defn field-deadlines
+  "Times when a remembered crop may need watering, weeding or harvesting."
+  [citizen]
+  (for [{:keys [state]} (vals (:citizen/fields citizen))
+        :let [{:keys [at crop water growth weeded?]} state]
+        :when (and crop (pos? water))
+        delta (concat [water (- water load-ms)]
+                      (if weeded?
+                        [(- maturity-ms growth)]
+                        [(- load-ms growth) (- (* 2 load-ms) growth)]))
+        :when (<= 0 delta water)]
+    (+ at delta)))
+
 (defn- candidates
   [{:keys [crop growth water weeded?]} well]
   (cond (nil? crop) [[3 :sow]]
