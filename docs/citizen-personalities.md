@@ -19,9 +19,15 @@ minute per minute, even with several partners. Sleep pauses this need,
 halves boredom and clears daily exposure. Practical experience survives.
 Repeated work can become boring even when the citizen has plenty of company.
 
+## Household knowledge
+
+Citizens forecast from their own pack, work, purchases and sales, plus the shared supplies they know about. Seeing a housemate at a loom can tell them the loom is busy. It does not tell them what the housemate intends to make next.
+
+A completed breakfast announcement names one workshop product, its planned quantity and the direct ingredients for those batches. Listeners use those ingredient needs when choosing work for the rest of the day. The announcement does not reserve goods or guarantee delivery. A promise to run an errand is a separate agreement. Participants can learn the outcome later in conversation or see that the household has enough.
+
 ## Open questions for playtesting
 
-For now, a household can query the memories of all its members when making a shared decision. Keep track of who observed an event and who experienced its consequences. Two people can remember the same purchase and disagree about whether it was worthwhile. The household counts the payment once. No head of household is required.
+Two people can remember the same purchase and disagree about whether it was worthwhile. Keep track of who observed an event and who experienced its consequences. The household counts the payment once.
 
 ## F. Buying free time
 
