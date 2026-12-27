@@ -2,6 +2,7 @@
   (:require [clojure.test :refer [deftest is]]
             [datascript.core :as d]
             [learning-lord.town.calendar :as calendar]
+            [learning-lord.town.commitments :as plans]
             [learning-lord.town.demand :as demand]
             [learning-lord.town.demand-fixture :as fixture]
             [learning-lord.town.economy :as economy]
@@ -86,26 +87,15 @@
                                                    (fn [carry _ n] [carry n])
                                                    context)))))))
 
-(deftest workers-share-pack-inputs-through-the-chest
+(deftest workers-do-not-act-on-housemates-pack-inputs
   (let [db (d/db-with (town/initial-town)
                       (for [id [:alice :hugh]]
                         {:citizen/id id,
                          :citizen/inventory {:thread 5},
                          :citizen/costs {:thread 20}}))
         act #(economy/decision %1 (person %1 %2) 0 false)
-        transfer (fn [db id action]
-                   (let [here (d/db-with db
-                                         [{:citizen/id id,
-                                           :citizen/position (:position
-                                                               action)}])]
-                     (household/transfer here (person here id) action)))
-        deliver (act db :hugh)
-        stocked (transfer db :hugh deliver)
-        fetch (act stocked :alice)
-        ready (transfer stocked :alice fetch)]
-    (is (= :thread (:deliver deliver) (:fetch fetch)))
-    (is (= 1 (:quantity deliver) (:quantity fetch)))
-    (is (= :cloth (:good (act ready :alice))))))
+        deliver (act db :hugh)]
+    (is (nil? (:deliver deliver)))))
 
 (defn- weaving-town
   [pack stored]
@@ -147,7 +137,7 @@
 (deftest a-weaver-can-share-the-surplus-while-waiting
   (let [db (occupy-loom (weaving-town {:roots 600, :thread 8} 0))
         action (economy/decision db (person db :alice) 0 false)]
-    (is (= [:thread 2] ((juxt :deliver :quantity) action)))))
+    (is (nil? (:deliver action)))))
 
 (deftest alternative-work-does-not-trigger-a-delivery-and-immediate-refetch
   (let [pack {:roots 600, :thread 6, :clothing-block 6}
@@ -161,14 +151,11 @@
                                           :sewing {:multiplier 1})}])]
     (is (= :garment (:good (economy/decision db (person db :alice) 0 false))))))
 
-(deftest a-weaver-without-room-for-a-batch-shares-and-leaves-the-thread
+(deftest a-weaver-without-room-for-a-batch-does-not-share-private-stock
   (let [full (weaving-town {:roots 600, :clay 24240, :thread 4} 4)
         alice (person full :alice)
-        delivery (economy/decision full alice 0 false)
-        after (household/transfer full alice delivery)]
-    (is (= [:thread 2] ((juxt :deliver :quantity) delivery)))
-    (is (nil? (:fetch
-                (economy/decision after (person after :alice) 0 false))))))
+        decision (economy/decision full alice 0 false)]
+    (is (nil? (:deliver decision)))))
 
 (deftest a-weaver-unloads-spare-food-before-fetching-a-batch
   (let [act #(economy/decision % (person % :alice) 0 false)
@@ -214,8 +201,8 @@
 
 (deftest timely-clothes-in-progress-prevent-duplicate-domestic-work
   (let [db (d/db-with (town/initial-town)
-                      [{:citizen/id :alice, :citizen/clothing-until-ms 0}
-                       {:citizen/id :hugh,
+                      [{:citizen/id :alice,
+                        :citizen/clothing-until-ms 0,
                         :citizen/action
                           {:kind :craft, :good :garment, :complete-ms 100}}])
         c (person db :alice)]
@@ -262,7 +249,7 @@
                            {:citizen/id :hugh, :citizen/inventory {:thread 5}}
                            [:db/retractEntity [:place/id :alice-loom]]]))
         c (person db :alice)]
-    (is (= :loom (economy/missing-workstation db c 0)))
+    (is (nil? (economy/missing-workstation db c 0)))
     (is (nil? (economy/missing-workstation db c (* 8 calendar/day-ms))))))
 
 (deftest a-spare-garment-is-shared-before-asking-for-a-supplier
@@ -273,7 +260,7 @@
                         :citizen/clothing-until-ms (* 10 calendar/day-ms)}])
         act #(economy/decision db (person db %) 0 false)]
     (is (not-any? #(= :garment (:good %)) (:questions (act :alice))))
-    (is (= :garment (:deliver (act :hugh))))))
+    (is (nil? (:deliver (act :hugh))))))
 
 (deftest a-lower-production-ceiling-cancels-the-live-bid
   (let [plan [{:good :thread, :missing {:flax 200}}]
@@ -342,7 +329,7 @@
       (let [[result] (economy/step db (person db :alice) action 0 10 nil)]
         (is (nil? (:citizen/action (person result :alice))))))))
 
-(deftest raw-materials-can-serve-a-housemates-recipe
+(deftest raw-materials-do-not-serve-an-unannounced-housemate-recipe
   (let [db (-> (town/initial-town)
                (fixture/sale :alice :thread 5)
                (d/db-with [{:citizen/id :hugh,
@@ -350,28 +337,31 @@
                                               :farmer),
                             :citizen/knowledge {:flax {:state :known}},
                             :citizen/demand-sales-started {:flax 0}}]))]
-    (is (= [:flax] (economy/crop-order db (person db :hugh) 0 0)))))
+    (is (empty? (economy/crop-order db (person db :hugh) 0 0)))))
 
 (deftest a-busy-kiln-blocks-work-even-with-a-different-profession
-  (let [db (->
-             (town/settle (town/initial-town) [20.0 20.0 100.0 100.0] :potter 1)
-             (d/db-with [{:citizen/id :settlement-1-1,
-                          :citizen/knowledge {:bowl {:state :known}},
-                          :citizen/profession :tailor,
-                          :citizen/inventory
-                            {:clay 2000, :firewood 1, :roots 8000}}
-                         {:citizen/id :alice,
-                          :citizen/action {:kind :craft,
-                                           :good :bowl,
-                                           :workstation :settlement-1-kiln,
-                                           :complete-ms 100}}]))
+  (let [db (town/settle (town/initial-town) [20.0 20.0 100.0 100.0] :potter 1)
+        kiln (:place/position (d/entity db [:place/id :settlement-1-kiln]))
+        db (d/db-with db
+                      [{:citizen/id :settlement-1-1,
+                        :citizen/knowledge {:bowl {:state :known}},
+                        :citizen/profession :tailor,
+                        :citizen/position kiln,
+                        :citizen/inventory
+                          {:clay 2000, :firewood 1, :roots 8000}}
+                       {:citizen/id :alice,
+                        :citizen/position kiln,
+                        :citizen/action {:kind :craft,
+                                         :good :bowl,
+                                         :workstation :settlement-1-kiln,
+                                         :complete-ms 100}}])
         c (person db :settlement-1-1)
         after (#'sim/track-time db c 0 1 :idle)]
     (is (= :kiln (economy/blocked-station db c 0)))
     (is (= :kiln
            (:activity (:citizen/capacity (person after :settlement-1-1)))))))
 
-(deftest paid-ingredients-stop-a-duplicate-domestic-bid
+(deftest housemate-paid-ingredients-do-not-cancel-a-domestic-bid
   (let [action {:kind :trade,
                 :domestic :garment,
                 :domestic-quantity 1,
@@ -390,7 +380,7 @@
                        {:citizen/id :hugh,
                         :citizen/action
                           {:kind :collect, :good :thread, :quantity 1}}])]
-    (is (zero? (#'economy/domestic-order db (person db :alice) 0 action)))))
+    (is (pos? (#'economy/domestic-order db (person db :alice) 0 action)))))
 
 (deftest a-spinner-keeps-the-flax-just-fetched-for-a-ready-batch
   (let [db (-> (town/initial-town)
@@ -428,7 +418,7 @@
                (:fetch (second
                          (#'sim/decision stored (person stored :hugh) 0)))))))))
 
-(deftest a-weaver-can-supply-a-housemates-garment-after-the-cloth-trial
+(deftest a-housemates-private-stock-does-not-cancel-a-cloth-trial
   (let [db (-> (town/initial-town)
                (fixture/sale :hugh :garment 1)
                (d/db-with [{:citizen/id :hugh,
@@ -444,9 +434,8 @@
                            [{:citizen/id :hugh,
                              :citizen/inventory {:garment 1,
                                                  :clothing-block 1}}])]
-    (is (= :cloth (:good (economy/decision db actor 0 false))))
-    (is (nil? (:good
-                (economy/decision covered (person covered :alice) 0 false))))))
+    (is (= (economy/decision db actor 0 false)
+           (economy/decision covered (person covered :alice) 0 false)))))
 
 (deftest household-material-needs-propagate-across-two-handoffs
   (let [db (-> (town/initial-town)
@@ -457,16 +446,26 @@
                    :citizen/knowledge {:clothing-block {:state :known}}}
                   {:citizen/id :alice,
                    :citizen/knowledge {:cloth {:state :known}},
-                   :citizen/demand-sales-started {:cloth 0, :thread 0}}
+                   :citizen/demand-sales-started {:cloth 0, :thread 0},
+                   :citizen/production-plans
+                     {:day 1,
+                      :plans {:robert {:good :thread,
+                                       :quantity 1,
+                                       :inputs {:flax {2 200}}}}}}
                   {:citizen/id :robert,
                    :citizen/household :alice,
                    :citizen/knowledge {:thread {:state :known}},
-                   :citizen/inventory {:flax 400}}]))
+                   :citizen/inventory {:flax 400},
+                   :citizen/production-plans
+                     {:day 1,
+                      :plans {:alice {:good :cloth,
+                                      :quantity 1,
+                                      :inputs {:thread {2 6}}}}}}]))
         ctx (#'economy/production-context db (person db :robert) 0)]
-    (is (= 1 (get-in ctx [:ingredients :cloth 2])))
-    (is (>= (get-in ctx [:ingredients :thread 2]) 6))))
+    (is (= {2 6} (get-in ctx [:ingredients :thread])))
+    (is (nil? (get-in ctx [:ingredients :cloth])))))
 
-(deftest paid-ingredients-stop-a-redundant-domestic-craft
+(deftest own-paid-ingredients-stop-a-redundant-domestic-craft
   (let [action {:kind :craft,
                 :good :thread,
                 :domestic :garment,
@@ -476,13 +475,12 @@
                         :citizen/knowledge {:garment {:state :known},
                                             :thread {:state :known}},
                         :citizen/clothing-until-ms 0,
-                        :citizen/inventory {:clothing-block 6, :flax 200}}
-                       {:citizen/id :hugh,
+                        :citizen/inventory {:clothing-block 6, :flax 200},
                         :citizen/action
                           {:kind :collect, :good :thread, :quantity 1}}])]
     (is (not (#'economy/still-needed? db (person db :alice) 0 action)))))
 
-(deftest a-housemates-trial-cannot-use-thread-promised-to-customers
+(deftest a-housemate-trial-does-not-reserve-private-customer-inputs
   (let [db (-> (town/initial-town)
                (fixture/sale :alice :thread 101)
                (d/db-with
@@ -494,7 +492,7 @@
                    :citizen/inventory {:thread 100, :flax 200}}]))
         c (person db :alice)
         ctx (#'economy/production-context db c 0)]
-    (is (= 1 (get-in ctx [:ingredients :cloth 3])))
+    (is (nil? (get-in ctx [:ingredients :cloth])))
     (is (zero? (:thread (production/input-stock ctx :cloth (:tomorrow ctx)))))
     (is (= :thread (:good (economy/decision db c 0 false))))))
 
@@ -522,8 +520,8 @@
                   {:citizen/id :alice,
                    :citizen/inventory {:thread 11, :clothing-block 6}}]))
         ctx (#'economy/production-context db (person db :alice) 0)]
-    (is (= 1 (get-in ctx [:ingredients :thread 2])))
-    (is (= 5 (:thread (production/input-stock ctx :cloth (:tomorrow ctx)))))))
+    (is (nil? (get-in ctx [:ingredients :thread])))
+    (is (= 6 (:thread (production/input-stock ctx :cloth (:tomorrow ctx)))))))
 
 (deftest commercial-blocks-replace-the-trial-in-the-same-forecast
   (let [db (-> (town/initial-town)
@@ -538,12 +536,41 @@
                   {:citizen/id :alice,
                    :citizen/inventory {:thread 20, :cloth 6}}]))
         ctx (#'economy/production-context db (person db :alice) 0)]
-    (is (= {2 6} (get-in ctx [:ingredients :cloth])))
+    (is (nil? (get-in ctx [:ingredients :cloth])))
     (is (nil? (production/score ctx :cloth 6 40)))))
 
-(deftest competing-plans-reserve-only-their-common-ingredients
-  (let [first-plan {:clay {2 12000}, :thread {2 72}}
-        high {:clay {2 12000}, :thread {2 66, 3 1}}
-        low {:clay {2 10000}, :thread {2 60}}
-        project {{} first-plan, first-plan high, high low, low high}]
-    (is (= low (#'economy/projected-inputs project)))))
+(deftest production-context-uses-only-heard-production-inputs
+  (let [db (d/db-with
+             (town/initial-town)
+             [{:citizen/id :alice,
+               :citizen/production-plans
+                 {:day 1,
+                  :plans {:hugh {:good :cloth,
+                                 :quantity 1,
+                                 :inputs {:thread {2 6}, :flax {3 1}}}}}}
+              {:citizen/id :hugh,
+               :citizen/production-plans
+                 {:day 1,
+                  :plans {:alice {:good :garment,
+                                  :quantity 1,
+                                  :inputs {:cloth {2 6}, :thread {2 7}}}}}}])
+        alice (#'economy/production-context db (person db :alice) 0)
+        hugh (#'economy/production-context db (person db :hugh) 0)]
+    (is (= {:thread {2 6}, :flax {3 1}} (:ingredients alice)))
+    (is (= {:cloth {2 6}, :thread {2 7}} (:ingredients hugh)))))
+
+(deftest a-breakfast-request-for-clothing-outranks-a-workshop-trial
+  (let [db (d/db-with (town/initial-town)
+                      [{:citizen/id :hugh,
+                        :citizen/clothing-until-ms 0,
+                        :citizen/knowledge {:garment {:state :known}}}])
+        plan (economy/production-intention db (person db :hugh) 0)
+        heard (plans/announce-production db
+                                         (mapv #(person db %) [:hugh :alice])
+                                         :hugh plan
+                                         100 10000)
+        context
+          (#'economy/production-context heard (person heard :alice) 10000)]
+    (is (= :garment (:good plan)))
+    (is (= {1 1} (get-in plan [:inputs :thread])))
+    (is (= 5 (:thread (production/input-stock context :cloth {:thread 6}))))))

@@ -157,6 +157,7 @@
                                                             :clay-deposit]))})
                           discovery)]
           (assoc discovery
+            :citizen/home-memory (household/home-memory base person)
             :citizen/discovered-places (merge (:citizen/discovered-places
                                                 discovery)
                                               (resources/teach base person))

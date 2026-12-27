@@ -5,6 +5,7 @@
             [learning-lord.town.calendar :as calendar]
             [learning-lord.town.economy :as economy]
             [learning-lord.town.market :as market]
+            [learning-lord.town.household :as household]
             [learning-lord.town.simulation :as sim]
             [learning-lord.town.speech :as speech]
             [learning-lord.town.trade :as trade]
@@ -158,6 +159,10 @@
                        {:citizen/id :alice,
                         :citizen/market {:day 2, :representative? true},
                         :citizen/position (:place/position market/square)}])
+        db (d/db-with db
+                      [{:citizen/id :alice,
+                        :citizen/home-memory
+                          (household/home-memory db (person db :alice))}])
         away (availability/see-stalls db (person db :edith) time)
         arrived (d/db-with away
                            [{:citizen/id :edith,

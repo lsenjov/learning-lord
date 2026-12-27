@@ -99,6 +99,12 @@
         other others]
     [person other]))
 
+(defn- production-topic
+  [town people time]
+  (when (and (household/managed? town (first people))
+             (apply = (map :citizen/household people)))
+    (planning/production-topic town people time)))
+
 (defn- drawing?
   [citizen]
   (let [action (:citizen/action citizen)]
@@ -196,7 +202,8 @@
                                           (:citizen/position b)))
                                       (pairs citizens)))
                      (or (planning/topic town citizens time)
-                         (questions/topic citizens time)))]
+                         (questions/topic citizens time)
+                         (production-topic town citizens time)))]
       (start town citizens time :breakfast topic false)
       town)))
 
@@ -309,7 +316,8 @@
                :time-ms time
                :learners (case (:kind utterance)
                            :outcome [(:listener utterance)]
-                           :promise (:conversation/participants record)
+                           (:promise :production-plan)
+                             (:conversation/participants record)
                            (mapv #(names (:memory/citizen %)) reports)))
         turns (conj (:conversation/turns record) turn)
         town (d/db-with town
@@ -320,30 +328,42 @@
             :outcome (planning/hear town turn id time)
             :promise
               (plans/accept town citizens (:speaker turn) (:spec turn) id time)
+            :production-plan (plans/announce-production
+                               town
+                               citizens
+                               (:speaker turn)
+                               (select-keys turn [:good :quantity :inputs])
+                               id
+                               time)
             town)
         updates (questions/record-turn town turn id (dec (count turns)))
         town (if (seq updates) (d/db-with town updates) town)
         people (mapv #(d/entity town (:db/id %)) citizens)
-        reply
-          (when-not ending
-            (cond (= :request (:kind turn)) (planning/promise-turn turn)
-                  (#{:promise :outcome} (:kind turn))
-                    (or (if (= :breakfast (:conversation/kind record))
-                          (planning/topic town people time)
-                          (planning/encounter town people time))
-                        (questions/topic people time))
-                  (or (:question-id turn) (:answer-to turn))
-                    (questions/reply town turn time)
-                  (:interaction turn)
-                    (let [other (first (remove #{(:speaker turn)}
-                                         (:conversation/participants record)))
-                          next-topic (speech/topic people time turn)]
-                      (if (and next-topic
-                               (or (= :breakfast (:conversation/kind record))
-                                   (< (mod (hash [id time]) 100) 55)))
-                        next-topic
-                        (cond-> (speech/acknowledgement other)
-                          next-topic (assoc :return? true))))))]
+        breakfast? (= :breakfast (:conversation/kind record))
+        reply (when-not ending
+                (or (cond (= :request (:kind turn)) (planning/promise-turn turn)
+                          (#{:promise :outcome} (:kind turn))
+                            (or (if breakfast?
+                                  (planning/topic town people time)
+                                  (planning/encounter town people time))
+                                (questions/topic people time))
+                          (= :production-plan (:kind turn))
+                            (questions/topic people time)
+                          (or (:question-id turn) (:answer-to turn))
+                            (questions/reply town turn time)
+                          (:interaction turn)
+                            (let [other (first (remove #{(:speaker turn)}
+                                                 (:conversation/participants
+                                                   record)))
+                                  next-topic (speech/topic people time turn)]
+                              (if (and next-topic
+                                       (or (= :breakfast
+                                              (:conversation/kind record))
+                                           (< (mod (hash [id time]) 100) 55)))
+                                next-topic
+                                (cond-> (speech/acknowledgement other)
+                                  next-topic (assoc :return? true)))))
+                    (when breakfast? (production-topic town people time))))]
     (if reply
       (d/db-with town
                  [[:db/add id :conversation/state

@@ -99,7 +99,7 @@
     (is (identical? db (commission db 0)))
     (is (:household/needs-bed? (customer db)))))
 
-(deftest a-loom-commission-in-an-extension-becomes-known-to-both-weavers
+(deftest a-loom-in-an-extension-is-discovered-when-it-comes-into-view
   (let [db (d/db-with (tiny-home)
                       [[:db/retract [:household/id :alice]
                         :household/needs-bed?]
@@ -112,11 +112,12 @@
     (is (= :loom (:place/kind fixture)))
     (is (empty? (household/needs (customer finished))))
     (doseq [id [:alice :hugh]]
-      (let [resident (citizen finished id)]
-        (is (= (:position order)
-               (get-in (:citizen/discovered-places resident)
-                       [(:object order) :position])))
-        (is (household/workstation-position finished resident fixture))))))
+      (let [resident (citizen finished id)
+            point (household/workstation-position finished resident fixture)
+            [inside _] (simulation/move-towards finished resident point 0 60000)
+            path [:citizen/discovered-places (:object order) :position]]
+        (is (nil? (get-in resident path)))
+        (is (= (:position order) (get-in (citizen inside id) path)))))))
 
 (deftest a-chair-request-survives-both-prerequisite-orders
   (let [db (d/db-with (tiny-home)

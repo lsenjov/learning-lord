@@ -193,7 +193,12 @@
 (defn- ready-market
   []
   (let [town (needs-bed)
-        meeting [576.0 550.0]]
+        meeting [576.0 550.0]
+        town (d/db-with town
+                        [{:place/id :thomas-chest,
+                          :chest/inventory {:roots 7400, :berries 8000},
+                          :chest/costs {:roots (/ 7400 15),
+                                        :berries (/ 8000 30)}}])]
     (d/db-with town
                (concat (for [id [:joan :will :edith :robert]]
                          {:citizen/id id, :citizen/wake-ms 10000000})
@@ -206,15 +211,13 @@
                          :citizen/costs {:roots 40, :planks 10}}
                         {:citizen/id :thomas,
                          :citizen/position [576.0 525.0],
+                         :citizen/home-memory
+                           (household/home-memory town (citizen town :thomas)),
                          :citizen/trade-memory
                            {:people {:agnes {:position meeting,
                                              :profession :woodcutter}}},
                          :citizen/inventory {:roots 600},
-                         :citizen/costs {:roots 40}}
-                        {:place/id :thomas-chest,
-                         :chest/inventory {:roots 7400, :berries 8000},
-                         :chest/costs {:roots (/ 7400 15),
-                                       :berries (/ 8000 30)}}]))))
+                         :citizen/costs {:roots 40}}]))))
 
 (deftest an-affordable-bed-need-triggers-a-plank-purchase
   (let [ready (ready-market)
@@ -227,7 +230,9 @@
           (fn [db]
             (construction/commission db (citizen db :alice) (town/time-ms db)))
         poor-carpenter
-          (d/db-with ready [{:household/id :thomas, :household/coins 19}])
+          (let [poor (d/db-with ready
+                                [{:household/id :thomas, :household/coins 19}])]
+            (household/observe-payment poor (citizen poor :thomas)))
         unaffordable (d/db-with ready
                                 [{:household/id :alice, :household/coins 59}])
         no-site (d/db-with ready
@@ -434,7 +439,7 @@
     (is (= 3 (household/shortage-days (purse ready :alice) :chair)))
     (is (zero? (household/shortage-days (purse resolved :alice) :chair)))))
 
-(deftest a-paid-household-collection-covers-the-commission
+(deftest a-housemates-unreported-collection-does-not-change-the-carpenters-plan
   (let [db (ready-market)
         db (construction/commission db (citizen db :alice) (town/time-ms db))
         buy #(construction/plank-purchase %
@@ -451,8 +456,9 @@
         [after]
           (construction/step-purchase paid (citizen paid :thomas) action 0 1)]
     (is (= :buying-planks (:activity action)))
-    (is (nil? (buy paid)))
-    (is (nil? (:citizen/action (citizen after :thomas))))))
+    (is (= action (buy paid)))
+    (is (= :buying-planks
+           (:activity (:citizen/action (citizen after :thomas)))))))
 
 (deftest two-carpenters-do-not-share-the-same-load
   (let [initial (town/initial-town)
@@ -497,24 +503,27 @@
                               :chest/inventory {:planks 1, :roots 12000}}])
           purchase
             #(construction/plank-purchase shared (citizen shared %) 0 10000)]
-      (is (= [0 1] (needs shared)))
+      (is (= [0 0] (needs shared)))
       (is (= :planks (:fetch (purchase :alice))))
-      (let [full (d/db-with shared
-                            [{:place/id :alice-chest,
-                              :chest/inventory {:planks 2, :roots 12000}}])
-            fetch
-              (construction/plank-purchase full (citizen full :hugh) 0 10000)
-            arrived (d/db-with shared
-                               [{:citizen/id :hugh,
-                                 :citizen/action fetch,
-                                 :citizen/position (:position fetch)}])
-            after (construction/fetch-planks arrived
-                                             (citizen arrived :hugh)
-                                             fetch
-                                             0)]
+      (is (= :planks (:fetch (purchase :hugh))))
+      (let [collect (fn [db id]
+                      (let [fetch (purchase id)
+                            arrived (d/db-with db
+                                               [{:citizen/id id,
+                                                 :citizen/action fetch,
+                                                 :citizen/position (:position
+                                                                     fetch)}])]
+                        (construction/fetch-planks arrived
+                                                   (citizen arrived id)
+                                                   fetch
+                                                   0)))
+            after (-> shared
+                      (collect :alice)
+                      (collect :hugh))]
+        (is (= 2 (get (:citizen/inventory (citizen after :alice)) :planks)))
         (is (= 1 (get (:citizen/inventory (citizen after :hugh)) :planks)))
-        (is (nil? (:citizen/action (citizen after :hugh)))))
-      (is (nil? (:fetch (purchase :hugh)))))
+        (is (nil? (:citizen/action (citizen after :hugh))))
+        (is (= [0 1] (needs after)))))
     (is (zero? (construction/spare-planks db (citizen db :alice))))
     (is (= 1000 (town/time-ms (town/advance db 1000))))))
 

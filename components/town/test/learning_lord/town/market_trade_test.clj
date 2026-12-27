@@ -1,6 +1,7 @@
 (ns learning-lord.town.market-trade-test
   (:require [clojure.test :refer [deftest is]]
             [datascript.core :as d]
+            [learning-lord.town.household :as homes]
             [learning-lord.town.tax :as tax]
             [learning-lord.town.trade :as trade]))
 
@@ -159,6 +160,27 @@
     (is (= {} (:chest/costs (d/entity sold [:place/id :seller-chest]))))
     (is (nil? (:chest/reserved-grams (d/entity sold
                                                [:place/id :seller-chest]))))
+    (let [away (d/db-with db
+                          [{:household/id :seller, :household/home :seller-home}
+                           {:citizen/id :seller,
+                            :citizen/home-memory
+                              {:purse {:household/id :seller},
+                               :stores [{:place/id :seller-chest,
+                                         :chest/inventory {:flax 100, :cloth 4},
+                                         :chest/costs {:flax 30, :cloth 15}}]}}
+                           {:place/id :seller-chest,
+                            :chest/inventory {:cloth 7},
+                            :chest/costs {:cloth 99},
+                            :chest/reserved-grams 250}])
+          result (settle away)
+          store (first (homes/known-stores result
+                                           (d/entity result
+                                                     [:citizen/id :seller])))]
+      (is (= :unavailable-at-settlement
+             (:outcome (peek (trade/ledger result)))))
+      (is (= {:cloth 4} (:chest/inventory store)))
+      (is (= {:cloth 15} (:chest/costs store)))
+      (is (nil? (:chest/reserved-grams store))))
     (doseq [start [sold
                    (d/db-with db
                               [{:place/id :seller-chest,

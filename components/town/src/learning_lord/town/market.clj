@@ -56,29 +56,14 @@
 (declare prefer-market? attendance-score)
 
 (defn nomination
-  [town citizen time opportunity-rate available?]
+  [town citizen time]
   (when (and (:citizen/household citizen)
              (not (:citizen/market citizen))
              (not= (calendar/calendar-day time)
-                   (:household/market-day (household/purse town citizen))))
+                   (:citizen/market-shopping-day citizen))
+             (learning/attendance-eligible? citizen time))
     (when-let [target (trip town citizen time)]
-      (let [members (household/members town (:citizen/household citizen))
-            candidates
-              (filter #(and (learning/attendance-eligible? % time)
-                            (or (= (:db/id %) (:db/id citizen))
-                                (and (not (:citizen/wake-ms %))
-                                     (not (:citizen/action %))
-                                     (not (:citizen/foraging %))
-                                     (not (:citizen/stopped-to-talk? %))
-                                     (<= (:citizen/idle-until-ms % 0) time)
-                                     (available? %)
-                                     (trip town % time))))
-                members)
-            rank (juxt #(/ (opportunity-rate town % time)
-                           (max 1/4 (attendance-score %)))
-                       :citizen/id)]
-        (when (= (:db/id citizen) (:db/id (first (sort-by rank candidates))))
-          (assoc target :representative? true))))))
+      (assoc target :representative? true))))
 
 (defn shopping-trip
   [town citizen time order]
@@ -97,25 +82,21 @@
                (reduce (fn [stock store]
                          (merge-with + stock (:chest/inventory store {})))
                  {}
-                 (household/stores town citizen)))]
-    (d/db-with
-      town
-      (cond-> [{:db/id (:db/id citizen),
-                :citizen/market {:day day,
-                                 :representative? representative?,
-                                 :trip {:started-ms time,
-                                        :sales 0,
-                                        :proceeds 0,
-                                        :sold {},
-                                        :load load,
-                                        :representative? representative?,
-                                        :order (:order target)}},
-                :citizen/action (assoc target :started-ms time),
-                :citizen/activity :going-to-market}]
-        representative? (conj {:db/id (:db/id (household/purse town citizen)),
-                               :household/market-day day})
-        (not representative?) (conj {:db/id (:db/id citizen),
-                                     :citizen/market-shopping-day day})))))
+                 (household/known-stores town citizen)))]
+    (d/db-with town
+               [{:db/id (:db/id citizen),
+                 :citizen/market {:day day,
+                                  :representative? representative?,
+                                  :trip {:started-ms time,
+                                         :sales 0,
+                                         :proceeds 0,
+                                         :sold {},
+                                         :load load,
+                                         :representative? representative?,
+                                         :order (:order target)}},
+                 :citizen/action (assoc target :started-ms time),
+                 :citizen/activity :going-to-market,
+                 :citizen/market-shopping-day day}])))
 
 (declare leave)
 (declare sale-update)
@@ -151,10 +132,16 @@
                          (assoc (:citizen/market buyer)
                            :trip (assoc trip :attempted? true))))])))
 
+(defn- en-route?
+  [citizen]
+  (and (= :going-to-market (:citizen/activity citizen))
+       (not= (:citizen/position citizen) (:place/position square))))
+
 (defn finish-trip
   [town citizen time]
   (let [citizen (d/entity town (:db/id citizen))
-        trip (get-in citizen [:citizen/market :trip])
+        trip (when-not (en-route? citizen)
+               (get-in citizen [:citizen/market :trip]))
         town (if (and trip (:representative? trip))
                (d/db-with town
                           [{:db/id (:db/id citizen),
@@ -185,12 +172,8 @@
   (if (:citizen/market citizen)
     (d/db-with town
                (cond-> [[:db/retract (:db/id citizen) :citizen/market]]
-                 (and (get-in citizen [:citizen/market :representative?])
-                      (= :going-to-market (:citizen/activity citizen))
-                      (not= (:citizen/position citizen)
-                            (:place/position square)))
-                   (conj [:db/retract (:db/id (household/purse town citizen))
-                          :household/market-day])))
+                 (en-route? citizen) (conj [:db/retract (:db/id citizen)
+                                            :citizen/market-shopping-day])))
     town))
 
 (defn wait-action

@@ -229,6 +229,13 @@
   (->> (d/datoms town :aevt :citizen/household)
        (keep #(when (= household-id (:v %)) (d/entity town (:e %))))))
 
+(defn member-count
+  [town citizen]
+  (let [owner (:citizen/household citizen)]
+    (reduce (fn [n datom] (if (= owner (:v datom)) (inc n) n))
+      0
+      (d/datoms town :aevt :citizen/household))))
+
 (defn purse
   [town citizen]
   (when-let [id (:citizen/household citizen)]
@@ -236,29 +243,250 @@
 
 (defn managed? [town citizen] (boolean (:household/home (purse town citizen))))
 
+(defn- home-at?
+  [town citizen position]
+  (when-let [id (:citizen/home citizen)]
+    (let [home (d/entity town [:place/id id])]
+      (and position
+           (:home/room home)
+           (or (room/interior? (:bounds (:home/room home)) position)
+               (some #(room/interior? (:bounds %) position)
+                     (:home/additions home)))))))
+
+(defn at-home?
+  [town citizen]
+  (boolean (home-at? town citizen (:citizen/position citizen))))
+
+(def ^:private purse-fields
+  [:db/id :household/id :household/home :household/profession :household/coins
+   :household/jug? :household/jug-away? :household/water-ml :household/bowls
+   :household/items :household/production-water :household/candles
+   :household/lit-until-ms :household/needs :household/needs-bed?
+   :household/bed-shortage-nights :household/bed-shortage-reset-count
+   :household/shortage-counts :household/order :household/bed-order
+   :household/economy])
+
+(defn- store-record
+  [fixture]
+  (select-keys fixture
+               [:db/id :place/id :place/kind :place/owner :place/position
+                :fixture/home :fixture/room :chest/inventory :chest/costs
+                :chest/reserved-grams]))
+
+(defn- socage
+  [town citizen]
+  (get-in (d/entity town [:town/id :town])
+          [:town/tax-carry (:citizen/household citizen) :socage]
+          {}))
+
+(defn home-memory
+  [town citizen]
+  (let [known (select-keys (purse town citizen) purse-fields)]
+    {:purse (cond-> known
+              (:household/items known)
+                (update :household/items
+                        #(into {}
+                               (filter (fn [[_ item]]
+                                         (equipment/assigned? citizen item)))
+                               %))),
+     :socage (socage town citizen),
+     :stores (mapv store-record (stores town citizen))}))
+
+(defn leaving-home
+  "Take a last look before crossing the doorway."
+  [town citizen from to]
+  (when (and (home-at? town citizen from) (not (home-at? town citizen to)))
+    {:citizen/home-memory (home-memory town citizen)}))
+
+(defn- remembered
+  [citizen]
+  (let [memory (:citizen/home-memory citizen)]
+    (when (= (:citizen/household citizen)
+             (get-in memory [:purse :household/id]))
+      memory)))
+
+(defn- household-identity
+  [actual]
+  (select-keys actual
+               [:db/id :household/id :household/home :household/profession]))
+
+(defn known-purse
+  [town citizen]
+  (let [actual (purse town citizen)]
+    (if (and (:household/home actual) (not (at-home? town citizen)))
+      (or (:purse (remembered citizen)) (household-identity actual))
+      actual)))
+
+(defn known-balance
+  [town citizen]
+  (:household/coins (known-purse town citizen) 0))
+
+(defn known-stores
+  [town citizen]
+  (if (and (managed? town citizen) (not (at-home? town citizen)))
+    (:stores (remembered citizen) [])
+    (stores town citizen)))
+
+(defn known-storage-total
+  [town citizen attr]
+  (reduce #(merge-with + %1 (attr %2)) {} (known-stores town citizen)))
+
+(defn known-equipment
+  [town citizen good]
+  (if (equipment/shared-goods good)
+    (equipment/active-at (known-purse town citizen) citizen good)
+    (equipment/active town citizen good)))
+
+(defn production-water-capacity
+  [town citizen delivery?]
+  (let [barrel?
+          (some (fn [{:keys [e v]}]
+                  (when (= :water-barrel v)
+                    (let [place (d/entity town e)]
+                      (and (= (:citizen/household citizen) (:place/owner place))
+                           (or delivery?
+                               (contains? (:citizen/discovered-places citizen)
+                                          (:place/id place)))))))
+                (d/datoms town :aevt :place/kind))
+        jar ((if delivery? equipment/active known-equipment)
+              town
+              citizen
+              :storage-jar)]
+    (+ (if barrel? 12000 3000) (if jar 3000 0))))
+
+(defn- revise-memory
+  [town citizen revise]
+  (let [current (d/entity town (:db/id citizen))]
+    (if (managed? town current)
+      (let [old (remembered current)
+            base (or old
+                     {:purse (household-identity (purse town current)),
+                      :stores []})
+            updated (revise base)]
+        (if (= old updated)
+          town
+          (d/db-with town
+                     [[:db/add (:db/id current) :citizen/home-memory
+                       updated]])))
+      town)))
+
+(defn known-socage
+  [town citizen]
+  (if (and (managed? town citizen) (not (at-home? town citizen)))
+    (:socage (remembered citizen) {})
+    (socage town citizen)))
+
+(defn observe-socage
+  [town citizen good]
+  (if (and (:db/id citizen) (not (at-home? town citizen)))
+    (revise-memory
+      town
+      citizen
+      #(assoc-in % [:socage good] (get (socage town citizen) good 0)))
+    town))
+
+(defn observe-work-supplies
+  "A worker discovers stale estimates when trying to use a shared input."
+  [town citizen {:keys [water-ml requires]}]
+  (let [shared (equipment/shared-goods requires)]
+    (if (and (or water-ml shared) (not (at-home? town citizen)))
+      (let [actual (purse town citizen)]
+        (revise-memory
+          town
+          citizen
+          (fn [memory]
+            (cond-> memory
+              water-ml (assoc-in [:purse :household/production-water]
+                         (:household/production-water actual 0))
+              shared (update-in [:purse :household/items]
+                                (fn [known]
+                                  (let [matches? #(= shared (:good (val %)))]
+                                    (into (into {} (remove matches?) known)
+                                          (filter matches?)
+                                          (:household/items actual)))))))))
+      town)))
+
+(defn record-payment
+  "Away from home only the signed amount of this transaction is known."
+  [town citizen amount]
+  (if (or (zero? amount) (at-home? town citizen))
+    town
+    (revise-memory town
+                   citizen
+                   #(update-in % [:purse :household/coins] (fnil + 0) amount))))
+
+(defn- withdraw-from-store
+  [store place-id good quantity reserve?]
+  (if (= place-id (:place/id store))
+    (let [inventory (:chest/inventory store)
+          n (min quantity (get inventory good 0))
+          [stock costs]
+            (goods/remove-stock inventory (:chest/costs store {}) good n)]
+      (cond-> (assoc store
+                :chest/inventory stock
+                :chest/costs costs)
+        reserve? (update :chest/reserved-grams
+                         (fnil + 0)
+                         (* quantity (goods/grams good)))))
+    store))
+
+(defn record-withdrawal
+  [town citizen place-id good quantity reserve?]
+  (if (at-home? town citizen)
+    town
+    (revise-memory
+      town
+      citizen
+      (fn [memory]
+        (update
+          memory
+          :stores
+          #(mapv (fn [store]
+                   (withdraw-from-store store place-id good quantity reserve?))
+             %))))))
+
+(defn observe-payment
+  [town citizen]
+  (revise-memory town
+                 citizen
+                 #(assoc-in %
+                    [:purse :household/coins]
+                    (:household/coins (purse town citizen) 0))))
+
+(defn unavailable-stock
+  "A failed sale rules out the offered good until the next stock check."
+  [town citizen place-id good]
+  (let [store (some #(when (= place-id (:place/id %)) %)
+                    (known-stores town citizen))]
+    (record-withdrawal town
+                       citizen
+                       place-id
+                       good
+                       (get (:chest/inventory store) good 0)
+                       false)))
+
 (defn ware-needs
   [town citizen]
-  (let [purse (purse town citizen)]
+  (let [purse (known-purse town citizen)]
     (when (:household/home purse)
       (cond-> []
         (and (some #(knowledge/known? citizen %)
                    [:porridge :fish-stew :vegetable-stew :meat-stew])
-             (not (equipment/active town citizen :cooking-pot)))
+             (not (known-equipment town citizen :cooking-pot)))
           (conj :cooking-pot)
         (and (or (knowledge/known? citizen :iron)
                  (knowledge/known? citizen :small-smelt))
-             (not (equipment/active town citizen :crucible)))
+             (not (known-equipment town citizen :crucible)))
           (conj :crucible)
         (and (knowledge/known? citizen :net-fishing)
-             (not (equipment/active town citizen :net)))
+             (not (known-equipment town citizen :net)))
           (conj :net)
         (and (:household/production-water purse)
-             (not (equipment/active town citizen :storage-jar)))
+             (not (known-equipment town citizen :storage-jar)))
           (conj :storage-jar)
         (not (:household/jug? purse)) (conj :water-jug)
-        (< (:household/bowls purse 0)
-           (count (members town (:citizen/household citizen))))
-          (conj :bowl)))))
+        (< (:household/bowls purse 0) (member-count town citizen)) (conj
+                                                                     :bowl)))))
 
 (defn record-bed-shortage
   [town citizen night]
@@ -398,47 +626,54 @@
                   [:place/kind :place/position :place/owner :fixture/home])
         town
         (throw (ex-info "The object ID is already in use" {:id object-id})))
-      (do (when-not (site-valid? town purse kind position)
-            (throw (ex-info "The object needs a usable site"
-                            {:household household-id, :position position})))
-          (when-not (outdoor? kind)
-            (when-let [blocked (installation-blocker town
-                                                     (room/with-object
-                                                       (room-at town position)
-                                                       kind
-                                                       position))]
-              (throw (ex-info "The object would block a citizen in the room"
-                              {:citizen blocked, :position position}))))
-          (d/db-with
-            town
-            (if (= kind :bed)
+      (do
+        (when-not (site-valid? town purse kind position)
+          (throw (ex-info "The object needs a usable site"
+                          {:household household-id, :position position})))
+        (when-not (outdoor? kind)
+          (when-let [blocked (installation-blocker town
+                                                   (room/with-object
+                                                     (room-at town position)
+                                                     kind
+                                                     position))]
+            (throw (ex-info "The object would block a citizen in the room"
+                            {:citizen blocked, :position position}))))
+        (d/db-with
+          town
+          (if (= kind :bed)
+            [fixture
+             [:db/add (:db/id purse) :household/bed-shortage-reset-count
+              (count (:household/bed-shortage-nights purse))]
+             [:db/retract (:db/id purse) :household/needs-bed?]]
+            (into
               [fixture
-               [:db/add (:db/id purse) :household/bed-shortage-reset-count
-                (count (:household/bed-shortage-nights purse))]
-               [:db/retract (:db/id purse) :household/needs-bed?]]
-              (into [fixture
-                     {:db/id (:db/id purse),
-                      :household/needs (disj (:household/needs purse #{}) kind),
-                      :household/shortage-counts
-                        (dissoc (:household/shortage-counts purse {}) kind),
-                      :household/shortages
-                        (dissoc (:household/shortages purse {}) kind)}]
-                    (when (or (= kind :loom) (outdoor? kind))
-                      (concat (when (or (industry/stations kind)
-                                        (#{:loom :sawbench} kind))
-                                [[:db/retract (:db/id purse)
-                                  :household/workdays]])
-                              (for [resident (members town household-id)]
-                                {:db/id (:db/id resident),
-                                 :citizen/discovered-places
-                                   (assoc (:citizen/discovered-places resident)
-                                     object-id (cond-> {:id object-id,
-                                                        :kind kind,
-                                                        :position position}
-                                                 (:fixture/home fixture)
-                                                   (assoc :home
-                                                     (:fixture/home
-                                                       fixture))))}))))))))))
+               {:db/id (:db/id purse),
+                :household/needs (disj (:household/needs purse #{}) kind),
+                :household/shortage-counts
+                  (dissoc (:household/shortage-counts purse {}) kind),
+                :household/shortages (dissoc (:household/shortages purse {})
+                                       kind)}]
+              (when (or (= kind :loom) (outdoor? kind))
+                (concat
+                  (when (or (industry/stations kind) (#{:loom :sawbench} kind))
+                    [[:db/retract (:db/id purse) :household/workdays]])
+                  (for [resident (members town household-id)
+                        :let [here (:citizen/position resident)]
+                        :when (and here
+                                   (navigation/visible? (room-geometry town)
+                                                        here
+                                                        position
+                                                        (:fixture/home
+                                                          fixture)))]
+                    {:db/id (:db/id resident),
+                     :citizen/discovered-places
+                       (assoc (:citizen/discovered-places resident)
+                         object-id (cond-> {:id object-id,
+                                            :kind kind,
+                                            :position position}
+                                     (:fixture/home fixture)
+                                       (assoc :home
+                                         (:fixture/home fixture))))}))))))))))
 
 (defn add-bed
   [town household-id bed-id position]
@@ -517,7 +752,13 @@
 (defn sleep-target
   [town citizen time home]
   (or (some (fn [bed]
-              (when-not (occupied? town bed time)
+              (when-not (and (or (at-home? town citizen)
+                                 (navigation/visible? (room-geometry town)
+                                                      (:citizen/position
+                                                        citizen)
+                                                      (:place/position bed)
+                                                      true))
+                             (occupied? town bed time))
                 (when-let [position (workstation-position town citizen bed)]
                   {:position position,
                    :outcome {:surface :bed, :fixture (:place/id bed)}})))
@@ -646,13 +887,13 @@
   [town citizen]
   (merge-with +
               (:citizen/inventory citizen {})
-              (storage-total town citizen :chest/inventory)))
+              (known-storage-total town citizen :chest/inventory)))
 
 (defn stock-costs
   [town citizen]
   (merge-with +
               (:citizen/costs citizen {})
-              (storage-total town citizen :chest/costs)))
+              (known-storage-total town citizen :chest/costs)))
 
 (defn pending-collection
   [citizen requested-good]
@@ -692,7 +933,7 @@
                 (assoc action
                   :fetch good
                   :quantity quantity))))
-          (stores town citizen))))
+          (known-stores town citizen))))
 
 (defn delivery
   [town citizen good quantity]
@@ -703,7 +944,7 @@
               (assoc action
                 :deliver good
                 :quantity quantity))))
-        (stores town citizen)))
+        (known-stores town citizen)))
 
 (defn- pending-good
   [citizen]
@@ -732,21 +973,13 @@
                      food/edible))
             [:withdraw (- extra)])))
 
-(defn at-home?
-  [town citizen]
-  (and (:citizen/home citizen)
-       (= (:citizen/home citizen)
-          (:home (room-at town (:citizen/position citizen))))))
-
 (defn- short-of-meals?
   [town citizen]
-  (let [needed (reduce +
-                 (for [member (members town (:citizen/household citizen))
-                       :when (not= (:db/id citizen) (:db/id member))]
-                   (max 0 (- food/meal-kcal (pack-kcal member)))))]
-    (and (pos? needed)
-         (< (food/carried-kcal (storage-total town citizen :chest/inventory))
-            needed))))
+  (let [others (dec (member-count town citizen))]
+    (and (pos? others)
+         (< (food/carried-kcal
+              (known-storage-total town citizen :chest/inventory))
+            (* others food/meal-kcal)))))
 
 (defn- home-transfer
   [town citizen food?]
@@ -755,7 +988,7 @@
             (when (or food? (= direction :store))
               (when-let [action (stock-action town citizen store)]
                 (cond-> action (= direction :store) (assoc :store good))))))
-        (stores town citizen)))
+        (known-stores town citizen)))
 
 (defn- spare-food? [citizen] (>= (- (pack-kcal citizen) food/meal-kcal) 1))
 
@@ -821,7 +1054,8 @@
 (defn food-space-after-unloading
   [town citizen]
   (if-let [action (unload-food town citizen)]
-    (let [store (d/entity town [:place/id (:chest action)])
+    (let [store (some #(when (= (:place/id %) (:chest action)) %)
+                      (known-stores town citizen))
           [[pack]] (move-food [(:citizen/inventory citizen) {}]
                               [{} {}]
                               :deposit
@@ -923,40 +1157,27 @@
                                                       citizen)))}))))
       (d/db-with town [clear]))))
 
+(defn- missing-food
+  [town citizen target]
+  (max 0
+       (- target
+          (pack-kcal citizen)
+          (food/carried-kcal
+            (known-storage-total town citizen :chest/inventory)))))
+
 (defn food-needed
   [town citizen]
   (if (managed? town citizen)
-    (let [other (members town (:citizen/household citizen))]
-      (max 0
-           (- (* 4800 (count other))
-              (transduce (map pack-kcal) + other)
-              (food/carried-kcal
-                (storage-total town citizen :chest/inventory)))))
+    (missing-food town citizen (* 4800 (member-count town citizen)))
     (max 0 (- 4800 (pack-kcal citizen)))))
 
 (defn update-restocking
   [town citizen]
-  (let [purse (purse town citizen)
-        target (* 4800 (count (members town (:household/id purse))))
-        missing (food-needed town citizen)
-        restocking? (:household/restocking? purse false)
+  (let [target (* 4800 (member-count town citizen))
+        missing (missing-food town citizen target)
+        restocking? (:citizen/restocking? citizen false)
         needed? (or (> missing (/ target 2)) (and restocking? (pos? missing)))]
     (if (= restocking? needed?)
       town
       (d/db-with town
-                 [{:db/id (:db/id purse), :household/restocking? needed?}]))))
-
-(defn- provisioning?
-  [{:citizen/keys [action foraging]}]
-  (or foraging
-      (and (#{:trade :collect} (:kind action))
-           (pos? (food/kcal-per-unit (:good action))))
-      (and (= :farm (:kind action)) (= :harvest (:job action)))))
-
-(defn provisioner?
-  [town citizen]
-  (let [purse (purse town citizen)]
-    (and (:household/restocking? purse)
-         (not-any? provisioning?
-                   (remove #(= (:db/id citizen) (:db/id %))
-                     (members town (:household/id purse)))))))
+                 [{:db/id (:db/id citizen), :citizen/restocking? needed?}]))))

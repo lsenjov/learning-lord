@@ -24,8 +24,7 @@
    :hammer [:hours 100],
    :rope [:uses 100]})
 
-(def ^:private shared-goods
-  #{:cooking-pot :bowl :water-jug :storage-jar :crucible})
+(def shared-goods #{:cooking-pot :bowl :water-jug :storage-jar :crucible})
 
 (defn- home
   [town citizen]
@@ -114,10 +113,11 @@
        %)
     (vals items)))
 
-(defn active
-  [town citizen good]
-  (when-let [h (home town citizen)]
-    (active-in (:household/items (stock h)) citizen good)))
+(defn active-at
+  [purse citizen good]
+  (when purse (active-in (:household/items (stock purse)) citizen good)))
+
+(defn active [town citizen good] (active-at (home town citizen) citizen good))
 
 (defn active-footwear
   [town citizen]

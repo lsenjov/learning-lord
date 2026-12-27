@@ -92,10 +92,22 @@
                                      [{:place/id :dry-well,
                                        :well/has-water? false}])
                           160000)]
+    (is (= #{:collect :fill}
+           (set (map #(get-in (person walking %) [:citizen/action :stage])
+                  [:alice :hugh]))))
+    (doseq [in-flight [walking filling returning]]
+      (let [legacy (d/db-with in-flight
+                              [[:db/retract [:household/id :alice]
+                                :household/jug-away?]])
+            resumed (town/advance legacy 1)]
+        (is (:household/jug-away? (house resumed :alice)))))
+    (is (:household/jug-away? (house filling :alice)))
     (is (= 1
            (count (filter #(= :water-run
-                              (:kind (:citizen/action (person walking %))))
+                              (:kind (:citizen/action (person filling %))))
                     [:alice :hugh]))))
+    (is (not (:household/jug-away? (house filled :alice))))
+    (is (not (:household/jug-away? (house dry :alice))))
     (is (= 0 (:household/water-ml (house filling :alice))))
     (is (= 0 (:household/water-ml (house returning :alice))))
     (is (= 3000 (:household/water-ml (house filled :alice))))

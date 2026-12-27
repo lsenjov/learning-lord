@@ -41,6 +41,10 @@
                        {:place/id :joan-chest,
                         :chest/inventory {:flax 600},
                         :chest/costs {:flax 20}}])
+        db (d/db-with db
+                      [{:citizen/id :joan,
+                        :citizen/home-memory
+                          (household/home-memory db (person db :joan))}])
         db (town/set-policy db [:profession :farmer] :revenue {:rate 10})
         paid (loop [db db
                     time 0
@@ -204,6 +208,10 @@
                         :citizen/inventory {:bowl 1}}
                        {:place/id :edith-chest,
                         :chest/inventory {:roots 100000}}])
+        db (d/db-with db
+                      [{:citizen/id :edith,
+                        :citizen/home-memory
+                          (household/home-memory db (person db :edith))}])
         edith (person db :edith)]
     (is (household/missing-storage? db edith))
     (is (nil? (household/stock-target db edith false)))

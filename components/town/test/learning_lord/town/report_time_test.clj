@@ -77,15 +77,18 @@
     (is (zero? (travel 300)))))
 
 (deftest reporting-a-busy-loom-does-not-enable-household-growth
-  (let [db (d/db-with (town/initial-town :economy)
-                      [{:citizen/id :alice,
-                        :citizen/inventory {:thread 6, :roots 4800}}
-                       [:db/retract [:place/id :alice-loom] :place/owner]
-                       {:citizen/id :hugh,
-                        :citizen/action {:kind :craft,
-                                         :good :cloth,
-                                         :workstation :alice-loom,
-                                         :complete-ms 3600000}}])
+  (let [base (town/initial-town :economy)
+        db (d/db-with
+             base
+             [{:citizen/id :alice, :citizen/inventory {:thread 6, :roots 4800}}
+              [:db/retract [:place/id :alice-loom] :place/owner]
+              {:citizen/id :hugh,
+               :citizen/position (:citizen/position
+                                   (d/entity base [:citizen/id :alice])),
+               :citizen/action {:kind :craft,
+                                :good :cloth,
+                                :workstation :alice-loom,
+                                :complete-ms 3600000}}])
         tracked (#'simulation/track-time
                  db
                  (d/entity db [:citizen/id :alice])

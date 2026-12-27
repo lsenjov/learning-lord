@@ -168,7 +168,7 @@
                                              :complete-ms 5000}}]))
         lost (d/db-with db
                         [{:citizen/id :alice, :citizen/discovered-places {}}])]
-    (is (= {:thread 6} (targets (sleep db :alice) :alice)))
+    (is (= {:thread 12} (targets (sleep db :alice) :alice)))
     (is (empty? (targets (sleep lost :alice) :alice)))))
 
 (deftest buying-a-makeable-input-needs-a-blocked-job-and-a-purchase-attempt
@@ -254,6 +254,7 @@
                  {:expected {:sell {:garment {:coins 10000, :quantity 1},
                                     :cloth {:coins 1, :quantity 1}}}}}
               {:citizen/id :edith,
+               :citizen/position [543.0 506.0],
                :citizen/action {:kind :craft,
                                 :good :cloth,
                                 :workstation :alice-loom,

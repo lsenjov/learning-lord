@@ -48,7 +48,6 @@
 
 (defn dimensions [town] (:town/dimensions (d/entity town [:town/id :town])))
 
-(def ^:private sight-radius 84.0)
 (def ^:private interval-ms 100)
 (def ^:private walking-speed 1.4)
 (def ^:private max-step-ms 1000)
@@ -62,9 +61,6 @@
 (def ^:private ms-per-ml (/ hour-ms 100))
 (def ^:private sleep-ms (* 8 hour-ms))
 (def ^:private breakfast-ms (* 15 60 1000))
-(defn- visible?
-  [position point]
-  (<= (navigation/distance position point) sight-radius))
 
 (defn- entities
   [town identity-attribute]
@@ -112,9 +108,7 @@
   [town position citizen]
   (let [room (household/room-geometry town)
         in-view? (fn [{point :position, indoor? :home}]
-                   (and (visible? position point)
-                        (or (not indoor?)
-                            (navigation/direct? room position point))))
+                   (navigation/visible? room position point indoor?))
         visible (into {}
                       (comp (filter in-view?) (map (juxt :id identity)))
                       (landmarks town room))
@@ -131,8 +125,9 @@
                          remembered
                          visible)
         explored (for [{:keys [center corners]} (exploration/regions town)
-                       :when (and (visible? position center)
-                                  (every? #(visible? position %) corners))]
+                       :when (and (navigation/visible? position center)
+                                  (every? #(navigation/visible? position %)
+                                          corners))]
                    center)]
     {:citizen/explored-regions
        (into (or (:citizen/explored-regions citizen) #{}) explored),
@@ -266,8 +261,9 @@
   [town citizen position]
   (let [room (household/room-geometry town)
         well (water/target town citizen position room)
-        purse (household/purse town citizen)
-        home (when (>= (:household/water-ml purse 0) drink-ml)
+        purse (household/known-purse town citizen)
+        home (when (and (not (:household/jug-away? purse))
+                        (>= (:household/water-ml purse 0) drink-ml))
                (household/home-point town citizen))]
     (if (and home
              (or (nil? well)
@@ -279,15 +275,14 @@
 
 (defn- water-run
   [town citizen time]
-  (let [purse (household/purse town citizen)]
+  (let [purse (household/known-purse town citizen)]
     (when (and (:household/jug? purse)
+               (not (:household/jug-away? purse))
                (commitments/available? citizen :water time)
                (or (< (:household/water-ml purse 0) drink-ml)
                    (and (< (:household/water-ml purse 0) water/capacity)
                         (planning/own citizen :water time)))
-               (knowledge/known? citizen :water)
-               (not-any? #(= :water-run (:kind (:citizen/action %)))
-                         (household/members town (:citizen/household citizen))))
+               (knowledge/known? citizen :water))
       (when-let [home (household/home-point town citizen)]
         (when-let [well (water/target town citizen home)]
           {:kind :water-run,
@@ -502,20 +497,14 @@
              (free-for-market? town citizen time))
     (when-let [target (if (market/representative? town citizen time)
                         (market/wait-action time)
-                        (market/nomination town
-                                           citizen
-                                           time
-                                           economy/opportunity-rate
-                                           #(free-for-market? town % time)))]
+                        (market/nomination town citizen time))]
       [(:activity target) target])))
 
 (defn- provisioning?
   [town citizen time]
-  (if (household/managed? town citizen)
-    (and (household/provisioner? town citizen)
-         (or (>= time (energy-deadline town citizen))
-             (commitments/available? citizen :food time)))
-    (:citizen/restocking? citizen)))
+  (and (:citizen/restocking? citizen)
+       (or (>= time (energy-deadline town citizen))
+           (commitments/available? citizen :food time))))
 
 (defn- decision
   [town citizen time]
@@ -549,7 +538,7 @@
       (when-let [target (when-not thirsty? (water-run town citizen time))]
         [:fetching-water target])
       (when (and (commitments/expecting citizen :food time)
-                 (not (:household/restocking? (household/purse town citizen))))
+                 (not (:citizen/restocking? citizen)))
         (when-let [delivery (household/unload-food town citizen)]
           [(:activity delivery) delivery]))
       (if (:citizen/household citizen)
@@ -726,6 +715,10 @@
       (when (and (= kind (:place/kind place)) (woodland/site? place position))
         place))))
 
+(defn- return-jug
+  [town citizen]
+  [:db/retract (:db/id (household/purse town citizen)) :household/jug-away?])
+
 (defn- join-well
   [town citizen {:keys [well], :as action} time]
   (let [permitted? (water/permitted-well? town citizen well)
@@ -736,6 +729,8 @@
                           [:db/add id :citizen/action
                            (assoc action :queued-ms time)]
                           [:db/retract id :citizen/action])]
+                 (and (not wet?) (= :water-run (:kind action)))
+                   (conj (return-jug town citizen))
                  (and wet? (= :drink (:kind action)))
                    (conj [:db/add id :citizen/activity :seeking-water])
                  permitted? (conj (inspection (:citizen/id citizen)
@@ -748,24 +743,22 @@
 
 (defn- release-invalid-draws
   [town time]
-  (reduce
-    (fn [db {:keys [e v]}]
-      (let [citizen (d/entity db e)
-            well (:well v)
-            present? (and (= (:citizen/position citizen) (:position well))
-                          (water/permitted-well? db citizen well))
-            dry? (and present? (not (:well/has-water? (place-at db well))))]
-        (if (or (not present?)
-                dry?
-                (:citizen/wake-ms citizen)
-                (and (= :water-run (:kind v))
-                     (not (:household/jug? (household/purse db citizen)))))
-          (d/db-with db
-                     (cond-> [[:db/retract e :citizen/action]]
-                       dry? (conj (inspection (:citizen/id citizen)
-                                              (assoc well :has-water? false)
-                                              time))))
-          db)))
+  (reduce (fn [db {:keys [e v]}]
+            (let [citizen (d/entity db e)
+                  well (:well v)
+                  present? (and (= (:citizen/position citizen) (:position well))
+                                (water/permitted-well? db citizen well))
+                  dry? (and present?
+                            (not (:well/has-water? (place-at db well))))]
+              (if (or (not present?) dry? (:citizen/wake-ms citizen))
+                (d/db-with
+                  db
+                  (cond-> [[:db/retract e :citizen/action]]
+                    (= :water-run (:kind v)) (conj (return-jug db citizen))
+                    dry? (conj (inspection (:citizen/id citizen)
+                                           (assoc well :has-water? false)
+                                           time))))
+                db)))
     town
     (draws town)))
 
@@ -920,10 +913,12 @@
             next-position (if (<= arrival end)
                             destination
                             (navigation/walk position route travelled))]
-        [(update-citizen town
-                         citizen
-                         (assoc (sight town next-position citizen)
-                           :citizen/position next-position)) next-time])
+        [(update-citizen
+           town
+           citizen
+           (merge (sight town next-position citizen)
+                  (household/leaving-home town citizen position next-position)
+                  {:citizen/position next-position})) next-time])
       [town end])))
 
 (defn- market-step
@@ -1002,15 +997,27 @@
                                     (assoc action
                                       :stage stage
                                       :position point)])]
-    (cond (and (= :water-run (:kind action)) (not (:household/jug? purse)))
-            [(d/db-with town [clear]) time]
-          (not= position (:citizen/position citizen))
+    (cond (not= position (:citizen/position citizen))
             (let [[db until] (move-towards town citizen position time end)]
               [(if (and (< time end) (identical? db town))
-                 (d/db-with town [clear])
+                 (d/db-with town
+                            (cond-> [clear]
+                              (and (= :water-run (:kind action))
+                                   (not= :collect stage))
+                                (conj (return-jug town citizen))))
                  db) until])
           (= stage :collect)
-            [(d/db-with town [(next-leg :fill (:position well))]) time]
+            (let [jug? (= :water-run (:kind action))]
+              [(d/db-with town
+                          (if (and jug?
+                                   (or (not (:household/jug? purse))
+                                       (:household/jug-away? purse)
+                                       (>= (:household/water-ml purse 0)
+                                           water/capacity)))
+                            [clear]
+                            (cond-> [(next-leg :fill (:position well))]
+                              jug? (conj [:db/add (:db/id purse)
+                                          :household/jug-away? true])))) time])
           (= stage :fill) [(join-well town citizen action time) time]
           :else
             (let [town (case (:kind action)
@@ -1021,10 +1028,17 @@
               [(d/db-with
                  town
                  (cond-> [clear]
+                   (= :water-run (:kind action)) (conj (return-jug town
+                                                                   citizen))
                    (and (= stage :full) (= :work-water (:kind action)))
                      (conj [:db/add (:db/id purse) :household/production-water
-                            (+ (:household/production-water purse 0)
-                               (:load action))])
+                            (let [held (:household/production-water purse 0)
+                                  space (- (household/production-water-capacity
+                                             town
+                                             citizen
+                                             true)
+                                           held)]
+                              (+ held (min (:load action) (max 0 space))))])
                    (and (= stage :full)
                         (= :water-run (:kind action))
                         (:household/jug? (household/purse town citizen)))
@@ -1320,9 +1334,7 @@
         blocked-reason
           (when (and capacity?
                      (= :idle activity)
-                     (not (if managed-work?
-                            (household/provisioner? town citizen)
-                            (:citizen/restocking? citizen))))
+                     (not (:citizen/restocking? citizen)))
             (or (when (and fields? (blocked-field? town citizen start)) :field)
                 (economy/blocked-station town citizen start)))
         town (if (and (:citizen/household citizen) (< start end))
@@ -1399,7 +1411,11 @@
         position (:citizen/position moved)]
     (if (= before position)
       town
-      (update-citizen town moved (sight town position moved)))))
+      (update-citizen town
+                      moved
+                      (merge
+                        (sight town position moved)
+                        (household/leaving-home town moved before position))))))
 
 (defn- prepare-work
   [town citizen time]
@@ -1942,7 +1958,8 @@
                         (d/entity town id)]
                   (update-citizen town
                                   citizen
-                                  (if (visible? position forest-position)
+                                  (if (navigation/visible? position
+                                                           forest-position)
                                     (sight town position citizen)
                                     {:citizen/explored-regions
                                        (disj explored-regions region)}))))
@@ -1955,10 +1972,16 @@
         changes
           (for [entity-id citizens
                 :let [{:citizen/keys [id home thirsty? profession skills
-                                      knowledge],
+                                      knowledge action],
                        :as citizen}
-                        (d/entity town entity-id)]
-                :when (or (some? thirsty?)
+                        (d/entity town entity-id)
+                      missing-jug (when (and (= :water-run (:kind action))
+                                             (#{:fill :full} (:stage action)))
+                                    (let [purse (household/purse town citizen)]
+                                      (when-not (:household/jug-away? purse)
+                                        (:db/id purse))))]
+                :when (or missing-jug
+                          (some? thirsty?)
                           (and profession
                                (or (nil? skills)
                                    (nil? knowledge)
@@ -1966,6 +1989,7 @@
                                         (not (:gather-firewood knowledge))))))
                 :let [original-home (homes id)]]
             (cond-> []
+              missing-jug (conj [:db/add missing-jug :household/jug-away? true])
               (and profession
                    (:forage knowledge)
                    (not (:gather-firewood knowledge)))

@@ -82,6 +82,25 @@
                 :wheat 7) outputs]
              @captured)))))
 
+(deftest production-intention-exposes-only-the-citizens-own-ranked-product
+  (let [db (workshop-fixture)
+        c (citizen db :alice)
+        plan [{:good :thread, :priority 2} {:good :thread, :priority 2}
+              {:good :cloth, :priority 3}]]
+    (with-redefs [economy/production-context (constantly {})
+                  economy/workshop-options (fn [& _]
+                                             {:worker c,
+                                              :ranked [:thread],
+                                              :forecast (fn [& _] plan)})]
+      (let [intent (economy/production-intention db c 0)]
+        (is (= :thread (:good intent)))
+        (is (= (* 2 (:quantity (production/recipes :thread)))
+               (:quantity intent)))
+        (is (= {:flax {2 (* 2
+                            (:flax (get-in production/recipes
+                                           [:thread :inputs])))}}
+               (:inputs intent)))))))
+
 (deftest a-baker-checks-for-firewood-once-across-fuel-and-workshop-plans
   (let [db (town/expanded-town 1)
         calls (atom [])]

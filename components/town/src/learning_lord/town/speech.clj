@@ -190,6 +190,24 @@
       1 "yesterday"
       (str "on day " day))))
 
+(defn- production-plan-text
+  [{:keys [speaker good quantity inputs]} citizen]
+  (let [self? (= speaker (:citizen/id citizen))
+        speaker-name (person speaker)
+        output (str (number-text quantity) " " (goods good quantity))
+        materials
+          (->> inputs
+               (map (fn [[material priorities]] [material
+                                                 (reduce + (vals priorities))]))
+               (sort-by first)
+               (map (fn [[material amount]]
+                      (str (number-text amount) " " (goods material amount))))
+               seq)]
+    (str (if self? "I plan to make " (str speaker-name " plans to make "))
+         output
+         (when materials (str ", using " (str/join ", " materials)))
+         " today.")))
+
 (defn- traders
   [{:keys [speaker originator informant role partner kind]} spoken?]
   (let [buyer? (= role :buyer)
@@ -231,9 +249,10 @@
       ".")))
 
 (defn spoken
-  [{:keys [kind variant partner role good occurred-ms sold-out?], :as turn}
-   time-ms]
+  [{:keys [kind speaker variant partner role good occurred-ms sold-out?],
+    :as turn} time-ms]
   (cond
+    (= :production-plan kind) (production-plan-text turn {:citizen/id speaker})
     (= :question kind) (cond (:about turn) "How much did that cost?"
                              (:excluding turn) (str "Who sells "
                                                     (goods good nil)
@@ -390,42 +409,45 @@
 
 (defn learned
   [{:keys [kind speaker originator informant good occurred-ms], :as turn}]
-  (let [[buyer seller] (traders turn false)
-        [amount price] (when (:coins turn) (terms turn))
-        account
-          (case kind
-            :restock
-              (str (person originator) " had " (goods good nil) " available")
-            :deal (str buyer
-                       " bought "
-                       (or amount (str "some " (goods good nil)))
-                       " from "
-                       seller
-                       (when price (str " for " price))
-                       (when (:sold-out? turn) " and that was the last of it"))
-            :quote (str seller
-                        " quoted "
-                        buyer
-                        " "
-                        price
-                        " for "
-                        amount
-                        " on Day "
-                        (calendar/calendar-day (or (:quoted-ms turn)
-                                                   occurred-ms))
-                        ". The trade fell through")
-            :out-of-stock
-              (str seller " had no " (goods good nil) " to sell " buyer)
-            :failed
-              (str buyer " couldn't buy " (goods good nil) " from " seller))]
-    (str account
-         " on Day " (calendar/calendar-day (or (:closed-ms turn) occurred-ms))
-         "." (when informant
-               (str " "
-                    (person speaker)
-                    " heard it from "
-                    (person informant)
-                    ".")))))
+  (if (= :production-plan kind)
+    (production-plan-text turn {})
+    (let [[buyer seller] (traders turn false)
+          [amount price] (when (:coins turn) (terms turn))
+          account
+            (case kind
+              :restock
+                (str (person originator) " had " (goods good nil) " available")
+              :deal (str buyer
+                         " bought "
+                         (or amount (str "some " (goods good nil)))
+                         " from "
+                         seller
+                         (when price (str " for " price))
+                         (when (:sold-out? turn)
+                           " and that was the last of it"))
+              :quote (str seller
+                          " quoted "
+                          buyer
+                          " "
+                          price
+                          " for "
+                          amount
+                          " on Day "
+                          (calendar/calendar-day (or (:quoted-ms turn)
+                                                     occurred-ms))
+                          ". The trade fell through")
+              :out-of-stock
+                (str seller " had no " (goods good nil) " to sell " buyer)
+              :failed
+                (str buyer " couldn't buy " (goods good nil) " from " seller))]
+      (str account
+           " on Day " (calendar/calendar-day (or (:closed-ms turn) occurred-ms))
+           "." (when informant
+                 (str " "
+                      (person speaker)
+                      " heard it from "
+                      (person informant)
+                      "."))))))
 
 (defn reports
   [citizens {:keys [speaker originator interaction occurred-ms good], :as turn}

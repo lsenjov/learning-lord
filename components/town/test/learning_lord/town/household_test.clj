@@ -6,6 +6,7 @@
             [learning-lord.town.interface :as town]
             [learning-lord.town.navigation :as navigation]
             [learning-lord.town.room :as room]
+            [learning-lord.town.simulation :as sim]
             [learning-lord.town.woodland :as woodland]
             [learning-lord.town.exploration :as exploration]))
 
@@ -310,7 +311,7 @@
 
 (deftest floor-sleep-remains-indoors-when-a-bed-covers-the-home-marker
   (let [db (town/add-bed (town/initial-town) :alice :second-bed [540.0 505.0])
-        outside [541.0 529.0]
+        outside [541.0 629.0]
         db (d/db-with
              db
              [{:citizen/id :alice, :citizen/position outside}
@@ -323,7 +324,12 @@
         alice (citizen db :alice)
         home (assoc (get (:citizen/discovered-places alice) :alice-home)
                :position [540.0 505.0])
-        target (household/sleep-target db alice 0 home)]
+        intended (household/sleep-target db alice 0 home)
+        arrived (d/db-with db
+                           [{:citizen/id :alice,
+                             :citizen/position (:position intended)}])
+        target (household/sleep-target arrived (citizen arrived :alice) 0 home)]
+    (is (= :bed (get-in intended [:outcome :surface])))
     (is (= :floor (get-in target [:outcome :surface])))
     (is (room/walkable? (household/room-geometry db :alice-home)
                         (:position target)))))
@@ -402,7 +408,7 @@
                         :citizen/inventory {:onions 1501}}])]
     (is (nil? (household/stock-target db (citizen db :alice))))))
 
-(deftest household-restocks-with-a-single-outstanding-food-purchase
+(deftest food-plans-ignore-unreported-housemate-purchases-and-packs
   (let [db (d/db-with (town/initial-town)
                       [{:citizen/id :alice, :citizen/inventory {:roots 300}}
                        {:citizen/id :hugh, :citizen/inventory {:roots 1000}}
@@ -414,10 +420,11 @@
                                       [{:citizen/id :alice,
                                         :citizen/action {:kind :trade,
                                                          :good :garment}}])]
-    (is (= 7900 (household/food-needed db (citizen db :hugh))))
-    (is (not (household/provisioner? db (citizen db :hugh))))
-    (is (household/provisioner? busy-with-clothing
-                                (citizen busy-with-clothing :hugh)))))
+    (is (= 8200 (household/food-needed db (citizen db :hugh))))
+    (is (:citizen/restocking? (citizen db :hugh)))
+    (is (= 8200
+           (household/food-needed busy-with-clothing
+                                  (citizen busy-with-clothing :hugh))))))
 
 (deftest away-residents-return-for-food-only-when-still-hungry
   (let [db (d/db-with (town/initial-town)
@@ -426,6 +433,10 @@
                         :citizen/hydration [900 0],
                         :citizen/energy-deadline-ms 0}
                        {:place/id :alice-chest, :chest/inventory {:roots 600}}])
+        db (d/db-with db
+                      [{:citizen/id :alice,
+                        :citizen/home-memory
+                          (household/home-memory db (citizen db :alice))}])
         advance (fn [inventory]
                   (let [ready (d/db-with db
                                          [{:citizen/id :alice,
@@ -484,6 +495,10 @@
                                                     :position [576.0 1005.0]}}}
               {:citizen/id :hugh, :citizen/wake-ms (* 3 hour-ms)}
               {:place/id :alice-chest, :chest/inventory {:roots 12000}}])
+        db (d/db-with db
+                      [{:citizen/id :alice,
+                        :citizen/home-memory
+                          (household/home-memory db (citizen db :alice))}])
         result (town/advance db (* 2 hour-ms))
         alice (citizen result :alice)]
     (is (nil? (:citizen/foraging alice)))
@@ -594,3 +609,97 @@
         no-store (d/db-with db [[:db/retractEntity [:place/id :joan-chest]]])]
     (is (= :joan-chest (:chest (household/stock-target db (citizen db :joan)))))
     (is (household/missing-storage? no-store (citizen no-store :joan)))))
+
+(deftest leaving-home-retains-observations-until-a-return
+  (let [db (d/db-with (town/initial-town)
+                      [{:household/id :alice,
+                        :household/coins 300,
+                        :household/jug? true,
+                        :household/water-ml 1600}
+                       {:place/id :alice-chest,
+                        :chest/inventory {:cloth 3},
+                        :chest/costs {:cloth 40}}])
+        c (citizen db :alice)
+        [away _] (sim/move-towards db c [550.0 530.0] 0 60000)
+        changed
+          (d/db-with
+            away
+            [{:household/id :alice, :household/coins 25, :household/water-ml 0}
+             {:place/id :alice-chest, :chest/inventory {}, :chest/costs {}}])
+        a (citizen changed :alice)
+        h (citizen changed :hugh)
+        order (household/fetch changed a :cloth 3)
+        [back _] (sim/move-towards changed a (:position order) 60000 120000)
+        returned (citizen back :alice)
+        after (household/transfer back returned order)]
+    (is (not (household/at-home? changed a)))
+    (is (= 300 (household/known-balance changed a)))
+    (is (= 1600 (:household/water-ml (household/known-purse changed a))))
+    (is (= 40 (:cloth (household/stock-costs changed a))))
+    (is (= 25 (household/known-balance changed h)))
+    (is (= :alice-chest (:chest order)))
+    (is (household/at-home? back returned))
+    (is (= 25 (household/known-balance back returned)))
+    (is (nil? (:cloth (household/stock back returned))))
+    (is (nil? (:cloth (:citizen/inventory (citizen after :alice)))))))
+
+(deftest changes-to-personal-knowledge-do-not-update-an-absent-housemate
+  (let [db (d/db-with (town/initial-town)
+                      [{:citizen/id :alice, :citizen/position [550.0 560.0]}
+                       {:citizen/id :hugh, :citizen/position [560.0 560.0]}
+                       {:household/id :alice, :household/coins 300}
+                       {:place/id :alice-chest, :chest/inventory {:cloth 4}}])
+        a (citizen db :alice)
+        paid (household/observe-payment db a)
+        stocked (d/db-with paid
+                           [{:citizen/id :alice,
+                             :citizen/home-memory (household/home-memory paid
+                                                                         a)}])]
+    (is (= 300 (household/known-balance paid (citizen paid :alice))))
+    (is (nil? (:cloth (household/stock paid (citizen paid :alice)))))
+    (is (= 4 (:cloth (household/stock stocked (citizen stocked :alice)))))
+    (is (= 20000 (household/known-balance stocked (citizen stocked :hugh))))
+    (is (nil? (:cloth (household/stock stocked (citizen stocked :hugh)))))))
+
+(deftest a-sale-away-from-home-only-changes-the-sellers-own-estimate
+  (let [base (d/db-with (town/initial-town)
+                        [{:place/id :alice-chest,
+                          :chest/inventory {:cloth 4},
+                          :chest/costs {:cloth 80}}])
+        away (d/db-with base
+                        (for [id [:alice :hugh]]
+                          {:citizen/id id,
+                           :citizen/position [576.0 550.0],
+                           :citizen/home-memory
+                             (household/home-memory base (citizen base id))}))
+        sold (d/db-with away
+                        [{:household/id :alice, :household/coins 19025}
+                         {:place/id :alice-chest,
+                          :chest/inventory {:cloth 1, :thread 2}}])
+        alice (citizen sold :alice)
+        db (-> sold
+               (household/record-payment alice 25)
+               (household/record-withdrawal alice :alice-chest :cloth 1 false))
+        a (citizen db :alice)
+        h (citizen db :hugh)]
+    (is (= 20025 (household/known-balance db a)))
+    (is (= 20000 (household/known-balance db h)))
+    (is (= {:cloth 3} (household/known-storage-total db a :chest/inventory)))
+    (is (= {:cloth 60} (household/known-storage-total db a :chest/costs)))
+    (is (= {:cloth 4} (household/known-storage-total db h :chest/inventory)))))
+
+(deftest duplicate-water-trips-cannot-overfill-the-workshop
+  (let [db (town/initial-town)
+        deliver (fn [db id]
+                  (let [person (citizen db id)
+                        action {:kind :work-water,
+                                :stage :full,
+                                :load 3000,
+                                :position (:citizen/position person)}]
+                    (first (#'sim/jug-step db person action 0 1))))
+        after (-> db
+                  (deliver :alice)
+                  (deliver :hugh))]
+    (is (= 3000
+           (:household/production-water (d/entity after
+                                                  [:household/id :alice]))))))

@@ -45,7 +45,7 @@
               :let [good (:good item)
                     [trade material] (services good)
                     price (quote-price material)]
-              :when (and (<= price (:household/coins h))
+              :when (and (<= price (household/known-balance town citizen))
                          (< price (pricing/baseline good))
                          (or (= :days (:unit item))
                              (benefits/worthwhile? citizen good price 20)))
@@ -116,21 +116,34 @@
                 10))
       (let [finish (+ time 3600000)
             [town net] (tax/collect-revenue town maker price)]
-        (d/db-with
-          town
-          [material-tx
-           (assoc (report/payment h {(report/purchase-kind good) (- price)})
-             :household/items
-               (assoc-in (:household/items h) [(:id item) :holder] repairer))
-           (report/payment (household/purse town maker)
-                           {:commissions price, :revenue-tax (- net price)})
-           {:db/id (:db/id maker),
-            :citizen/action {:kind :repair, :phase :work, :finish finish},
-            :citizen/activity :repair}
-           {:db/id (:db/id citizen),
-            :citizen/action (assoc action
-                              :phase :pickup
-                              :finish finish)}]))
+        (let [town (d/db-with town
+                              [material-tx
+                               (assoc (report/payment
+                                        h
+                                        {(report/purchase-kind good) (- price)})
+                                 :household/items (assoc-in (:household/items h)
+                                                    [(:id item) :holder]
+                                                    repairer))
+                               (report/payment (household/purse town maker)
+                                               {:commissions price,
+                                                :revenue-tax (- net price)})
+                               {:db/id (:db/id maker),
+                                :citizen/action
+                                  {:kind :repair, :phase :work, :finish finish},
+                                :citizen/activity :repair}
+                               {:db/id (:db/id citizen),
+                                :citizen/action (assoc action
+                                                  :phase :pickup
+                                                  :finish finish)}])
+              source (d/entity town (:db/id material-tx))]
+          (cond-> (-> town
+                      (household/record-payment citizen (- price))
+                      (household/record-payment maker net))
+            (:place/id source) (household/record-withdrawal maker
+                                                            (:place/id source)
+                                                            material
+                                                            1
+                                                            false))))
       (cancel town citizen action time))))
 
 (defn- collect-item

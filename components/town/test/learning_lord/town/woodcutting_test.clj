@@ -41,6 +41,8 @@
         near-forest (d/db-with db
                                [{:citizen/id :agnes,
                                  :citizen/position [576.0 1003.0],
+                                 :citizen/home-memory
+                                   (household/home-memory db (agnes db)),
                                  :citizen/discovered-places
                                    (assoc (:citizen/discovered-places (agnes
                                                                         db))
@@ -184,6 +186,10 @@
         rich (d/db-with db
                         [{:household/id :agnes,
                           :household/economy {:rolling {:effective-rate 20}}}])
+        informed (d/db-with rich
+                            [{:citizen/id :agnes,
+                              :citizen/home-memory
+                                (household/home-memory rich (agnes rich))}])
         gather (economy/domestic-action db (agnes db) 0 :firewood 1)
         done (town/advance (d/db-with db
                                       [{:citizen/id :agnes,
@@ -191,7 +197,8 @@
                                         :citizen/action gather}])
                            3600000)]
     (is (= :gather-firewood (get-in (plan db) [:step :good])))
-    (is (= :buy (get-in (plan rich) [:step :kind])))
+    (is (= :gather-firewood (get-in (plan rich) [:step :good])))
+    (is (= :buy (get-in (plan informed) [:step :kind])))
     (is (= :gather-firewood (:good gather)))
     (is (= 1 (inventory done :firewood)))
     (is (zero? (inventory done :gather-firewood)))))

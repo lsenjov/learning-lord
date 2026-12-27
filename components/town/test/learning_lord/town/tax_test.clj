@@ -56,6 +56,29 @@
     (is (= {:flax 1} (:town/warehouse entity)))
     (is (= 0 (get-in entity [:town/tax-carry :alice :socage :flax])))))
 
+(deftest an-away-worker-forecasts-only-observed-tax-remainders
+  (let [db
+          (->
+            (simulation/initial-town)
+            (tax/set-policy :domain :socage {:rate 50, :goods #{:flax :thread}})
+            (d/db-with [{:citizen/id :alice, :citizen/position [576.0 550.0]}
+                        {:citizen/id :hugh, :citizen/position [541.0 507.0]}]))
+        person #(d/entity %1 [:citizen/id %2])
+        forecast (fn [db good]
+                   (second
+                     ((tax/forecast-output db (person db :alice)) {} good 1)))
+        [elsewhere] (tax/collect-output db (person db :hugh) :thread 1)
+        [paid] (tax/collect-output elsewhere (person elsewhere :alice) :flax 1)
+        home (d/db-with paid
+                        [{:citizen/id :alice,
+                          :citizen/position [541.0 507.0]}])]
+    (is (= 1
+           (forecast db :thread)
+           (forecast elsewhere :thread)
+           (forecast paid :thread)))
+    (is (= 0 (forecast paid :flax)))
+    (is (= 0 (forecast home :thread)))))
+
 (deftest full-tax-and-exemption
   (let [town
           (tax/set-policy (make-town) [:household :alice] :revenue {:rate 100})

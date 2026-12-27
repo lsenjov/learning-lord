@@ -7,6 +7,7 @@
             [learning-lord.town.household :as household]
             [learning-lord.town.interface :as town]
             [learning-lord.town.land :as land]
+            [learning-lord.town.room :as room]
             [learning-lord.town.economy :as economy]))
 
 (defn- citizen [db id] (d/entity db [:citizen/id id]))
@@ -81,7 +82,9 @@
                                          :good :cloth,
                                          :workstation :alice-loom,
                                          :complete-ms 3600000}}])
-        _ (is (nil? (economy/blocked-station db (citizen db :alice))))
+        away (d/db-with db
+                        [{:citizen/id :alice, :citizen/position [100.0 100.0]}])
+        _ (is (nil? (economy/blocked-station away (citizen away :alice))))
         db (demand/sale db :alice :cloth 4)
         larger (week db :alice :loom 25)]
     (is (= :loom (economy/blocked-station db (citizen db :alice))))
@@ -95,7 +98,15 @@
         db (buildings/install db :alice-home :studio shell)
         spot
           (household/object-site db (d/entity db [:household/id :alice]) :loom)
+        db (d/db-with db
+                      [{:citizen/id :hugh, :citizen/position [100.0 100.0]}
+                       {:citizen/id :alice,
+                        :citizen/position (room/inner-door
+                                            (household/room-at db spot))}])
         done (town/add-object db :alice :extra-loom :loom spot)]
+    (is (get-in (citizen done :alice) [:citizen/discovered-places :extra-loom]))
+    (is (nil? (get-in (citizen done :hugh)
+                      [:citizen/discovered-places :extra-loom])))
     (is (= :studio (:id (household/room-at done spot))))
     (is (empty? (:household/workdays (d/entity done [:household/id :alice]))))
     (is (empty? (:household/needs (d/entity done [:household/id :alice]))))))

@@ -208,7 +208,7 @@
         started (planning/start here (person here :hugh) (:activity job) job 1)
         moved (household/transfer started (person started :hugh) job)
         end (planning/complete-action started moved (person started :hugh) 2)]
-    (is (= 240
+    (is (= 120
            (get-in (first (plans/assigned db (person db :hugh)))
                    [:commitment/spec :target])))
     (is (nil? (:domestic job)))
@@ -400,7 +400,7 @@
                                    (planning/reconcile db (person db :hugh) 100)
                                    :alice))))]
     (is (= :failed (result db)))
-    (is (= :superseded (result carried)))))
+    (is (= :failed (result carried)))))
 
 (deftest a-known-but-unreachable-forest-is-not-a-fallback
   (let [db (d/db-with (dry-home)
@@ -506,32 +506,26 @@
         db (-> db
                (ask 0 :supplier)
                (ask 0 :availability))
-        agreed (agree db :hugh :flax)
+        spec (first (filter #(= :flax (:goal %))
+                      (#'planning/supplies db (person db :alice) 0)))
+        agreed (plans/accept db
+                             (pair db)
+                             :hugh
+                             spec
+                             (:e (first
+                                   (d/datoms db :aevt :conversation/start-ms)))
+                             1)
+        promise (first (plans/assigned agreed (person agreed :hugh)))
         qs (questions/active (person agreed :alice))
         less (d/db-with agreed
                         (for [q qs]
                           [:db/add (:db/id q) :question/target-stock 80]))
-        paid (d/db-with
-               less
-               [{:citizen/id :alice,
-                 :citizen/action
-                   {:kind :collect, :good :flax, :quantity 30, :coins 3}}])
         closed (d/db-with less
-                          (mapcat #(questions/close % :obsolete 1 "No work.")
-                            qs))
-        again (ask closed 2 :supplier)]
-    (is (= 1
-           (count (filter #(= :flax (:goal %))
-                    (#'planning/supplies db (pair db) 0)))))
-    (is (= 80
-           (get-in (demand/context less (person less :hugh) 1) [:needs :flax])))
-    (is (nil? (get-in (demand/context again (person again :hugh) 3)
-                      [:needs :flax])))
-    (is (= 50 (:quantity (planning/work paid (person paid :hugh) 1))))
-    (is (nil? (planning/work again (person again :hugh) 3)))
-    (is (empty? (plans/assigned
-                  (planning/reconcile again (person again :hugh) 3)
-                  (person again :hugh))))))
+                          (mapcat #(questions/close % :obsolete 2 "No work.")
+                            qs))]
+    (is (= 120 (:target spec)))
+    (is (= spec (:commitment/spec (d/entity less (:db/id promise)))))
+    (is (= spec (:commitment/spec (d/entity closed (:db/id promise)))))))
 
 (deftest paying-for-ones-own-materials-fulfils-the-errand-once
   (let [base (supplied-home)
@@ -581,12 +575,14 @@
     (is (= :fulfilled (:status (first (town/plans paid :alice)))))
     (is (= (town/plans paid :alice) (town/plans end :alice)))))
 
-(deftest a-helper-counts-the-requesters-stock-once
+(deftest a-helper-sources-only-the-shortfall-in-shared-storage
   (let [db (d/db-with (supplied-home)
-                      [{:citizen/id :alice, :citizen/inventory {:thread 4}}
+                      [{:place/id :alice-chest,
+                        :chest/inventory {:thread 3, :roots 11000}}
+                       {:citizen/id :alice, :citizen/inventory {:thread 4}}
                        {:citizen/id :hugh, :citizen/inventory {:flax 200}}])
-        spec {:goal :thread, :task :material, :requester :alice, :target 6}]
+        spec {:goal :thread, :task :material, :requester :alice, :target 5}]
     (doseq [mode [:bid :work]]
       (let [choice (#'planning/supply-choice db (person db :hugh) spec 0 mode)]
         (is (= :thread (get-in choice [:action :good])))
-        (is (= 6 (get-in choice [:action :domestic-quantity])))))))
+        (is (= 5 (get-in choice [:action :domestic-quantity])))))))

@@ -215,43 +215,16 @@
 
 (defn- material-allocation
   [town carpenter project time good]
-  ;; Each carpenter keeps their own load. Earlier commissions have first
-  ;; claim on both stored and incoming materials.
-  (let [members (household/members town (:citizen/household carpenter))
-        supply (supply/forecast town carpenter members time)
-        priority (juxt :ordered-ms :carpenter)
-        load (fn [member]
-               (+ (get (:citizen/inventory member) good 0)
-                  (get-in supply [:incoming (:db/id member) good] 0)))
-        others (for [member members
-                     :when (not= (:db/id member) (:db/id carpenter))
-                     :let [order (assigned-order town member)]
-                     :when order]
-                 [member order])
-        earlier (reduce +
-                  (for [[member order] others
-                        :when (or (nil? (:ordered-ms project))
-                                  (neg? (compare (priority order)
-                                                 (priority project))))]
-                    (max 0
-                         (- (get (required-materials town order) good 0)
-                            (load member)))))
-        reserved (reduce +
-                   (for [[member order] others]
-                     (min (get (required-materials town order) good 0)
-                          (load member))))
-        stored
-          (get (household/storage-total town carpenter :chest/inventory) good 0)
-        available (max 0
-                       (- (get-in supply [:tomorrow good] 0)
-                          reserved
-                          (load carpenter)
-                          earlier))
-        missing (max 0
-                     (- (get (required-materials town project) good 0)
-                        (load carpenter)))]
-    {:buy (max 0 (- missing available)),
-     :fetch (min missing (max 0 (- stored earlier)))}))
+  (let [supply (supply/forecast town carpenter time)
+        own (+ (get (:citizen/inventory carpenter) good 0)
+               (get-in supply [:incoming (:db/id carpenter) good] 0))
+        required (get (required-materials town project) good 0)
+        stored (get
+                 (household/known-storage-total town carpenter :chest/inventory)
+                 good
+                 0)]
+    {:buy (max 0 (- required (get-in supply [:tomorrow good] 0))),
+     :fetch (min stored (max 0 (- required own)))}))
 
 (defn materials-to-buy
   [town carpenter project time]
@@ -274,7 +247,7 @@
                   carpenter
                   project
                   (:town/time-ms (d/entity town [:town/id :town]) 0))
-        purse (d/entity town [:household/id (:citizen/household carpenter)])]
+        purse (household/known-purse town carpenter)]
     (or (empty? missing)
         (and (not (:plank-order-failed? (:citizen/trade-memory carpenter)))
              (>= (:household/coins purse 0)
@@ -309,7 +282,7 @@
 (defn- offers
   [town purse citizen carpenters]
   (when (and (seq (household/needs purse)) (not (order purse)) (seq carpenters))
-    (let [budget (- (:household/coins purse)
+    (let [budget (- (:household/coins purse 0)
                     (* (pricing/baseline :roots)
                        (household/food-needed town citizen)))]
       (some (fn [need]
@@ -339,18 +312,25 @@
 (defn commission
   [town citizen time]
   (let [customer (:citizen/household citizen)
-        purse (when customer (d/entity town [:household/id customer]))]
+        known (household/known-purse town citizen)
+        purse (household/purse town citizen)]
     (if-let [{:keys [kind coins], :as request}
-               (available-offer town purse citizen)]
-      (let [id (keyword (str "commissioned-" (name kind))
-                        (str (name customer) "-" time))
-            project (assoc request
-                      :ordered-ms time
-                      :object id)]
-        (d/db-with town
-                   [(assoc (report/payment purse {:construction (- coins)})
-                      (order-attribute kind)
-                        (cond-> project (= :bed kind) (assoc :bed id)))]))
+               (available-offer town known citizen)]
+      (if (and (not (order purse))
+               (>= (:household/coins purse 0) coins)
+               (some #{(or (:need request) kind)} (household/needs purse)))
+        (let [id (keyword (str "commissioned-" (name kind))
+                          (str (name customer) "-" time))
+              project (assoc request
+                        :ordered-ms time
+                        :object id)]
+          (-> (d/db-with town
+                         [(assoc (report/payment purse
+                                                 {:construction (- coins)})
+                            (order-attribute kind)
+                              (cond-> project (= :bed kind) (assoc :bed id)))])
+              (household/record-payment citizen (- coins))))
+        town)
       town)))
 
 (def commission-bed commission)
@@ -614,17 +594,24 @@
                             (assoc remaining-pile :costs remaining-costs))
         [town net] (tax/collect-revenue town carpenter coins)
         attribute (order-attribute kind)]
-    (d/db-with
-      (if shell
-        (buildings/install town (:household/home purse) object shell)
-        (household/add-object town (:household/id purse) object kind position))
-      (into [(clear-action carpenter) [:db/retract (:db/id purse) attribute]
-             (report/payment payee
-                             {:commissions coins, :revenue-tax (- net coins)})
-             {:db/id (:db/id carpenter),
-              :citizen/inventory inventory,
-              :citizen/costs costs}]
-            (close-questions carpenter order :resolved time)))))
+    (household/record-payment
+      (d/db-with
+        (if shell
+          (buildings/install town (:household/home purse) object shell)
+          (household/add-object town
+                                (:household/id purse)
+                                object
+                                kind
+                                position))
+        (into [(clear-action carpenter) [:db/retract (:db/id purse) attribute]
+               (report/payment payee
+                               {:commissions coins, :revenue-tax (- net coins)})
+               {:db/id (:db/id carpenter),
+                :citizen/inventory inventory,
+                :citizen/costs costs}]
+              (close-questions carpenter order :resolved time)))
+      carpenter
+      net)))
 
 (defn- update-action
   [town carpenter action]

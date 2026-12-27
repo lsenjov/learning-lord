@@ -228,7 +228,9 @@
                            [[name] residents
                             :let [citizen (d/entity town [:citizen/id name])]]
                            (assoc (sight town (:citizen/position citizen) nil)
-                             :db/id (:db/id citizen))))]
+                             :db/id (:db/id citizen)
+                             :citizen/home-memory
+                               (household/home-memory town citizen))))]
               (initial-land-grants town))
             (with-workstations town)))))))
 

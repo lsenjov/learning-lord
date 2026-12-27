@@ -2,6 +2,7 @@
   (:require [learning-lord.town.industry :as industry]
             [learning-lord.town.equipment :as equipment]
             [learning-lord.town.exploration :as exploration]
+            [learning-lord.town.calendar :as calendar]
             [clojure.string :as str]
             [learning-lord.town.economy :as economy]
             [learning-lord.town.farming :as farming]
@@ -20,22 +21,24 @@
 
 (defn- essentials
   [town citizen]
-  (let [purse (household/purse town citizen)
-        members (count (household/members town (:citizen/household citizen)))
+  (let [purse (household/known-purse town citizen)
+        members (household/member-count town citizen)
         target (* 4800 members)
         missing (household/food-needed town citizen)
         ml (:household/water-ml purse 0)]
     (cond-> []
       (and (:household/jug? purse) (< ml (min water/capacity (* members 600))))
         (conj {:goal :water,
+               :shared? true,
                :title "Fill the jug",
                :intent "refill the water jug",
                :reason "There isn't enough water for everyone to have a drink.",
                :progress (str ml " ml left"),
                :target water/capacity})
       (or (> missing (/ target 2))
-          (and (:household/restocking? purse) (pos? missing)))
+          (and (:citizen/restocking? citizen) (pos? missing)))
         (conj {:goal :food,
+               :shared? true,
                :title "Restock food",
                :intent "bring home more food",
                :reason "We're running low on food.",
@@ -48,75 +51,68 @@
        (zero? (goods/clothing-count (:citizen/inventory person)))))
 
 (defn- supplies
-  [town people time]
-  (let [person (first people)
-        members (count (household/members town (:citizen/household person)))
-        stored (household/storage-total town person :chest/inventory)
-        wearers (mapv :citizen/id (filter #(needs-clothes? % time) people))]
-    (concat (when (> (count wearers) (goods/clothing-count stored))
+  [town person time]
+  (let [members (household/member-count town person)
+        stored (household/known-storage-total town person :chest/inventory)
+        clothing? (needs-clothes? person time)
+        material-questions (->> (questions/active person)
+                                (filter plans/production-question?)
+                                (group-by :question/good)
+                                (sort-by key))]
+    (concat (when (and clothing? (< (goods/clothing-count stored) 1))
               [{:goal :garment,
                 :task :clothing,
-                :wearers wearers,
+                :requester (:citizen/id person),
                 :title "Replace worn clothing",
-                :intent "get us some fresh clothes",
-                :reason "Our clothes are wearing out.",
-                :target (count wearers)}])
+                :intent "get a fresh garment",
+                :reason "My clothes are wearing out.",
+                :target 1}])
+            (for [[good qs] material-questions
+                  :let [asked (apply max (map :question/target-stock qs))
+                        carried (+ (get (:citizen/inventory person) good 0)
+                                   (household/pending-collection person good))
+                        communal (goods/units stored good)
+                        target (- asked carried)]
+                  :when (> target communal)
+                  :let [label (speech/goods good (- target communal))]]
+              {:goal good,
+               :task :material,
+               :requester (:citizen/id person),
+               :title (str "Restock " label),
+               :intent (str "bring home more " label),
+               :reason (str "I'm short of " label " for work."),
+               :target target})
             (for [good (household/ware-needs town person)]
               (case good
                 :bowl {:goal good,
+                       :shared? true,
                        :task :ware,
                        :title "Get bowls",
                        :intent "get more bowls",
                        :reason "We don't have a bowl each.",
                        :target members}
                 :water-jug {:goal good,
+                            :shared? true,
                             :task :ware,
                             :title "Get a water jug",
                             :intent "get a water jug",
                             :reason "We have nowhere to keep drinking water.",
                             :target 1}
                 {:goal good,
+                 :shared? true,
                  :task :ware,
                  :title (str "Get " (industry/label good)),
                  :intent (str "get " (name good)),
                  :reason "We need it for our work.",
-                 :target 1}))
-            (for [member people
-                  :let [stock (household/planning-stock town member)]
-                  [good qs] (sort-by (fn [[_ qs]] (apply min (map :db/id qs)))
-                                     (group-by :question/good
-                                               (filter
-                                                 plans/production-question?
-                                                 (questions/active member))))
-                  :let [target (apply max (map :question/target-stock qs))]
-                  :when (> target (get stock good 0))
-                  :let [label (speech/goods good target)]]
-              {:goal good,
-               :task :material,
-               :title (str "Restock " label),
-               :intent (str "bring home more " label),
-               :reason (str "We're short of " label " for work."),
-               :target target,
-               :requester (:citizen/id member)}))))
-
-(defn- stock-target
-  [town {:keys [goal target wearers requester]} time]
-  (cond wearers (count (filter #(needs-clothes? (d/entity town [:citizen/id %])
-                                                time)
-                         wearers))
-        requester (let [person (d/entity town [:citizen/id requester])]
-                    (max 0
-                         (- target
-                            (get (:citizen/inventory person) goal 0)
-                            (household/pending-collection person goal))))
-        :else target))
+                 :target 1})))))
 
 (defn- supply-choice
   [town person {:keys [goal task], :as spec} time mode]
   (if (= :ware task)
     (let [quantity (if (= :bowl goal)
                      (- (:target spec)
-                        (:household/bowls (household/purse town person) 0))
+                        (:household/bowls (household/known-purse town person)
+                                          0))
                      1)]
       (when (and (pos? quantity)
                  (some #{goal} (household/ware-needs town person)))
@@ -125,11 +121,9 @@
                              time
                              goal
                              (if (= mode :bid) quantity 1))))
-    (let [target (stock-target town spec time)
-          needed (- target
-                    (goods/units
-                      (household/storage-total town person :chest/inventory)
-                      goal))]
+    (let [target (:target spec)
+          stored (household/known-storage-total town person :chest/inventory)
+          needed (- target (goods/units stored goal))]
       (when (pos? needed)
         (let [requester? (= (:requester spec) (:citizen/id person))
               held (get (:citizen/inventory person) goal 0)]
@@ -141,18 +135,14 @@
                   (when-let [delivery
                                (household/delivery town person goal needed)]
                     {:action delivery})
-                :else (economy/domestic-choice
-                        town
-                        person
-                        time
-                        goal
-                        (if (= task :material) (:target spec) target))))))))
+                :else
+                  (economy/domestic-choice town person time goal target)))))))
 
 (defn work
   [town person time]
   (when (seq (:memory/_expecting person))
     (some (fn [plan]
-            (let [{:keys [task goal], :as spec} (plans/current-spec town plan)]
+            (let [{:keys [task goal], :as spec} (:commitment/spec plan)]
               (when (and task (pos? (:target spec)))
                 (if-let [action (:action
                                   (supply-choice town person spec time :work))]
@@ -257,23 +247,46 @@
     (when (and (next people)
                (household/managed? town person)
                (apply = (map :citizen/household people)))
-      (some (fn [{:keys [goal intent reason], :as spec}]
-              (when-not (or (some #(plans/expecting % goal time) people)
-                            (some #(= goal (:goal (:commitment/spec %)))
-                                  (plans/active town person)))
-                (when-let [[_ helper baseline]
-                             (volunteer town people spec time)]
-                  (let [other (first (remove #{helper} people))]
-                    {:kind :request,
-                     :speaker (if (= (:requester spec) (:citizen/id helper))
-                                (:citizen/id other)
-                                (or (:requester spec) (:citizen/id other))),
-                     :owner (:citizen/id helper),
-                     :spec (assoc spec :baseline-ms baseline),
-                     :text (str reason " Could you " intent " today?"),
-                     :occurred-ms time,
-                     :relevant? true}))))
-            (concat (essentials town person) (supplies town people time))))))
+      (some
+        (fn [{:keys [goal intent reason requester shared?], :as spec}]
+          (when-not (some #(plans/expecting % goal time) people)
+            (when-let [[_ helper baseline] (volunteer town people spec time)]
+              (let [speaker (if (= requester (:citizen/id helper))
+                              (when shared?
+                                (:citizen/id (first (remove #{helper} people))))
+                              requester)]
+                (when speaker
+                  {:kind :request,
+                   :speaker speaker,
+                   :owner (:citizen/id helper),
+                   :spec (assoc spec :baseline-ms baseline),
+                   :text (str reason " Could you " intent " today?"),
+                   :occurred-ms time,
+                   :relevant? true})))))
+        (mapcat (fn [requester]
+                  (let [id (:citizen/id requester)]
+                    (concat (map #(assoc % :requester id)
+                              (essentials town requester))
+                            (map #(assoc % :requester id)
+                              (supplies town requester time)))))
+          (sort-by :citizen/id people))))))
+
+(defn production-topic
+  [town people time]
+  (some (fn [speaker]
+          (let [id (:citizen/id speaker)
+                plan (economy/production-intention town speaker time)
+                listeners (remove #(= id (:citizen/id %)) people)]
+            (when (and plan
+                       (some #(not
+                                (plans/knows-production-plan? % id time plan))
+                             listeners))
+              (assoc plan
+                :kind :production-plan
+                :speaker id
+                :day (calendar/calendar-day time)
+                :relevant? true))))
+        (sort-by :citizen/id people)))
 
 (defn encounter
   [town people time]
@@ -347,27 +360,26 @@
 
 (defn- delivered-food
   [town citizen]
-  ;; Each resident keeps a meal. Surplus carried home only becomes shared
-  ;; once it actually reaches a store.
-  (+ (food/carried-kcal (household/storage-total town citizen :chest/inventory))
-     (reduce +
-       (for [member (household/members town (:citizen/household citizen))]
-         (min food/meal-kcal
-              (food/carried-kcal (:citizen/inventory member)))))))
+  (+ (min food/meal-kcal (food/carried-kcal (:citizen/inventory citizen)))
+     (food/carried-kcal
+       (household/known-storage-total town citizen :chest/inventory))))
 
 (defn- progress
-  [town citizen {:keys [goal target], :as spec} time]
-  (let [purse (household/purse town citizen)]
+  [town citizen plan]
+  (let [{:keys [goal requester]} (:commitment/spec plan)
+        purse (household/known-purse town citizen)]
     (case goal
       :water (:household/water-ml purse 0)
       :food (delivered-food town citizen)
       :bowl (:household/bowls purse 0)
       :water-jug (if (:household/jug? purse) 1 0)
       (:net :cooking-pot :storage-jar :crucible)
-        (if (equipment/active town citizen goal) 1 0)
-      (+ (- target (stock-target town spec time))
-         (goods/units (household/storage-total town citizen :chest/inventory)
-                      goal)))))
+        (if (household/known-equipment town citizen goal) 1 0)
+      (goods/units
+        (if (and (= requester (:citizen/id citizen)) (plans/mine? citizen plan))
+          (household/planning-stock town citizen)
+          (household/known-storage-total town citizen :chest/inventory))
+        goal))))
 
 (defn- enough
   [goal]
@@ -382,7 +394,7 @@
 (defn- blocked
   [town citizen {:keys [goal task], :as spec} time]
   (cond (= goal :water)
-          (when-not (and (:household/jug? (household/purse town citizen))
+          (when-not (and (:household/jug? (household/known-purse town citizen))
                          (estimate town citizen spec time))
             "I couldn't refill the jug. I can't reach a well with water.")
         (= goal :food) (when-not (or (household/unload-food town citizen)
@@ -395,10 +407,7 @@
                     citizen
                     time
                     goal
-                    (cond (= task :ware) 1
-                          (= (:requester spec) (:citizen/id citizen)) (:target
-                                                                        spec)
-                          :else (stock-target town spec time)))))
+                    (if (= task :ware) 1 (:target spec)))))
           (str "I couldn't "
                (:intent spec)
                ". I ran out of ways to get what we need.")))
@@ -416,62 +425,50 @@
 (defn complete-action
   "Credit the assignee only when their own action met the target."
   [before after citizen time]
-  (if (and (not (identical? before after))
-           (seq (:memory/_expecting citizen))
-           (let [action (:citizen/action (d/entity after (:db/id citizen)))]
-             ;; Payment can satisfy a material need before the buyer
-             ;; collects it.
-             (or (nil? action)
-                 (and (= :trade (:kind (:citizen/action citizen)))
-                      (= :collect (:kind action))))))
-    (reduce (fn [db plan]
-              (let [{:keys [goal target], :as spec} (plans/current-spec before
-                                                                        plan)
-                    current (progress db citizen spec time)]
-                (if (and (= :in-progress (:commitment/status plan))
-                         (>= current target)
-                         (< (progress before citizen spec time) target))
-                  (-> db
-                      (plans/note plan (progress-text goal current target))
-                      (plans/close plan :fulfilled time (enough goal)))
-                  db)))
-      after
-      (plans/assigned before citizen))
-    after))
+  (if (or (identical? before after) (empty? (:memory/_expecting citizen)))
+    after
+    (let [person (d/entity after (:db/id citizen))
+          action (:citizen/action person)]
+      ;; Paid material is already ours while waiting to collect it.
+      (if (or (nil? action)
+              (and (= :trade (:kind (:citizen/action citizen)))
+                   (= :collect (:kind action))))
+        (reduce (fn [db plan]
+                  (let [{:keys [goal target]} (:commitment/spec plan)
+                        current (progress db person plan)]
+                    (if (and (= :in-progress (:commitment/status plan))
+                             (>= current target)
+                             (< (progress before citizen plan) target))
+                      (-> db
+                          (plans/note plan (progress-text goal current target))
+                          (plans/close plan :fulfilled time (enough goal)))
+                      db)))
+          after
+          (plans/assigned before citizen))
+        after))))
 
 (defn- check-promise
   [db citizen memory time]
   (let [plan (:memory/commitment memory)
-        {:keys [goal target], :as spec} (plans/current-spec db plan)
-        current (progress db citizen spec time)
+        {:keys [goal target], :as spec} (:commitment/spec plan)
+        current (progress db citizen plan)
         done? (>= current target)]
     (if (plans/mine? citizen plan)
       (let [db (plans/note db plan (progress-text goal current target))]
-        (cond
-          (and (= :material (:task spec)) (zero? target))
-            (plans/close db
-                         plan
-                         :superseded
-                         time
-                         "We no longer need this errand.")
-          done? (plans/close db
+        (cond (and (= :material (:task spec)) (zero? target))
+                (plans/close db
                              plan
                              :superseded
                              time
-                             "The household already has enough.")
-          (and (= goal :food)
-               (zero? (household/food-needed db citizen))
-               (<= (food/carried-kcal (:citizen/inventory citizen))
-                   food/meal-kcal))
-            (plans/close
-              db
-              plan
-              :superseded
-              time
-              "Someone else is carrying the remaining food. We don't need to buy more.")
-          :else (if-let [reason (blocked db citizen spec time)]
-                  (plans/close db plan :failed time reason)
-                  db)))
+                             "We no longer need this errand.")
+              done? (plans/close db
+                                 plan
+                                 :superseded
+                                 time
+                                 "The household already has enough.")
+              :else (if-let [reason (blocked db citizen spec time)]
+                      (plans/close db plan :failed time reason)
+                      db)))
       (if done?
         (plans/notify-participant
           db

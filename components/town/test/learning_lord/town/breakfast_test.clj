@@ -1,7 +1,10 @@
 (ns learning-lord.town.breakfast-test
   (:require [clojure.test :refer [deftest is]]
             [datascript.core :as d]
+            [learning-lord.town.commitments :as plans]
+            [learning-lord.town.conversation :as chat]
             [learning-lord.town.food :as food]
+            [learning-lord.town.questions :as questions]
             [learning-lord.town.interface :as town]))
 
 (def ^:private hour-ms 3600000)
@@ -191,10 +194,56 @@
     (is (= 1 (count history)))
     (is (= "Breakfast" subject))
     (is (= (:serve-ms served) start-ms))
-    (is (= 20000 (- end-ms start-ms)))
-    (is (= [:alice :hugh] (mapv :speaker (:turns (town/conversation meal id)))))
+    (is (= 40000 (- end-ms start-ms)))
+    (is (= [:alice :hugh :alice :hugh]
+           (mapv :speaker (:turns (town/conversation meal id)))))
+    (is (= [:production-plan :production-plan]
+           (mapv :kind (drop 2 (:conversation/turns (d/entity meal id))))))
     (is (= (+ start-ms (* 15 minute-ms)) finish))
     (is (not (breakfast? (town/advance meal (- finish (town/time-ms meal))))))))
+
+(deftest production-goals-travel-only-through-completed-breakfast-turns
+  (let [base (town/initial-town)
+        started (chat/breakfast base (mapv :db/id (people base)) 0)
+        id (:id (first (town/conversations started :alice)))
+        advance
+          #(chat/progress-active %1 (chat/active %1) %2 (constantly false))
+        speaking (advance started 9999)
+        interrupted (advance (d/db-with speaking
+                                        [{:citizen/id :alice,
+                                          :citizen/wake-ms 15000}])
+                             10000)
+        heard (advance speaking 10000)
+        plans-at #(plans/production-plans (second (people %1)) %2)
+        plan (first (plans-at heard 10000))]
+    (is (empty? (plans-at speaking 9999)))
+    (is (empty? (plans-at interrupted 10000)))
+    (is (empty? (:turns (town/conversation interrupted id))))
+    (is (= [:alice] (mapv :speaker (:turns (town/conversation heard id)))))
+    (is (= [:alice :cloth 2 {:thread {3 6}}]
+           ((juxt :speaker :good :quantity :inputs) plan)))
+    (is (empty? (plans-at heard dawn-ms)))))
+
+(deftest breakfast-continues-with-production-plans-after-a-question
+  (let [base (town/initial-town)
+        db (d/db-with base
+                      (questions/raise (first (people base))
+                                       :supplier :flax
+                                       0 {:purpose :food,
+                                          :kind :no-supplier,
+                                          :wanted 100}))
+        started (chat/breakfast db (mapv :db/id (people db)) 0)
+        id (:id (first (town/conversations started :alice)))
+        heard
+          (reduce
+            #(chat/progress-active %1 (chat/active %1) %2 (constantly false))
+            started
+            [10000 20000 30000])]
+    (is (= [:question :unknown :production-plan]
+           (mapv :kind (:conversation/turns (d/entity heard id)))))
+    (is (= [:alice]
+           (mapv :speaker
+             (plans/production-plans (second (people heard)) 30000))))))
 
 (deftest a-turn-finishing-as-breakfast-ends-is-complete
   (let [base (ready {:roots 1200} {} {:roots 9600})

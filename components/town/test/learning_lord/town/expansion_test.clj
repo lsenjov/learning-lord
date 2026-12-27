@@ -44,13 +44,34 @@
                                    0
                                    7200000
                                    nil))
-        started (bake (d/db-with ready
-                                 [{:household/id :matilda,
-                                   :household/production-water 900}]))
+        supplied (d/db-with ready
+                            [{:household/id :matilda,
+                              :household/production-water 900}])
+        supplied (d/db-with supplied
+                            [{:citizen/id :matilda,
+                              :citizen/home-memory (household/home-memory
+                                                     supplied
+                                                     (baker supplied))}])
+        stale (d/db-with supplied
+                         [{:household/id :matilda,
+                           :household/production-water 0}])
+        checked (bake stale)
+        started (bake supplied)
         result (bake started)]
     (is (= :craft (:kind action)))
     (is (nil? (:citizen/action (baker (bake ready)))))
+    (is (= 900
+           (:household/production-water (household/known-purse stale
+                                                               (baker stale)))))
+    (is (= 0
+           (:household/production-water
+             (household/known-purse checked (baker checked)))))
+    (is (= (:citizen/inventory (baker stale))
+           (:citizen/inventory (baker checked))))
     (is (= 100 (:household/production-water (purse started))))
+    (is (= 100
+           (:household/production-water
+             (household/known-purse started (baker started)))))
     (is (empty? (:citizen/inventory (baker started))))
     (is (nil? (economy/craft-location started
                                       (d/entity started [:citizen/id :simon])
@@ -163,13 +184,21 @@
     (is (nil? (#'economy/collect-batch started (person started) (dec time))))
     (is (nil? (economy/craft-location started (person started) :leather)))
     (is (= 4
-           (get-in
-             (supply/forecast started (person started) [(person started)] 0)
-             [:expected :leather])))
-    (is (= {}
-           (:tomorrow
-             (supply/forecast started (person started) [(person started)] 0))))
+           (get-in (supply/forecast started (person started) 0)
+                   [:expected :leather])))
+    (is (= {} (:tomorrow (supply/forecast started (person started) 0))))
     (is (= 4 (:leather (:citizen/inventory (person (pickup result))))))
+    (let [legacy (d/db-with started
+                            [[:db/add (:db/id vat) :place/batch
+                              (dissoc batch :producer)]])
+          away (d/db-with legacy
+                          [{:citizen/id :martha, :citizen/position [0.0 0.0]}])
+          local (#'economy/collect-batch legacy (person legacy) time)
+          [collected]
+            (economy/step legacy (person legacy) local time (inc time) nil)]
+      (is (nil? (#'economy/collect-batch away (person away) time)))
+      (is (= 4 (:leather (:citizen/inventory (person collected)))))
+      (is (nil? (:place/batch (d/entity collected (:db/id vat))))))
     (is (nil? (:place/batch (d/entity result (:db/id vat)))))))
 
 (def industrial-town (delay (town/expanded-town 4)))

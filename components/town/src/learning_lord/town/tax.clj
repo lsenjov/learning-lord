@@ -74,8 +74,7 @@
 (defn forecast-output
   [town citizen]
   (let [rule (effective town citizen :socage)
-        pending (get-in (d/entity town [:town/id :town])
-                        [:town/tax-carry (owner citizen) :socage])]
+        pending (household/known-socage town citizen)]
     (fn [carry good quantity]
       (let [[tax remainder] (split-tax quantity
                                        (output-share rule good)
@@ -108,12 +107,11 @@
 
 (defn collect-output
   [town citizen good quantity]
-  (collect town
-           citizen
-           :socage
-           good
-           quantity
-           (output-share (effective town citizen :socage) good)))
+  (let [share (output-share (effective town citizen :socage) good)
+        [after kept] (collect town citizen :socage good quantity share)]
+    [(if (identical? town after)
+       town
+       (household/observe-socage after citizen good)) kept]))
 
 (defn- levy
   [town {:keys [e]}]

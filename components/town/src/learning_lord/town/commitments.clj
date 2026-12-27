@@ -14,37 +14,6 @@
   [q]
   (= :production (:purpose (peek (:question/causes q)))))
 
-(defn current-spec
-  [town plan]
-  (let [{:keys [task requester goal], :as spec} (:commitment/spec plan)]
-    (if (= :material task)
-      ;; Older promises copied the target without linking the question.
-      ;; A later shortage must not revive an earlier errand.
-      (let [person (d/entity town [:citizen/id requester])
-            created (:commitment/created-ms plan)
-            original (filter #(and (= goal (:question/good %))
-                                   (some (fn [cause]
-                                           (and (= :production (:purpose cause))
-                                                (<= (:time-ms
-                                                      cause
-                                                      (:question/opened-ms %))
-                                                    created)))
-                                         (:question/causes %))
-                                   (<= (:question/opened-ms %) created)
-                                   (or (not (:question/closed-ms %))
-                                       (<= created (:question/closed-ms %))))
-                       (:question/_citizen person))]
-        (if (seq original)
-          (assoc spec
-            :target (reduce max
-                      0
-                      (keep :question/target-stock
-                            (filter #(and (:question/active-for %)
-                                          (production-question? %))
-                              original))))
-          spec))
-      spec)))
-
 (defn mine?
   [citizen plan]
   (= (:db/id citizen) (:db/id (:commitment/citizen plan))))
@@ -69,6 +38,45 @@
     (mine? citizen plan)
     true))
 
+(defn production-plans
+  "Return today's production plans this citizen has heard from housemates."
+  [citizen time]
+  (let [today (calendar/calendar-day time)
+        memory (:citizen/production-plans citizen)]
+    (->> (when (= today (:day memory)) (:plans memory))
+         (remove (fn [[speaker _]] (= speaker (:citizen/id citizen))))
+         (map (fn [[speaker plan]]
+                (assoc plan
+                  :speaker speaker
+                  :day today)))
+         (sort-by :speaker)
+         vec)))
+
+(defn knows-production-plan?
+  [citizen speaker time plan]
+  (let [memory (:citizen/production-plans citizen)
+        heard (get-in memory [:plans speaker])]
+    (and (= (calendar/calendar-day time) (:day memory))
+         (= (select-keys plan [:good :quantity :inputs])
+            (select-keys heard [:good :quantity :inputs])))))
+
+(defn announce-production
+  [town citizens speaker plan conversation time]
+  (let [today (calendar/calendar-day time)
+        listeners (remove #(= speaker (:citizen/id %)) citizens)
+        update-memory (fn [listener]
+                        (let [memory (:citizen/production-plans listener)
+                              plans
+                                (if (= today (:day memory)) (:plans memory) {})]
+                          {:db/id (:db/id listener),
+                           :citizen/production-plans
+                             {:day today,
+                              :plans (assoc plans
+                                       speaker (assoc plan
+                                                 :conversation conversation
+                                                 :occurred-ms time))}}))]
+    (if (seq listeners) (d/db-with town (map update-memory listeners)) town)))
+
 (defn- remember
   [citizen plan conversation event time text]
   {:memory/citizen (:db/id citizen),
@@ -90,8 +98,7 @@
     (if (and home
              (every? #(= (:citizen/household person) (:citizen/household %))
                      people)
-             (not-any? #(= (:goal spec) (get-in % [:commitment/spec :goal]))
-                       (active town person)))
+             (not-any? #(expecting % (:goal spec) time) people))
       (d/db-with
         town
         (into [{:db/id "promise",

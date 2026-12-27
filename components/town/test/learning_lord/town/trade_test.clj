@@ -3,9 +3,11 @@
             [datascript.core :as d]
             [learning-lord.town.learning :as learning]
             [learning-lord.town.calendar :as calendar]
+            [learning-lord.town.commitments :as plans]
             [learning-lord.town.decision :as decision]
             [learning-lord.town.economy :as economy]
             [learning-lord.town.interface :as town]
+            [learning-lord.town.household :as homes]
             [learning-lord.town.production :as production]
             [learning-lord.town.report :as report]
             [learning-lord.town.simulation :as sim]
@@ -16,6 +18,11 @@
 (defn- citizen [town id] (d/entity town [:citizen/id id]))
 
 (defn- coins [town id] (:household/coins (d/entity town [:household/id id])))
+
+(defn- set-coins
+  [town id amount]
+  (let [town (d/db-with town [{:household/id id, :household/coins amount}])]
+    (homes/observe-payment town (citizen town id))))
 
 (defn- trade-memories
   [town id]
@@ -1087,7 +1094,7 @@
         seller (coins db :robert)
         offer #(open-offer %1 :robert :garment 1 %2)
         rejected (finish-offer (offer db 356))
-        poor (d/db-with db [{:household/id :alice, :household/coins 357}])
+        poor (set-coins db :alice 357)
         sold (finish-offer (offer poor 357))
         c (citizen sold :robert)
         expensive (d/db-with sold
@@ -1098,13 +1105,12 @@
         worker (citizen expensive :robert)
         forecast (#'economy/proceeds expensive worker)
         recovered (with-redefs [market-time (+ market-time calendar/day-ms)]
-                    (-> expensive
-                        (d/db-with
-                          [{:household/id :alice, :household/coins buyer}
-                           {:citizen/id :alice,
-                            :citizen/trade-memory
-                              {:expected {:buy {:garment {:coins 1500,
-                                                          :quantity 1}}}}}])
+                    (-> (set-coins expensive :alice buyer)
+                        (d/db-with [{:citizen/id :alice,
+                                     :citizen/trade-memory
+                                       {:expected {:buy {:garment {:coins 1500,
+                                                                   :quantity
+                                                                     1}}}}}])
                         (offer 2000)
                         finish-offer))
         restored (citizen recovered :robert)]
@@ -1144,9 +1150,25 @@
                            [{:citizen/id :robert,
                              :citizen/inventory {:garment 4},
                              :citizen/costs {:garment 1900}}])
-        committed #(d/db-with %
-                              [{:commitment/active-for [:household/id :robert],
-                                :commitment/spec {:goal :garment}}])]
+        tentative (d/db-with db
+                             [{:citizen/id :robert,
+                               :citizen/production-plans
+                                 {:day (calendar/calendar-day market-time),
+                                  :plans {:alice {:good :garment,
+                                                  :quantity 1,
+                                                  :inputs {:thread {3 1}}}}}}])
+        committed
+          (fn [db]
+            (let [db (d/db-with db [{:conversation/start-ms market-time}])
+                  id (:e (last (d/datoms db :aevt :conversation/start-ms)))]
+              (plans/accept db
+                            [(citizen db :robert)]
+                            :robert
+                            {:goal :garment, :intent "get a garment"}
+                            id
+                            market-time)))]
+    (is (= 357
+           (:minimum (:citizen/action (citizen (offer-one tentative) :alice)))))
     (doseq [change [scarce committed]]
       (is (= 475
              (:minimum (:citizen/action (citizen (offer-one (change db))
@@ -1155,6 +1177,19 @@
         (is (= :unavailable-at-settlement
                (:outcome (peek (trade/ledger after)))))
         (is (= (coins db :alice) (coins after :alice)))))))
+
+(deftest a-stale-balance-cannot-pay-for-an-agreed-purchase
+  (let [db (unsold :robert :garment 8 3800)
+        offered (open-offer db :robert :garment 1 357)
+        spent (d/db-with offered [{:household/id :alice, :household/coins 1}])
+        after (finish-offer spent)]
+    (is (= 20000 (homes/known-balance spent (citizen spent :alice))))
+    (is (= :unavailable-at-settlement (:outcome (peek (trade/ledger after)))))
+    (is (= 1
+           (coins after :alice)
+           (homes/known-balance after (citizen after :alice))))
+    (is (= (coins db :robert) (coins after :robert)))
+    (is (= 8 (get-in (citizen after :robert) [:citizen/inventory :garment])))))
 
 (deftest gross-clearance-receipts-and-tax-count-once
   (let [db (-> (unsold :robert :garment 8 3800)

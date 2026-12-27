@@ -1,17 +1,15 @@
 (ns learning-lord.town.domestic
-  (:require [datascript.core :as d]
-            [learning-lord.town.household :as household]
+  (:require [learning-lord.town.household :as household]
             [learning-lord.town.knowledge :as knowledge]
             [learning-lord.town.production :as production]
-            [learning-lord.town.report :as report]
             [learning-lord.town.tax :as tax]
             [learning-lord.town.trade :as trade]))
 
 (defn hourly-value
   [town citizen]
   (max 0
-       (or (get-in (report/household-economy town (:citizen/household citizen))
-                   [:rolling :effective-rate])
+       (or (get-in (household/known-purse town citizen)
+                   [:household/economy :rolling :effective-rate])
            0)))
 
 (defn- batches
@@ -141,10 +139,7 @@
               :rate (hourly-value town citizen),
               :forecast (tax/forecast-output town citizen),
               :unit-cost unit-cost,
-              :coins (:household/coins (d/entity town
-                                                 [:household/id
-                                                  (:citizen/household citizen)])
-                                       0),
+              :coins (household/known-balance town citizen),
               :available? (memoize available?),
               :offer (memoize offer)}
          start {:stock stock,

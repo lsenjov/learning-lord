@@ -27,39 +27,44 @@
     (is (nil? (d/entity (sim/initial-town :economy)
                         [:place/id :market-square])))))
 
-(deftest one-representative-without-demand
+(deftest market-attendance-uses-personal-knowledge
   (let [db (sim/initial-town)
-        choose (fn [db id time]
-                 (market/nomination db
-                                    (person db id)
-                                    time
-                                    (fn [_ p _]
-                                      (if (= :hugh (:citizen/id p)) 1 2))
-                                    (constantly true)))
+        choose (fn [db id time] (market/nomination db (person db id) time))
         target (choose db :hugh open)
         trip (market/depart db (person db :hugh) target open)
         arrived (d/db-with trip
                            [{:citizen/id :hugh,
                              :citizen/position (:position target)}])]
-    (is (nil? (choose db :alice open)))
-    (doseq [busy [{:citizen/idle-until-ms close}
-                  {:citizen/stopped-to-talk? true}]]
-      (is (:representative? (choose (d/db-with db
-                                               [(assoc busy :citizen/id :hugh)])
-                                    :alice
-                                    open))))
+    (is (:representative? target))
+    (is (:representative? (choose db :alice open)))
     (is (nil? (choose db :hugh 0)))
     (is (nil? (choose db :hugh (dec close))))
     (is (nil? (choose db :will open)))
-    (is (nil? (choose trip :alice open)))
-    (let [interrupted (market/leave trip (person trip :hugh))]
-      (is (:representative? (choose interrupted :alice open))))
+    (is (:representative? (choose trip :alice open)))
+    (is (nil? (choose trip :hugh open)))
+    (is (choose (market/leave trip (person trip :hugh)) :hugh open))
     (is (nil?
+          (choose (market/leave arrived (person arrived :hugh)) :hugh open)))
+    (is (:representative?
           (choose (market/leave arrived (person arrived :hugh)) :alice open)))
     (is (not (market/present? trip (person trip :hugh) open)))
     (is (market/representative? arrived (person arrived :hugh) open))
     (is (not (market/representative? arrived (person arrived :hugh) close)))
     (is (empty? (trade/ledger arrived)))))
+
+(deftest cancelling-before-arrival-does-not-teach-market-failure
+  (let [db (sim/initial-town)
+        hugh (person db :hugh)
+        target (market/nomination db hugh open)]
+    (doseq [target [target
+                    (assoc target
+                      :representative? false
+                      :order {:good :cloth, :seller :joan})]]
+      (let [trip (market/depart db hugh target open)
+            ended (market/finish-trip trip (person trip :hugh) open)
+            returned (person ended :hugh)]
+        (is (= (:citizen/trade-memory hugh) (:citizen/trade-memory returned)))
+        (is (market/nomination ended returned open))))))
 
 (defn- attending
   [time]
@@ -76,11 +81,7 @@
                        {:db/id e, :citizen/idle-until-ms (+ close 100000)}))))]
     (market/depart db
                    (person db :edith)
-                   (market/nomination db
-                                      (person db :edith)
-                                      time
-                                      (constantly 0)
-                                      (constantly true))
+                   (market/nomination db (person db :edith) time)
                    time)))
 
 (deftest a-visit-ends-at-closing-or-when-thirsty
@@ -159,7 +160,10 @@
                 :order {:kind :trade, :good :cloth, :seller :joan, :wanted 1}}
         trip
           (market/depart initial (person initial :alice) target (* 7 3600000))
-        ended (market/finish-trip trip (person trip :alice) open)]
+        arrived (d/db-with trip
+                           [{:citizen/id :alice,
+                             :citizen/position (:position target)}])
+        ended (market/finish-trip arrived (person arrived :alice) open)]
     (is (= 1
            (get-in (person ended :alice)
                    [:citizen/trade-memory :market :goods :cloth
@@ -172,15 +176,21 @@
 (defn- with-stall
   [db id good n]
   (let [chest (first (homes/stores db (person db id)))]
-    (d/db-with
-      db
-      [{:db/id (:db/id chest), :chest/inventory {good n}, :chest/costs {good 1}}
-       {:citizen/id id,
-        :citizen/market {:day 1, :representative? true},
-        :citizen/position [576.0 550.0],
-        :citizen/activity :at-market,
-        :citizen/action (assoc (market/wait-action open) :started-ms open),
-        :citizen/hydration [900 open]}])))
+    (let [db (d/db-with db
+                        [{:db/id (:db/id chest),
+                          :chest/inventory {good n},
+                          :chest/costs {good 1}}
+                         {:citizen/id id,
+                          :citizen/market {:day 1, :representative? true},
+                          :citizen/position [576.0 550.0],
+                          :citizen/activity :at-market,
+                          :citizen/action (assoc (market/wait-action open)
+                                            :started-ms open),
+                          :citizen/hydration [900 open]}])]
+      (d/db-with db
+                 [{:citizen/id id,
+                   :citizen/home-memory (homes/home-memory db
+                                                           (person db id))}]))))
 
 (defn- buy
   [db buyer good quantity]
@@ -257,12 +267,12 @@
   (let [db (-> (sim/initial-town)
                (with-stall :edith :cloth 2)
                (with-stall :alice :potatoes 4000)
-               (d/db-with
-                 [{:citizen/id :edith,
-                   :citizen/discovered-places {},
-                   :citizen/trade-memory {:people {:alice {:goods #{:cloth}}}},
-                   :citizen/inventory {:roots 600}}
-                  {:household/id :edith, :household/restocking? true}]))
+               (d/db-with [{:citizen/id :edith,
+                            :citizen/discovered-places {},
+                            :citizen/trade-memory
+                              {:people {:alice {:goods #{:cloth}}}},
+                            :citizen/inventory {:roots 600},
+                            :citizen/restocking? true}]))
         buyer (person db :edith)
         action (trade/decision db buyer open :potatoes 1000)]
     (is (#'sim/provisioning? db buyer open))

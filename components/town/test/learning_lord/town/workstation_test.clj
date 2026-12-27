@@ -21,7 +21,8 @@
                                    :position (:place/position loom)})
                     (dissoc knowledge :alice-loom))]
     (d/db-with db
-               [{:citizen/id :alice,
+               [{:place/id :alice-chest, :chest/inventory {:roots 9600}}
+                {:citizen/id :alice,
                  :citizen/hydration [900 0],
                  :citizen/inventory {:thread 6, :roots 600},
                  :citizen/costs {:thread 12, :roots 50},

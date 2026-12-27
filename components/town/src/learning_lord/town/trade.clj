@@ -460,11 +460,11 @@
         buyer-purse (household town buyer)
         seller-purse (household town seller)
         source (when (= :accepted outcome)
-                 (availability/sale-stock town
-                                          seller
-                                          good
-                                          (:chest action)
-                                          (when (:market? action) time)))
+                 (availability/actual-sale-stock town
+                                                 seller
+                                                 good
+                                                 (:chest action)
+                                                 (when (:market? action) time)))
         chest (:chest action)
         fixture (when chest (d/entity town [:place/id chest]))
         pickup (when (and fixture (= :accepted outcome) (not (:market? action)))
@@ -625,12 +625,30 @@
                                            :revenue-tax (- net amount)})])
               sale-update (when (:market? action)
                             (market/sale-update seller good quantity amount))]
-          (d/with town
-                  (into transaction
-                        (concat transfers
-                                payments
-                                (when sale-update [sale-update]))))))
-      (d/with town transaction))))
+          (-> (d/with town
+                      (into transaction
+                            (concat transfers
+                                    payments
+                                    (when sale-update [sale-update]))))
+              (update :db-after homes/record-payment buyer (- amount))
+              (update :db-after homes/record-payment seller net)
+              (cond-> chest (update :db-after
+                                    homes/record-withdrawal
+                                    seller
+                                    chest
+                                    good
+                                    quantity
+                                    (not (:market? action)))))))
+      (cond-> (d/with town transaction)
+        (and (= outcome :accepted)
+             buyer-purse
+             (> amount (:household/coins buyer-purse)))
+          (update :db-after homes/observe-payment buyer)
+        (and (= outcome :accepted)
+             chest
+             seller
+             (< (:available source 0) quantity))
+          (update :db-after homes/unavailable-stock seller chest good)))))
 
 (defn- close-trade
   [town buyer seller action time outcome estimate]
@@ -685,6 +703,8 @@
   [town buyer seller action time ceiling-fn]
   (let [action (assoc action :observed-position (:citizen/position seller))
         {:keys [good wanted]} action
+        remembered-balance (homes/known-balance town buyer)
+        ceiling-fn (or ceiling-fn (constantly remembered-balance))
         {stock :available, chest :chest, :as source}
           (availability/sale-stock town
                                    seller
@@ -701,7 +721,6 @@
                  :contact-ms time
                  :sell-unit sell-unit
                  :buy-unit buy-unit)
-        coins (or (:household/coins (household town buyer)) 0)
         scarce? (< (stock-hours good stock) 4)
         share (tax/revenue-share town seller)
         rate (if (pos? offered) (discount town seller source good time) 0)
@@ -714,7 +733,9 @@
                                                            quantity))))
                                0)))
         quantity
-          (if (pos? share) (affordable-quantity minimum-price offered coins) 0)]
+          (if (and (pos? share) (pos? offered))
+            (affordable-quantity minimum-price offered remembered-balance)
+            0)]
     (cond (and (not (:market? action))
                (not (availability/seller-knows-good? seller good)))
             (set-action town
@@ -741,7 +762,7 @@
                                (pos? rate)
                                  (assoc :ordinary-minimum
                                    (gross-floor source good quantity share 0)))
-                      maximum (long (Math/floor (double (min coins
+                      maximum (long (Math/floor (double (min remembered-balance
                                                              (or (ceiling-fn
                                                                    quantity)
                                                                  0)))))
@@ -1176,14 +1197,16 @@
                                                  good
                                                  quantity
                                                  coins)]
-              [(d/db-with town
-                          (into [[:db/retract (:db/id buyer) :citizen/action]
-                                 {:db/id (:db/id buyer),
-                                  :citizen/inventory stock,
-                                  :citizen/costs costs}
-                                 {:db/id (:db/id store),
-                                  :chest/reserved-grams
-                                    (- (:chest/reserved-grams store)
-                                       (* quantity (goods/grams good)))}]
-                                (experience/collection buyer time))) time])
+              (let [town (d/db-with
+                           town
+                           (into [[:db/retract (:db/id buyer) :citizen/action]
+                                  {:db/id (:db/id buyer),
+                                   :citizen/inventory stock,
+                                   :citizen/costs costs}
+                                  {:db/id (:db/id store),
+                                   :chest/reserved-grams
+                                     (- (:chest/reserved-grams store)
+                                        (* quantity (goods/grams good)))}]
+                                 (experience/collection buyer time)))]
+                [town time]))
           :else (move-towards town buyer approach time end))))

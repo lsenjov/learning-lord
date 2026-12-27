@@ -18,7 +18,6 @@
 (deftest forecast-pools-household-stock-once-and-includes-standing-crops
   (let [db (irrigated)
         citizen (d/entity db [:citizen/id :joan])
-        members (household/members db (:citizen/household citizen))
         section [:place/id :joan-section-1]
         state {:crop :potatoes, :at 0, :growth 0, :water 0, :weeded? true}
         db (d/db-with db
@@ -27,8 +26,7 @@
                         :citizen/fields {:field {:state state}}}
                        {:db/id section, :field/state state}])
         citizen (d/entity db (:db/id citizen))
-        members (household/members db (:citizen/household citizen))
-        result (supply/forecast db citizen members 0)]
+        result (supply/forecast db citizen 0)]
     (is (= (+ 50
               (get (household/storage-total db citizen :chest/inventory)
                    :roots
@@ -49,8 +47,7 @@
                                          :crop :onions,
                                          :complete-ms farming/hour-ms}}])
         citizen (d/entity db member-id)
-        members (household/members db (:citizen/household citizen))
-        result (supply/forecast db citizen members 0)]
+        result (supply/forecast db citizen 0)]
     (is (= 6000 (get-in result [:expected :onions])))
     (is (nil? (get-in result [:tomorrow :onions])))))
 
@@ -70,8 +67,7 @@
                                          :crop :potatoes,
                                          :complete-ms farming/hour-ms}}])
         citizen (d/entity db member-id)
-        members (household/members db (:citizen/household citizen))
-        result (supply/forecast db citizen members 0)]
+        result (supply/forecast db citizen 0)]
     (is (= 1500 (get-in result [:expected :potatoes])))
     (is (= 0 (get-in result [:carry :potatoes])))))
 
@@ -85,7 +81,7 @@
         forecast (fn [town]
                    (let [db (d/db-with town [crop])
                          c (d/entity db [:citizen/id :joan])]
-                     (supply/forecast db c [c] (* 72 farming/hour-ms))))]
+                     (supply/forecast db c (* 72 farming/hour-ms))))]
     (is (nil? (get-in (forecast (d/db-with (irrigated)
                                            [{:citizen/id :joan,
                                              :citizen/discovered-places {}}]))
@@ -99,10 +95,10 @@
                            (* 52 farming/hour-ms))])
           c (d/entity db [:citizen/id :joan])]
       (is (= 1000
-             (get-in (supply/forecast db c [c] (* 72 farming/hour-ms))
+             (get-in (supply/forecast db c (* 72 farming/hour-ms))
                      [:tomorrow :flax]))))))
 
-(deftest shared-supply-counts-paid-and-in-progress-goods-once
+(deftest personal-supply-ignores-housemate-stock-and-work
   (let [db (-> (town/initial-town)
                (tax/set-policy [:household :alice]
                                :socage
@@ -117,15 +113,11 @@
                    :citizen/action {:kind :collect, :good :thread, :quantity 5}}
                   {:place/id :alice-chest, :chest/inventory {:thread 7}}]))
         forecast (fn [db]
-                   (supply/forecast db
-                                    (d/entity db [:citizen/id :alice])
-                                    (household/members db :alice)
-                                    0))
+                   (supply/forecast db (d/entity db [:citizen/id :alice]) 0))
         complete (d/db-with db
                             [[:db/retract [:citizen/id :hugh] :citizen/action]
                              {:citizen/id :hugh,
                               :citizen/inventory {:thread 8}}])]
-    (is (= 20
-           (get-in (forecast db) [:tomorrow :thread])
-           (get-in (forecast complete) [:tomorrow :thread])))
+    (is (= 12 (get-in (forecast db) [:tomorrow :thread])))
+    (is (= 12 (get-in (forecast complete) [:tomorrow :thread])))
     (is (= 1/2 (get-in (forecast db) [:carry :thread])))))

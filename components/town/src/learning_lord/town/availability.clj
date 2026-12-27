@@ -2,6 +2,7 @@
   (:require [learning-lord.town.flock :as flock]
             [datascript.core :as d]
             [learning-lord.town.calendar :as calendar]
+            [learning-lord.town.commitments :as commitments]
             [learning-lord.town.food :as food]
             [learning-lord.town.goods :as goods]
             [learning-lord.town.household :as homes]
@@ -31,47 +32,37 @@
 
 (defn committed?
   [town seller good time]
-  (let [purse (homes/purse town seller)
-        members (homes/members town (:citizen/household seller))]
-    (or (some (fn [plan]
-                (let [goal (:goal (:commitment/spec plan))]
-                  (or (= goal good)
-                      (and (= :garment goal) (some #{good} goods/garments))
-                      (and (= goal :food) (pos? (food/kcal-per-unit good))))))
-              (:commitment/_active-for purse))
-        (and (some #{good} goods/garments)
-             (some #(goods/clothing-due? (:citizen/clothing-until-ms %) time)
-                   members))
-        (and (#{:bowl :water-jug} good)
-             (some #{good} (homes/ware-needs town seller)))
-        (and (= good :planks)
-             (let [workers (set (map :citizen/id members))]
-               (some #(workers (:carpenter (:v %)))
-                     (concat (d/datoms town :aevt :household/order)
-                             (d/datoms town :aevt :household/bed-order))))))))
+  (or (commitments/expecting seller good time)
+      (and (pos? (food/kcal-per-unit good))
+           (commitments/expecting seller :food time))
+      (and (some #{good} goods/garments)
+           (or (commitments/expecting seller :garment time)
+               (goods/clothing-due? (:citizen/clothing-until-ms seller) time)))
+      (and (#{:bowl :water-jug} good)
+           (some #{good} (homes/ware-needs town seller)))
+      (and (= good :planks)
+           (some #(= (:citizen/id seller) (:carpenter (:v %)))
+                 (concat (d/datoms town :aevt :household/order)
+                         (d/datoms town :aevt :household/bed-order))))))
 
 (defn- stored-stock
-  [town seller good source market-time]
-  (let [stores (homes/stores town seller)
-        store (if (= source :choose)
+  [town seller stores good source market-time]
+  (let [store (if (= source :choose)
                 (first (sort-by #(- (get (:chest/inventory %) good 0)) stores))
                 (some #(when (= source (:place/id %)) %) stores))
         stock (:chest/inventory store)
         kcal (food/kcal-per-unit good)
+        reserved? (and market-time (committed? town seller good market-time))
         limit (when (pos? kcal)
-                (let [members (homes/members town (:citizen/household seller))
-                      held (+ (reduce +
-                                (map #(food/carried-kcal (:citizen/inventory %))
-                                  members))
-                              (reduce +
-                                (map #(food/carried-kcal (:chest/inventory %))
-                                  stores)))]
-                  (max 0
-                       (quot (- held (* stock-floor-kcal (count members)))
-                             kcal))))
-        n (if (and market-time (committed? town seller good market-time))
-            0
-            (min (get stock good 0) (or limit Long/MAX_VALUE)))
+                (let [held (+ (food/carried-kcal (:citizen/inventory seller {}))
+                              (transduce (map (comp food/carried-kcal
+                                                    :chest/inventory))
+                                         +
+                                         stores))
+                      reserve (* stock-floor-kcal
+                                 (homes/member-count town seller))]
+                  (max 0 (quot (- held reserve) kcal))))
+        n (if reserved? 0 (min (get stock good 0) (or limit Long/MAX_VALUE)))
         total
           (min (or limit Long/MAX_VALUE)
                (+ (if market-time 0 (get (:citizen/inventory seller {}) good 0))
@@ -106,7 +97,23 @@
          :costs {},
          :total available,
          :available available}))
-    (stored-stock town seller good source market-time)))
+    (stored-stock town
+                  seller
+                  (homes/known-stores town seller)
+                  good
+                  source
+                  market-time)))
+
+(defn actual-sale-stock
+  [town seller good source market-time]
+  (if (= good :sheep)
+    (sale-stock town seller good source market-time)
+    (stored-stock town
+                  seller
+                  (homes/stores town seller)
+                  good
+                  source
+                  market-time)))
 
 (defn on-sale?
   [town seller good]

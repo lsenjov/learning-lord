@@ -50,7 +50,7 @@
              (d/db-with (town/initial-town)
                         [{:conversation/start-ms 0}
                          {:citizen/id :alice, :citizen/inventory {:roots 600}}
-                         {:citizen/id :hugh, :citizen/inventory {:roots 9000}}
+                         {:citizen/id :hugh, :citizen/inventory {:roots 9600}}
                          {:place/id :alice-chest, :chest/inventory {}}]))
         plan (first (plans/assigned db (person db :hugh)))
         db (plans/begin db plan 30000)
@@ -66,3 +66,40 @@
                                        50000)]
     (is (= :in-progress (:status (first (town/plans waiting :alice)))))
     (is (= :fulfilled (:status (first (town/plans done :alice)))))))
+
+(deftest production-plans-are-remembered-by-listeners-for-the-current-day
+  (let [db (town/initial-town)
+        [alice hugh] (pair db)
+        plan {:good :bread,
+              :quantity 2,
+              :inputs {:flour {1 4}},
+              :conversation :breakfast,
+              :occurred-ms 1000}
+        announced (plans/announce-production db
+                                             [alice hugh]
+                                             :alice (select-keys
+                                                      plan
+                                                      [:good :quantity :inputs])
+                                             :breakfast 1000)
+        alice' (person announced :alice)
+        hugh' (person announced :hugh)
+        heard (first (plans/production-plans hugh' 1000))]
+    (is (empty? (plans/production-plans alice' 1000)))
+    (is (= {:good :bread,
+            :quantity 2,
+            :inputs {:flour {1 4}},
+            :speaker :alice,
+            :day (:day heard)}
+           (select-keys heard [:good :quantity :inputs :speaker :day])))
+    (is
+      (plans/knows-production-plan?
+        hugh'
+        :alice
+        1000
+        {:good :bread, :quantity 2, :inputs {:flour {1 4}}, :occurred-ms -100}))
+    (is (empty? (plans/production-plans hugh' (+ 1000 86400000))))
+    (is (not (plans/knows-production-plan?
+               hugh'
+               :alice
+               (+ 1000 86400000)
+               {:good :bread, :quantity 2, :inputs {:flour {1 4}}})))))

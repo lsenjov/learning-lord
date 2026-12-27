@@ -3,6 +3,7 @@
             [learning-lord.town.calendar :as calendar]
             [learning-lord.town.farming :as farming]
             [learning-lord.town.household :as household]
+            [learning-lord.town.navigation :as navigation]
             [learning-lord.town.production :as production]
             [learning-lord.town.tax :as tax]))
 
@@ -25,7 +26,15 @@
   [town citizen]
   (for [{:keys [e v]} (d/datoms town :aevt :place/batch)
         :let [station (d/entity town e)]
-        :when (= (:citizen/household citizen) (:place/owner station))]
+        :when (if-let [producer (:producer v)]
+                (= (:citizen/id citizen) producer)
+                ;; Batches started before producer tracking need a local
+                ;; inspection.
+                (and (= (:citizen/household citizen) (:place/owner station))
+                     (navigation/visible? (household/room-geometry town)
+                                          (:citizen/position citizen)
+                                          (:place/position station)
+                                          (:fixture/home station))))]
     [station v]))
 
 (defn passive-output
@@ -35,11 +44,13 @@
     [ready-ms citizen output n]))
 
 (defn forecast
-  "Pool household stock and forecast retained batches in arrival order."
-  [town citizen members time]
-  (let [stock (reduce #(merge-with + %1 (:citizen/inventory %2))
-                (household/storage-total town citizen :chest/inventory)
-                members)
+  "Forecast the citizen's carried, stored, and committed supply."
+  [town citizen time]
+  (let [members [citizen]
+        stock (merge-with
+                +
+                (:citizen/inventory citizen {})
+                (household/known-storage-total town citizen :chest/inventory))
         incoming (concat (deliveries members time)
                          (passive-output town citizen)
                          (farming/expected-harvests town members time))]

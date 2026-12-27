@@ -29,7 +29,7 @@
   [town citizen recipe time]
   (let [reports (experience/supplier-reports citizen time recipe)
         price (trade/expected-price citizen :buy recipe)
-        coins (:household/coins (purse town citizen) 0)]
+        coins (household/known-balance town citizen)]
     (and (pos? coins)
          (pos? (or price 0))
          (<= price (* 3/4 coins))
@@ -58,7 +58,8 @@
                              (< (+ (get stock good 0) pending)
                                 (:question/target-stock q 1)))]
               good)
-            (when (seq (household/needs (purse town citizen))) [:carpentry]))]
+            (when (seq (household/needs (household/known-purse town citizen)))
+              [:carpentry]))]
     (some (fn [recipe]
             (when (and (knowledge/catalogue recipe)
                        (not (knowledge/known? citizen recipe))
@@ -109,13 +110,12 @@
                 (trade/expected-price pupil :buy recipe))
         maximum
           (long (max 0
-                     (min (:household/coins (purse town pupil) 0)
+                     (min (household/known-balance town pupil)
                           ;; A family with sufficient savings can fund an
                           ;; entire course from half its purse even before
                           ;; repeated shortages.
                           (- (/ (max (* (+ 2 (min 10 repeats)) value)
-                                     (/ (:household/coins (purse town pupil) 0)
-                                        2))
+                                     (/ (household/known-balance town pupil) 2))
                                 remaining)
                              (domestic/hourly-value town pupil)))))]
     {:ask ask, :bid (min ask maximum), :accepted? (>= maximum floor)}))
@@ -226,7 +226,7 @@
                       (>= duration 40) 3
                       :else 2)
         minimum-fee (* production/minimum-hourly-return premium)
-        coins (:household/coins (purse town pupil) 0)
+        coins (household/known-balance town pupil)
         recent (experience/recent pupil time)
         trusted (into #{}
                       (keep (fn [memory]
@@ -450,6 +450,7 @@
                               [(report/payment (purse town pupil)
                                                {:tuition (- reserved)})])
                    town)
+            town (household/record-payment town pupil (- reserved))
             action (assoc (:citizen/action pupil)
                      :complete-ms until
                      :paid? (pos? reserved))]
@@ -479,9 +480,10 @@
           (and tutor
                (not= (:citizen/id pupil) (:student (:citizen/action tutor)))))
         (release (if (pos? (or reserved 0))
-                   (d/db-with town
-                              [(report/payment (purse town pupil)
-                                               {:tuition reserved})])
+                   (-> (d/db-with town
+                                  [(report/payment (purse town pupil)
+                                                   {:tuition reserved})])
+                       (household/record-payment pupil reserved))
                    town)
                  pupil
                  tutor
@@ -501,7 +503,7 @@
               [town payment-tx]
                 (if (pos? fee)
                   (let [[db net] (tax/collect-revenue town tutor fee)]
-                    [db
+                    [(household/record-payment db tutor net)
                      [(report/payment (purse db tutor)
                                       {:commissions fee,
                                        :revenue-tax (- net fee)})]])
@@ -516,7 +518,9 @@
                                        start-ms
                                        time
                                        nil)))]
-          (release (d/db-with town tx) pupil tutor time interval)))))
+          (-> (d/db-with town tx)
+              (household/record-payment pupil refund)
+              (release pupil tutor time interval))))))
 
 (defn finish
   [town time]

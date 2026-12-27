@@ -32,6 +32,12 @@
               :else (not (room/crosses-interior? bounds from to))))
       true)))
 
+(defn visible?
+  ([position point] (<= (distance position point) 84.0))
+  ([layout position point indoors?]
+   (and (visible? position point)
+        (or (not indoors?) (direct? layout position point)))))
+
 (defn wall-near-paths?
   [{:keys [rooms], :as layout} positions]
   (let [xs (map first positions)
