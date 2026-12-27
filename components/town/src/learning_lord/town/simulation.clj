@@ -606,7 +606,7 @@
           (forage-decision town citizen position)))
       (fallback))))
 
-(defn- choose-work
+(defn- work-choice
   [town citizen time]
   (let [[activity target problems :as result] (decision town citizen time)
         trip (when (and (or (= :trade (:kind target))
@@ -618,16 +618,13 @@
                                      (when (= :trade (:kind target)) target)))]
     (if trip [(:activity trip) trip problems] result)))
 
-(defn- work-choice
-  [town citizen time]
-  (decision/within town citizen time choose-work))
-
 (defn- interrupt-outing?
   [town citizen time]
   (or (not (free-for-market? town citizen time))
       (and (zero? (mod time quiet-window-ms))
            (< (:citizen/idle-since-ms citizen) time)
-           (not= :idle (first (work-choice town citizen time))))))
+           (not= :idle
+                 (first (decision/within town citizen time work-choice))))))
 
 (defn- update-citizen
   [town citizen attributes]
@@ -1404,6 +1401,16 @@
       town
       (update-citizen town moved (sight town position moved)))))
 
+(defn- prepare-work
+  [town citizen time]
+  (let [id (:db/id citizen)
+        checked (record-object-shortage town citizen time)
+        updated (construction/commission checked (d/entity checked id) time)]
+    (if (identical? town updated)
+      [town citizen (work-choice town citizen time)]
+      (let [current (d/entity updated id)]
+        [updated current (decision/within updated current time work-choice)]))))
+
 (defn- advance-citizen
   [town entity-id start end & [boundary origin pending]]
   (loop [town town
@@ -1606,24 +1613,15 @@
                        (eat town citizen time))
                 town (update-restocking town (d/entity town entity-id))
                 town (planning/reconcile town (d/entity town entity-id) time)
-                town (if well
-                       town
-                       (record-object-shortage town
-                                               (d/entity town entity-id)
-                                               time))
-                town (if well
-                       town
-                       (construction/commission town
-                                                (d/entity town entity-id)
-                                                time))
                 citizen (d/entity town entity-id)
-                [activity target problems]
+                [town citizen [activity target problems]]
                   (if well
-                    (if-let [target (when leaving-home?
-                                      (household/stock-target town citizen))]
-                      [(:activity target) target]
-                      [:seeking-water well])
-                    (work-choice town citizen time))
+                    [town citizen
+                     (if-let [target (when leaving-home?
+                                       (household/stock-target town citizen))]
+                       [(:activity target) target]
+                       [:seeking-water well])]
+                    (decision/within town citizen time prepare-work))
                 choice (:choice target)
                 town (if choice
                        (update-citizen town citizen {:citizen/leisure choice})
