@@ -2,6 +2,7 @@
   (:require [learning-lord.town.flock :as flock]
             [learning-lord.town.availability :as availability]
             [learning-lord.town.comfort :as comfort]
+            [learning-lord.town.decision :as decision]
             [learning-lord.town.tax :as tax]
             [learning-lord.town.trade-experience :as experience]
             [datascript.core :as d]
@@ -207,6 +208,26 @@
           (= evidence :quote) 2
           :else 3)))
 
+(defn- shopping-scan
+  [town citizen _time]
+  (let [position (:citizen/position citizen)
+        room (homes/room-geometry town)
+        eligible (remove #(or (#{:study :experiment-trip}
+                               (:kind (:citizen/action %)))
+                              (= (:citizen/id citizen) (:citizen/id %))
+                              (same-household? citizen %))
+                   (citizens town))
+        eligible-ids (into #{} (map :citizen/id) eligible)
+        nearby (into {}
+                     (keep (fn [other]
+                             (let [point (:citizen/position other)]
+                               (when (and
+                                       (<= (navigation/distance position point)
+                                           84)
+                                       (navigation/direct? room position point))
+                                 [(:citizen/id other) point]))))
+                     eligible)]
+    {:room room, :eligible-ids eligible-ids, :nearby nearby}))
 
 (defn- shopping-action
   [town citizen time good quantity explore?]
@@ -214,22 +235,8 @@
     (let [{:keys [people missed]} (:citizen/trade-memory citizen)
           position (:citizen/position citizen)
           profession (availability/supplier-profession good)
-          room (homes/room-geometry town)
-          eligible (remove #(or (#{:study :experiment-trip}
-                                 (:kind (:citizen/action %)))
-                                (= (:citizen/id citizen) (:citizen/id %))
-                                (same-household? citizen %))
-                     (citizens town))
-          eligible-ids (into #{} (map :citizen/id) eligible)
-          nearby (into {}
-                       (keep
-                         (fn [other]
-                           (let [point (:citizen/position other)]
-                             (when
-                               (and (<= (navigation/distance position point) 84)
-                                    (navigation/direct? room position point))
-                               [(:citizen/id other) point]))))
-                       eligible)
+          {:keys [room eligible-ids nearby]}
+            (decision/reuse town citizen time shopping-scan)
           reports (delay (experience/supplier-reports citizen time good))
           eligible? #(availability/eligible? citizen % good time false)
           contacts (for [[id contact] people

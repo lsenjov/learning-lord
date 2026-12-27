@@ -3,6 +3,7 @@
             [datascript.core :as d]
             [learning-lord.town.learning :as learning]
             [learning-lord.town.calendar :as calendar]
+            [learning-lord.town.decision :as decision]
             [learning-lord.town.economy :as economy]
             [learning-lord.town.interface :as town]
             [learning-lord.town.production :as production]
@@ -43,6 +44,38 @@
                :citizen/position [0 1],
                :citizen/trade-memory {:people {:farmer {:profession :farmer,
                                                         :position [0 0]}}}}]))
+
+(deftest shopping-scan-is-shared-across-goods-in-one-decision
+  (let [base (fixture)
+        buyer (citizen base :weaver)
+        db (d/db-with base
+                      [{:household/id :carpenter}
+                       {:citizen/id :carpenter,
+                        :citizen/household :carpenter,
+                        :citizen/profession :carpenter,
+                        :citizen/position [0 2]}
+                       {:db/id (:db/id buyer),
+                        :citizen/trade-memory (assoc-in (:citizen/trade-memory
+                                                          buyer)
+                                                [:people :carpenter]
+                                                {:profession :carpenter,
+                                                 :goods #{:planks},
+                                                 :position [0 2]})}])
+        buyer (citizen db :weaver)
+        original @#'trade/citizens
+        scans (atom 0)
+        actions (with-redefs [trade/citizens
+                                (fn [town] (swap! scans inc) (original town))]
+                  (decision/within
+                    db
+                    buyer
+                    0
+                    (fn [town buyer time]
+                      [(trade/decision town buyer time :flax 12)
+                       (trade/decision town buyer time :planks 34)])))]
+    (is (= 1 @scans))
+    (is (= [[:farmer :flax 12] [:carpenter :planks 34]]
+           (mapv (juxt :seller :good :wanted) actions)))))
 
 (defn- moving-contact-fixture
   [people]
