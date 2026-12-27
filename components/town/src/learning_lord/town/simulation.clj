@@ -2078,7 +2078,9 @@
         active (conversation/active town)
         end (company/deadline town start end)
         end (conversation/deadline town active start end false next-decision)
-        [snapshot stop] (advance-to-event town citizens start end)
+        [snapshot stop] (household/with-movement-room-geometry
+                          town
+                          #(advance-to-event town citizens start end))
         midnight? (and (> stop start) (zero? (mod (civil-time-ms stop) day-ms)))
         ;; Midnight defers decisions until rates are published. Collect
         ;; those arrivals at the same instant before breaking any ties.

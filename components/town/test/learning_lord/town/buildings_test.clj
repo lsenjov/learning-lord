@@ -49,6 +49,17 @@
           (recur next-db next-time next-action (dec remaining))
           [next-db next-time])))))
 
+(deftest finishing-an-extension-changes-the-layout-during-movement
+  (let [ordered (commission (tiny-home) 0)
+        original (household/room-geometry ordered)]
+    (household/with-movement-room-geometry
+      ordered
+      (fn []
+        (let [[expanded _] (build ordered 0)]
+          (is (= (inc (count (buildings/rooms original)))
+                 (count (buildings/rooms (household/room-geometry expanded)))))
+          (is (= original (household/room-geometry ordered))))))))
+
 (deftest space-first-then-the-original-bed
   (doseq [[kind db] [[:extension (tiny-home)]
                      [:building

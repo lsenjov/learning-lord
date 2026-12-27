@@ -594,6 +594,7 @@
                             (assoc remaining-pile :costs remaining-costs))
         [town net] (tax/collect-revenue town carpenter coins)
         attribute (order-attribute kind)]
+    (household/invalidate-movement-room-geometry!)
     (household/record-payment
       (d/db-with
         (if shell

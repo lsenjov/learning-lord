@@ -147,6 +147,25 @@
     (is (= (inc (count (buildings/rooms geometry)))
            (count (buildings/rooms extended-geometry))))))
 
+(deftest movement-room-geometry-reuses-until-invalidated
+  (let [db (town/initial-town)
+        geometry (household/room-geometry db)
+        home-geometry (household/room-geometry db :alice-home)
+        clock-update (d/db-with db [{:town/id :town, :town/time-ms 1000}])
+        moved (d/db-with db
+                         [{:place/id :alice-bed,
+                           :place/position [536.0 505.0]}])]
+    (household/with-movement-room-geometry
+      db
+      (fn []
+        (with-redefs [d/datoms (fn [& _]
+                                 (throw (ex-info "Unexpected layout scan" {})))]
+          (is (identical? geometry (household/room-geometry clock-update))))
+        (is (= home-geometry (household/room-geometry db :alice-home)))
+        (household/invalidate-movement-room-geometry!)
+        (is (not (identical? geometry (household/room-geometry moved))))
+        (is (= geometry (household/room-geometry db)))))))
+
 (deftest walls-hide-indoor-fixtures
   (let [db (town/initial-town)
         seen (fn [position]

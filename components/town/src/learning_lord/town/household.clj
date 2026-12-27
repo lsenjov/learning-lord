@@ -114,6 +114,7 @@
    :woodland/bounds])
 
 (def ^:private room-geometry-cache (atom nil))
+(def ^:dynamic ^:private *movement-room-geometry* nil)
 
 (defn- town-geometry
   [town]
@@ -125,22 +126,37 @@
 
 (defn room-geometry
   ([town]
-   (let [cached @room-geometry-cache]
-     (cond (identical? town (:town cached)) (:geometry cached)
-           (empty? (d/datoms town :aevt :home/room)) nil
-           :else (let [inputs (into []
-                                    (mapcat #(d/datoms town :aevt %))
-                                    room-geometry-inputs)
-                       geometry (if (= inputs (:inputs cached))
-                                  (:geometry cached)
-                                  (town-geometry town))]
-                   (reset! room-geometry-cache {:town town,
-                                                :inputs inputs,
-                                                :geometry geometry})
-                   geometry))))
+   (or (some-> *movement-room-geometry*
+               deref)
+       (let [cached @room-geometry-cache]
+         (cond (identical? town (:town cached)) (:geometry cached)
+               (empty? (d/datoms town :aevt :home/room)) nil
+               :else (let [inputs (into []
+                                        (mapcat #(d/datoms town :aevt %))
+                                        room-geometry-inputs)
+                           geometry (if (= inputs (:inputs cached))
+                                      (:geometry cached)
+                                      (town-geometry town))]
+                       (reset! room-geometry-cache {:town town,
+                                                    :inputs inputs,
+                                                    :geometry geometry})
+                       geometry)))))
   ([town home-id]
    (some-> (room-layout town home-id)
            buildings/geometry)))
+
+(defn with-movement-room-geometry
+  "Snapshots in f must share the initial rooms and landmarks until invalidated."
+  [town f]
+  (let [geometry (room-geometry town)]
+    (binding [*movement-room-geometry* (volatile! geometry)] (f))))
+
+(defn invalidate-movement-room-geometry!
+  []
+  (when *movement-room-geometry*
+    ;; Keep speculative layouts from replacing the base geometry after
+    ;; rollback.
+    (vreset! *movement-room-geometry* nil)))
 
 (defn expansion-site
   [town home-id]
