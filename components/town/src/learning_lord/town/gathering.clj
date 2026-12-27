@@ -104,11 +104,19 @@
         groups (group-by #(assigned-place town places room %) citizens)
         current-period (period time)
         tx (for [[place visitors] groups
+                 :let [position (:citizen/position (first visitors))
+                       shared-ids (when (and place
+                                             (every? #(= position
+                                                         (:citizen/position %))
+                                                     visitors))
+                                    (into #{} (map :citizen/id visitors)))]
                  citizen visitors
                  :let [state (:citizen/social-visits citizen)]
                  :when (or place (:active state))
                  :let [contacts (when place
-                                  (contact-ids room visitors citizen))]]
+                                  (if shared-ids
+                                    (disj shared-ids (:citizen/id citizen))
+                                    (contact-ids room visitors citizen)))]]
              [:db/add (:db/id citizen) :citizen/social-visits
               (observe state place contacts current-period time)])]
     (if (seq tx) (d/db-with town tx) town)))

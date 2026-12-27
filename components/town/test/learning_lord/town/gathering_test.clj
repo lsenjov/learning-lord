@@ -4,7 +4,8 @@
             [datascript.core :as d]
             [learning-lord.town.gathering :as gathering]
             [learning-lord.town.files :as files]
-            [learning-lord.town.interface :as town])
+            [learning-lord.town.interface :as town]
+            [learning-lord.town.navigation :as navigation])
   (:import (java.nio.file Files)
            (java.nio.file.attribute FileAttribute)))
 
@@ -82,6 +83,27 @@
     (is (= 6.0 (:mean-distinct-people summary)))
     (is (= 6.0 (:mean-simultaneous-company summary)))
     (is (= 1000 (:last-ms summary)))))
+
+(deftest visitors-at-the-same-position-share-contact-ids
+  (let [db (scene [(well :well 0.0)]
+                  [(resident :observer 0.0) (resident :a 0.0)
+                   (resident :b 0.0)])
+        direct? navigation/direct?
+        direct-calls (atom 0)
+        sampled (with-redefs [navigation/direct? (fn [& args]
+                                                   (swap! direct-calls inc)
+                                                   (apply direct? args))]
+                  (gathering/sample db 1000))
+        contacts (into {}
+                       (map (fn [id] [id
+                                      (get-in (d/entity sampled
+                                                        [:citizen/id id])
+                                              [:citizen/social-visits :active
+                                               :periods :overall :people])])
+                         [:observer :a :b]))]
+    (is (= 3 @direct-calls))
+    (is (= {:observer #{:a :b}, :a #{:observer :b}, :b #{:observer :a}}
+           contacts))))
 
 (deftest sequential-company-has-lower-simultaneous-company-than-a-crowd
   (let [names [:a :b :c :d :e :f]
