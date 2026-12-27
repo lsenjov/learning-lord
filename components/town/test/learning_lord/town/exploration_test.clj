@@ -32,6 +32,14 @@
 (deftest target-returns-nil-when-all-centers-are-unreachable
   (is (nil? (target [[1 0] [2 0]] (constantly ##Inf)))))
 
+(deftest sight-candidates-cover-boundaries-and-preserve-grid-order
+  (let [points [{:position [-6.0 0.0], :id :first}
+                {:position [0.0 0.0], :id :second}
+                {:position [180.0 0.0], :id :third}]
+        index (navigation/sight-point-index points :position)]
+    (is (= [:first :second]
+           (mapv :id (navigation/sight-candidates index [-84.0 0.0]))))))
+
 (deftest thirsty-walks-keep-their-target-between-work-choices
   (let [initial (town/initial-town :exploration)
         citizen-id [:citizen/id :joan]
@@ -271,3 +279,20 @@
         (is (= [0] @calls))
         (town/advance after 1000)
         (is (= [0 1000] @calls))))))
+
+(deftest sight-rechecks-remembered-positions-after-a-landmark-moves
+  (let [old [96.0 96.0]
+        new [576.0 576.0]
+        db (d/db-with
+             (town/initial-town)
+             [{:place/id :marker, :place/kind :rock, :place/position old}])
+        memory (simulation/sight db [12.0 96.0] nil)
+        moved (d/db-with db [{:place/id :marker, :place/position new}])
+        known (fn [db position]
+                (get-in (simulation/sight db position memory)
+                        [:citizen/discovered-places :marker :position]))]
+    (is (some? (household/room-geometry db)))
+    (is (= old (known moved [320.0 320.0])))
+    (is (nil? (known moved old)))
+    (is (= new (known moved new)))
+    (is (= old (known db old)))))

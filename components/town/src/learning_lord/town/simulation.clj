@@ -93,17 +93,19 @@
 
 (def ^:private last-landmarks (atom nil))
 
-(defn- landmarks
-  [town geometry]
+(defn- nearby-landmarks
+  [town geometry position]
   ;; Geometry changes whenever the location or description of a place
   ;; changes.
   (let [cached @last-landmarks]
     (if (and geometry (identical? geometry (:geometry cached)))
-      (:landmarks cached)
+      (navigation/sight-candidates (:index cached) position)
       (let [places (mapv landmark (entities town :place/id))]
-        (when geometry
-          (reset! last-landmarks {:geometry geometry, :landmarks places}))
-        places))))
+        (if-not geometry
+          places
+          (let [index (navigation/sight-point-index places :position)]
+            (reset! last-landmarks {:geometry geometry, :index index})
+            (navigation/sight-candidates index position)))))))
 
 (defn sight
   [town position citizen]
@@ -112,7 +114,7 @@
                    (navigation/visible? room position point indoor?))
         visible (into {}
                       (comp (filter in-view?) (map (juxt :id identity)))
-                      (landmarks town room))
+                      (nearby-landmarks town room position))
         old (:citizen/discovered-places citizen {})
         remembered (reduce-kv (fn [m id place]
                                 (if (and (not (contains? visible id))
@@ -125,7 +127,8 @@
                            (if (= place (get m id)) m (assoc m id place)))
                          remembered
                          visible)
-        explored (for [{:keys [center corners]} (exploration/regions town)
+        explored (for [{:keys [center corners]}
+                         (exploration/nearby-regions town position)
                        :when (and (navigation/visible? position center)
                                   (every? #(navigation/visible? position %)
                                           corners))]

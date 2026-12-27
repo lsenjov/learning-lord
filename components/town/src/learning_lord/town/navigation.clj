@@ -7,6 +7,32 @@
 
 (def ^:private epsilon 1e-8)
 
+(def ^:private ^:const sight-radius 84.0)
+;; Leave room for rounding at the inclusive boundary. Only the observer's
+;; cell and its eight neighbours can contain a visible point.
+(def ^:private sight-cell-size (inc sight-radius))
+
+(defn- sight-cell
+  [[x y]]
+  [(long (Math/floor (/ (double x) sight-cell-size)))
+   (long (Math/floor (/ (double y) sight-cell-size)))])
+
+(defn sight-point-index
+  [points position-of]
+  (reduce (fn [index point]
+            (let [[cell-x cell-y] (sight-cell (position-of point))]
+              (reduce (fn [index [dx dy]]
+                        (update index
+                                [(+ cell-x dx) (+ cell-y dy)]
+                                (fnil conj [])
+                                point))
+                index
+                (for [dx [-1 0 1] dy [-1 0 1]] [dx dy]))))
+    {}
+    points))
+
+(defn sight-candidates [index position] (get index (sight-cell position) []))
+
 (defn- through-door?
   [[door-x door-y] width [inside-x inside-y] [outside-x outside-y]]
   (and (>= outside-y door-y)
@@ -34,11 +60,11 @@
 
 (defn visible?
   ([[x y] [px py]]
-   (let [radius 84.0
-         dx (double (- px x))]
-     (and (<= (Math/abs dx) radius)
+   (let [dx (double (- px x))]
+     (and (<= (Math/abs dx) sight-radius)
           (let [dy (double (- py y))]
-            (and (<= (Math/abs dy) radius) (<= (Math/hypot dx dy) radius))))))
+            (and (<= (Math/abs dy) sight-radius)
+                 (<= (Math/hypot dx dy) sight-radius))))))
   ([layout position point indoors?]
    (and (visible? position point)
         (or (not indoors?) (direct? layout position point)))))

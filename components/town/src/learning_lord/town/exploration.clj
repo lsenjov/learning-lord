@@ -19,6 +19,15 @@
                                [right bottom]]})))))
 (defn regions [town] (grid (:town/dimensions (d/entity town [:town/id :town]))))
 
+(def ^:private region-index
+  (memoize (fn [dimensions]
+             (navigation/sight-point-index (grid dimensions) :center))))
+
+(defn nearby-regions
+  [town position]
+  (let [dimensions (:town/dimensions (d/entity town [:town/id :town]))]
+    (navigation/sight-candidates (region-index dimensions) position)))
+
 (defn target
   [town citizen position]
   (let [unexplored (remove (:citizen/explored-regions citizen #{})
