@@ -120,6 +120,29 @@
                    (market/nomination db (person db :edith) time)
                    time)))
 
+(deftest market-waits-still-end-on-an-exact-deadline
+  (let [start (- close 3000)
+        waiting (sim/advance (attending start) 1000)
+        step @#'sim/market-step
+        times (atom [])
+        run (fn [db]
+              (with-redefs [sim/market-step
+                              (fn [town citizen action time end]
+                                (swap! times conj time)
+                                (step town citizen action time end))]
+                (#'sim/advance-citizen
+                 db
+                 [:citizen/id :edith]
+                 (- close 2000)
+                 (- close 1000))))]
+    (is (:citizen/market (person (run waiting) :edith)))
+    (is (= [(- close 2000)] @times))
+    (let [hungry (d/db-with waiting
+                            [{:citizen/id :edith,
+                              :citizen/energy-deadline-ms (- close 1000)}])]
+      (is (nil? (:citizen/market (person (run hungry) :edith))))
+      (is (= (- close 1000) (last @times))))))
+
 (deftest a-visit-ends-at-closing-or-when-thirsty
   (let [db (attending (- close 2000))
         waiting (sim/advance db 1000)

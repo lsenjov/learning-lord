@@ -1620,6 +1620,16 @@
                town)]
     [town citizen activity target]))
 
+(defn- waiting-past?
+  [town citizen action end]
+  (case (:kind action)
+    :craft (> (or (:complete-ms action) 0) end)
+    :market (and (= (:citizen/position citizen) (:position action))
+                 (< end (:close-ms action))
+                 (< end (or (:complete-ms action) (:open-ms action)))
+                 (not (urgent? town citizen end)))
+    false))
+
 (defn- advance-citizen
   [town entity-id start end & [boundary origin pending]]
   (loop [town town
@@ -1741,20 +1751,29 @@
               (vswap! boundary #(min (or % next-time) next-time)))
             (if (and (= time end) (identical? next-town town))
               town
-              (recur (track-time next-town
-                                 citizen
-                                 time
-                                 next-time
-                                 (cond (< time (:ordered-ms action time)) :idle
-                                       (or (and (= :collect (:kind action))
-                                                (= :planks (:good action)))
-                                           (= :planks (:fetch action)))
-                                         :buying-planks
-                                       (= :trade (:kind action)) (:activity
-                                                                   action)
-                                       :else (:kind action)))
-                     next-time
-                     (if (= time next-time) (conj instant-actions action) []))))
+              (let [tracked (track-time
+                              next-town
+                              citizen
+                              time
+                              next-time
+                              (cond (< time (:ordered-ms action time)) :idle
+                                    (or (and (= :collect (:kind action))
+                                             (= :planks (:good action)))
+                                        (= :planks (:fetch action)))
+                                      :buying-planks
+                                    (= :trade (:kind action)) (:activity action)
+                                    :else (:kind action)))]
+                ;; A zero-time pass still resolves arrivals, interruptions
+                ;; and negotiation turns at the boundary.
+                (if (and (= next-time end)
+                         (identical? next-town town)
+                         (waiting-past? town citizen action end))
+                  tracked
+                  (recur tracked
+                         next-time
+                         (if (= time next-time)
+                           (conj instant-actions action)
+                           []))))))
         foraging
           (let [[forest-id started] foraging
                 batch (forage-batch started time)

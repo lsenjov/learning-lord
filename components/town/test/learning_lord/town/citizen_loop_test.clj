@@ -35,3 +35,16 @@
           (is (= (repeat 10 action) (:recent-actions details)))
           (is (= details (edn/read-string (slurp log))))))
       (finally (.delete log)))))
+
+(deftest only-unfinished-crafts-skip-the-end-pass
+  (doseq [[complete-ms expected] [[11 [0]] [10 [0 10]]]]
+    (let [times (atom [])
+          town (d/db-with (simulation/initial-town)
+                          [{:citizen/id :edith,
+                            :citizen/action {:kind :craft,
+                                             :good :garment,
+                                             :complete-ms complete-ms}}])]
+      (with-redefs [economy/step
+                      (fn [db _ _ time end _] (swap! times conj time) [db end])]
+        (#'simulation/advance-citizen town [:citizen/id :edith] 0 10))
+      (is (= expected @times)))))
