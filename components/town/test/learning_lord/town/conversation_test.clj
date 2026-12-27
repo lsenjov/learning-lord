@@ -279,19 +279,19 @@
           (is (= "A negotiation began." (:end-reason (detail later))))
           (is (empty? (:turns (detail later)))))))))
 
-(deftest walking-apart-ends-the-conversation-at-the-same-tick-in-fast-forward
+(deftest walking-apart-ends-the-conversation-at-the-next-simulation-step
   (let [db (on-the-road false)
         separate (d/db-with db
                             [{:citizen/id :joan,
                               :citizen/action (assoc (:citizen/action
                                                        (person db :joan))
                                                 :position [80.0 144.0])}])
-        fast (detail (town/advance separate 1000))
+        fast (detail (town/advance separate 2000))
         slow (detail (nth (iterate town/tick separate) 10))]
-    (is (= fast slow))
-    (is (= 400 (- (:end-ms fast) (:start-ms fast))))
-    (is (= "They moved out of earshot." (:end-reason fast)))
-    (is (empty? (:turns fast)))))
+    (doseq [[conversation elapsed] [[slow 400] [fast 1000]]]
+      (is (= elapsed (- (:end-ms conversation) (:start-ms conversation))))
+      (is (= "They moved out of earshot." (:end-reason conversation)))
+      (is (empty? (:turns conversation))))))
 
 (deftest
   a-need-already-due-releases-both-walkers-before-they-spend-another-tick-talking

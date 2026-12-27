@@ -158,8 +158,7 @@
         place {:home home, :landmark landmark, :position position}
         scheduled-ends (keep #(get-in % [:citizen/action :complete-ms])
                              citizens)
-        state {:walking? (and (not stop?) (boolean (some walking? citizens))),
-               :until-ms (when (seq scheduled-ends) (apply min scheduled-ends)),
+        state {:until-ms (when (seq scheduled-ends) (apply min scheduled-ends)),
                :pending (dissoc topic :relevant?),
                :due-ms (+ time trade/turn-ms),
                :activities (mapv activity citizens)}

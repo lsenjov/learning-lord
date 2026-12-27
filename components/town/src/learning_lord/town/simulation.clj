@@ -2077,10 +2077,6 @@
                      (concat (filter active citizens) (remove active citizens)))
                    citizens)
         active (conversation/active town)
-        ;; Walkers can leave earshot between fast-forward steps.
-        end (if (some #(get-in % [:v :walking?]) active)
-              (min end (+ start interval-ms))
-              end)
         end (company/deadline town start end)
         end (conversation/deadline town active start end false next-decision)
         [snapshot stop] (advance-to-event town citizens start end)
