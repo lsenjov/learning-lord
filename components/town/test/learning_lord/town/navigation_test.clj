@@ -1,6 +1,7 @@
 (ns learning-lord.town.navigation-test
   (:require [clojure.test :refer [deftest is]]
-            [learning-lord.town.navigation :as navigation]))
+            [learning-lord.town.navigation :as navigation]
+            [learning-lord.town.room :as rooms]))
 
 (def ^:private room {:bounds [0 0 10 10], :door [5 10]})
 
@@ -97,3 +98,32 @@
     (is (seq resumed))
     (is (= to (peek resumed)))
     (is (< (navigation/path-distance connected-buildings midpoint to) 5.01))))
+
+(deftest direct-outdoor-routes-share-prepared-rooms-without-building-a-network
+  (let [cache (atom nil)]
+    (with-redefs [navigation/last-prepared cache
+                  navigation/route-cache (atom {})]
+      (is (= [[51 50]] (navigation/route connected-buildings [50 50] [51 50])))
+      (let [prepared @cache]
+        (is (= [[61 50]]
+               (navigation/route connected-buildings [60 50] [61 50])))
+        (is (identical? prepared @cache))
+        (is (not (realized? (:network prepared))))))))
+
+(deftest walking-clearance-follows-moved-walls-without-changing-sight
+  (let [from [-1 -0.25]
+        to [11 -0.25]
+        layout {:rooms [{:id :hall, :bounds [0 0 10 10], :doors []}]}
+        moved (assoc-in layout [:rooms 0 :bounds] [0 2 10 12])
+        outset rooms/outset
+        calls (atom 0)]
+    (with-redefs [navigation/last-prepared (atom nil)
+                  navigation/route-cache (atom {})
+                  rooms/outset (fn [bounds] (swap! calls inc) (outset bounds))]
+      (let [detour (navigation/route layout from to)]
+        (is (navigation/direct? layout from to))
+        (is (< 1 (count detour)))
+        (is (= to (peek detour)))
+        (is (= 1 @calls)))
+      (is (= [to] (navigation/route moved from to)))
+      (is (= 2 @calls)))))

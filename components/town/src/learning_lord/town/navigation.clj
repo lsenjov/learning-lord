@@ -161,7 +161,7 @@
 
 (defn- outside-clear?
   [rooms a b]
-  (not-any? #(room/crosses-interior? (room/outset (:bounds %)) a b) rooms))
+  (not-any? #(room/crosses-interior? (:clearance-bounds %) a b) rooms))
 
 (defn- doorway
   [{[l t r b] :bounds, :as layout}
@@ -184,7 +184,7 @@
                     edge))]
     (filter (fn [{:keys [room to in out]}]
               (if (= :outside to)
-                (not-any? #(room/interior? (room/outset (:bounds %)) out) rooms)
+                (not-any? #(room/interior? (:clearance-bounds %) out) rooms)
                 (contains? open {:room to, :to room, :in out, :out in})))
       open)))
 
@@ -218,9 +218,8 @@
                                          (partial room/route r)))
                   passages
                   rooms)
-        corners (mapcat (fn [{:keys [bounds]}]
-                          (let [[l t r b] (room/outset bounds)]
-                            [[l t] [r t] [r b] [l b]]))
+        corners (mapcat (fn [{[l t r b] :clearance-bounds}] [[l t] [r t] [r b]
+                                                             [l b]])
                   rooms)
         outside (distinct (concat
                             (map :out (filter #(= :outside (:to %)) doors))
@@ -232,18 +231,25 @@
                            outside
                            #(when (outside-clear? rooms %1 %2) [%2]))}))
 
-(def ^:private last-network (atom nil))
+(def ^:private last-prepared (atom nil))
 (def ^:private route-cache-limit 128)
 (def ^:private route-cache (atom {}))
 
-(defn- network-for
+(defn- prepared-for
   [rooms]
-  (let [[old graph] @last-network]
-    (if (= old rooms)
-      graph
-      (let [graph (network rooms)]
-        (reset! last-network [rooms graph])
-        graph))))
+  (let [{cached-rooms :rooms, :as cached} @last-prepared]
+    (if (= cached-rooms rooms)
+      cached
+      (let [prepared
+              (mapv (fn [r]
+                      (assoc (if (:obstacles r) r (room/with-furniture r))
+                        :clearance-bounds (room/outset (:bounds r))))
+                rooms)
+            bundle {:rooms rooms,
+                    :prepared prepared,
+                    :network (delay (network prepared))}]
+        (reset! last-prepared bundle)
+        bundle))))
 
 (defn- attach
   [graph rooms {:keys [doors outside]} point]
@@ -310,7 +316,7 @@
     (if-let [entry (get paths from)]
       (second entry)
       (let [inside? (or (inside-room rooms from)
-                        (some #(room/interior? (room/outset (:bounds %)) from)
+                        (some #(room/interior? (:clearance-bounds %) from)
                               rooms))
             links (if inside?
                     (get (attach {} rooms net from) from)
@@ -327,12 +333,12 @@
 
 (defn- multi-route
   [{:keys [rooms]} from to]
-  (let [rooms (mapv #(if (:obstacles %) % (room/with-furniture %)) rooms)
-        a (inside-room rooms from)
-        b (inside-room rooms to)]
+  (let [{:keys [prepared network]} (prepared-for rooms)
+        a (inside-room prepared from)
+        b (inside-room prepared to)]
     (or (when (and a (= (:id a) (:id b))) (room/route a from to))
-        (when (and (not a) (not b) (outside-clear? rooms from to)) [to])
-        (let [net (network-for rooms)] (shortest net rooms from to)))))
+        (when (and (not a) (not b) (outside-clear? prepared from to)) [to])
+        (shortest @network prepared from to))))
 
 (defn- compute-route
   [room from to]
