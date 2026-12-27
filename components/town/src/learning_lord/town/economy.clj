@@ -475,8 +475,6 @@
   [town citizen context]
   (let [inventory (:tomorrow context)
         costs (:costs context)
-        buy-prices (prices citizen :buy)
-        sell-prices (proceeds town citizen)
         worker {:tools (tools/equipped town citizen),
                 :citizen/skills (:citizen/skills citizen),
                 :citizen/knowledge
@@ -493,6 +491,17 @@
                                                        :crafting
                                                        false)))))))
                         (knowledge/records citizen))}
+        recipes (filter production/recipes (knowledge/known worker))
+        sell-goods (into #{}
+                         (comp (mapcat (comp keys production/outputs))
+                               (filter pricing/starting-prices))
+                         recipes)
+        buy-goods (into sell-goods
+                        (comp (mapcat (comp keys :inputs production/recipes))
+                              (filter pricing/starting-prices))
+                        recipes)
+        buy-prices (prices citizen :buy buy-goods)
+        sell-prices (proceeds town citizen sell-goods)
         options (filter #(production/workshop-good? (last %))
                   (production/options worker
                                       inventory

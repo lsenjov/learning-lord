@@ -60,6 +60,28 @@
       (is (= {:flax 1, :thread 1} (frequencies @calls))))
     (is (= [:flax 400] ((juxt :good :wanted) (decide))))))
 
+(deftest workshop-prices-only-known-recipe-inputs-and-outputs
+  (let [db (d/db-with (workshop-fixture)
+                      [{:citizen/id :alice,
+                        :citizen/knowledge {:thread {:state :known},
+                                            :firewood {:state :known},
+                                            :hand-grind {:state :known}}}])
+        buyer (citizen db :alice)
+        captured (atom nil)
+        context {:tomorrow {}, :costs {}, :share (constantly 1)}]
+    (with-redefs [economy/workstation-job (constantly true)
+                  trade/expected-price (fn [_ _ _] 7)
+                  production/options (fn [_ _ _ buy-prices sell-prices & _]
+                                       (reset! captured [buy-prices
+                                                         sell-prices])
+                                       [])]
+      (#'economy/workshop-options db buyer context))
+    (let [outputs {:thread 7, :firewood 7, :bark 7, :coarse-meal 7}]
+      (is (= [(assoc outputs
+                :flax 7
+                :wheat 7) outputs]
+             @captured)))))
+
 (deftest a-baker-checks-for-firewood-once-across-fuel-and-workshop-plans
   (let [db (town/expanded-town 1)
         calls (atom [])]
