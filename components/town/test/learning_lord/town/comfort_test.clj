@@ -33,6 +33,44 @@
     (is (pos? (get-in (d/entity after [:citizen/id :c])
                       [:citizen/benefits :shoes :expected-hours-saved])))))
 
+(deftest boots-take-priority-only-when-usable-by-the-walker
+  (let [db (fixture true {:good :shoes})
+        shoes (get-in (d/entity db [:household/id :h])
+                      [:household/items [:h 1]])
+        boots (assoc shoes
+                :id [:h 2]
+                :good :boots)
+        equipped (fn [pair]
+                   (d/db-with db
+                              [{:household/id :h,
+                                :household/items {[:h 1] shoes, [:h 2] pair}}]))
+        speed (fn [pair]
+                (let [town (equipped pair)]
+                  (comfort/speed-factor town (d/entity town [:citizen/id :c]))))
+        town (equipped boots)
+        [after _] (comfort/travel town (d/entity town [:citizen/id :c]) 100.0)
+        items (:household/items (d/entity after [:household/id :h]))]
+    (is (= 1.18 (speed boots)))
+    (is (= 900.0 (:remaining (items [:h 2]))))
+    (is (= shoes (items [:h 1])))
+    (is (= 1.10 (speed (assoc boots :remaining 0))))
+    (is (= 1.10 (speed (assoc boots :holder :other))))
+    (is (= 1.10
+           (speed (assoc boots
+                    :holder :other
+                    :user :other))))))
+
+(deftest footwear-only-affects-expansion-towns
+  (let [db (fixture false {:good :boots})]
+    (is (= 1.0 (comfort/speed-factor db (d/entity db [:citizen/id :c]))))))
+
+(deftest legacy-household-stock-does-not-create-footwear
+  (let [db (d/db-with
+             (fixture true nil)
+             [[:db/retract [:household/id :h] :household/items]
+              {:household/id :h, :household/bowls 2, :household/jug? true}])]
+    (is (= 1.0 (comfort/speed-factor db (d/entity db [:citizen/id :c]))))))
+
 (deftest floor-sleep-uses-blanket-and-expansion-gates-change
   (let [town (fixture true {:good :blanket, :remaining 120})
         citizen (d/entity town [:citizen/id :c])

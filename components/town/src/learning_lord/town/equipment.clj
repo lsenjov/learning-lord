@@ -107,14 +107,23 @@
   (and (= (:holder item) (or (:user item) (:owner item)))
        (or (nil? (:user item)) (= (:citizen/id citizen) (:user item)))))
 
+(defn- active-in
+  [items citizen good]
+  (some
+    #(when (and (= good (:good %)) (pos? (:remaining %)) (assigned? citizen %))
+       %)
+    (vals items)))
+
 (defn active
   [town citizen good]
   (when-let [h (home town citizen)]
-    (some #(when (and (= good (:good %))
-                      (pos? (:remaining %))
-                      (assigned? citizen %))
-             %)
-          (vals (:household/items (stock h))))))
+    (active-in (:household/items (stock h)) citizen good)))
+
+(defn active-footwear
+  [town citizen]
+  (when-let [h (home town citizen)]
+    (let [items (:household/items h)]
+      (or (active-in items citizen :boots) (active-in items citizen :shoes)))))
 
 (defn wear
   [town citizen good amount]

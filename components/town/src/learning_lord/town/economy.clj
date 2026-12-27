@@ -1160,19 +1160,21 @@
     (let [purse (household/purse town citizen)
           wage (max (domestic/hourly-value town citizen)
                     production/minimum-hourly-return)
-          footwear? (or (equipment/active town citizen :boots)
-                        (equipment/active town citizen :shoes))]
+          footwear (delay (equipment/active-footwear town citizen))]
       (some
         (fn [good]
           (when (and (get (:citizen/benefits citizen) good)
                      (plans/available? citizen good time)
-                     (not (equipment/active town citizen good))
-                     (case good
-                       (:boots :shoes) (not footwear?)
-                       :candle (and (zero? (:household/candles purse 0))
-                                    (<= (:household/lit-until-ms purse 0) time))
-                       :blanket (pos? (:citizen/floor-sleep-nights citizen 0))
-                       (useful-tool? citizen good))
+                     (if (#{:boots :shoes} good)
+                       (not @footwear)
+                       (and (not (equipment/active town citizen good))
+                            (case good
+                              :candle (and (zero? (:household/candles purse 0))
+                                           (<= (:household/lit-until-ms purse 0)
+                                               time))
+                              :blanket
+                                (pos? (:citizen/floor-sleep-nights citizen 0))
+                              (useful-tool? citizen good))))
                      (let [price (personal-limit citizen good)]
                        (and (< (* 2 price) (:household/coins purse 0))
                             (benefits/worthwhile? citizen good price wage))))

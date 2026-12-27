@@ -10,8 +10,7 @@
 (defn- footwear
   [town citizen]
   (when (and town citizen (expansion? town))
-    (or (equipment/active town citizen :boots)
-        (equipment/active town citizen :shoes))))
+    (equipment/active-footwear town citizen)))
 
 (defn- rate
   [item]
