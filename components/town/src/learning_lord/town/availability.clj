@@ -229,16 +229,19 @@
   [citizen time]
   (or (:citizen/availability citizen) (rebuild citizen time)))
 
-(defn reports
-  [citizen time good]
+(defn- reports-from
+  [evidence time]
   (into {}
-        (for [[seller {:keys [order kind learned-ms]}]
-                (get (beliefs citizen time) good)
+        (for [[seller {:keys [order kind learned-ms]}] evidence
               :let [[observed direct?] order]
               :when (and (not direct?)
                          (<= learned-ms time)
                          (<= (- time week-ms) observed))]
           [seller kind])))
+
+(defn reports
+  [citizen time good]
+  (reports-from (get (beliefs citizen time) good) time))
 
 (defn ask
   [town buyer seller good time]
@@ -250,13 +253,24 @@
                  [:asked-on [(:citizen/id seller) good]]
                  (calendar/calendar-day time))]]))
 
+(defn- can-ask?
+  [citizen seller good time wait-until]
+  (let [asked-on (:asked-on (:citizen/trade-memory citizen))]
+    (and (not= (get asked-on [seller good]) (calendar/calendar-day time))
+         (or (not wait-until) (<= wait-until time)))))
+
 (defn eligible?
   [citizen seller good time visible?]
-  (let [wait-until (get-in (beliefs citizen time) [good seller :wait-until])
-        asked-day (get-in citizen
-                          [:citizen/trade-memory :asked-on [seller good]])]
-    (and (not= asked-day (calendar/calendar-day time))
-         (or visible? (not wait-until) (<= wait-until time)))))
+  (let [wait-until (when-not visible?
+                     (get-in (beliefs citizen time) [good seller :wait-until]))]
+    (can-ask? citizen seller good time wait-until)))
+
+(defn supplier-search
+  [citizen good time]
+  (let [evidence (delay (get (beliefs citizen time) good))]
+    {:reports (delay (reports-from @evidence time)),
+     :eligible?
+       #(can-ask? citizen % good time (:wait-until (get @evidence %)))}))
 
 (defn record
   [town m]

@@ -237,8 +237,8 @@
           profession (availability/supplier-profession good)
           {:keys [room eligible-ids nearby]}
             (decision/reuse town citizen time shopping-scan)
-          reports (delay (experience/supplier-reports citizen time good))
-          eligible? #(availability/eligible? citizen % good time false)
+          {:keys [reports eligible?]}
+            (availability/supplier-search citizen good time)
           contacts (for [[id contact] people
                          :when (and (eligible-ids id)
                                     (or (supplier-lead? contact profession good)
@@ -873,7 +873,7 @@
        (navigation/direct? room first-position second-position)))
 
 (defn- potential-contacts
-  [town buyer good time]
+  [town buyer good eligible?]
   (let [people (:people (:citizen/trade-memory buyer))
         profession (availability/supplier-profession good)]
     (filter (fn [other]
@@ -884,15 +884,16 @@
                      (not= (:db/id other) (:db/id buyer))
                      (not (same-household? buyer other))
                      (or (not contact) (supplier-lead? contact profession good))
-                     (availability/eligible? buyer id good time false))))
+                     (eligible? id))))
       (citizens town))))
 
 (defn- nearby-contact
   [town room buyer {:keys [good]} time]
-  (let [reports (delay (experience/supplier-reports buyer time good))
+  (let [{:keys [reports eligible?]}
+          (availability/supplier-search buyer good time)
         position (:citizen/position buyer)
         {:keys [people]} (:citizen/trade-memory buyer)]
-    (->> (potential-contacts town buyer good time)
+    (->> (potential-contacts town buyer good eligible?)
          (filter #(in-talking-range? room position (:citizen/position %)))
          (sort-by (juxt #(supplier-rank reports (:citizen/id %) nil)
                         #(if (contains? people (:citizen/id %)) 0 1)
@@ -1010,7 +1011,12 @@
       (let [others (if seller
                      (when-let [named (d/entity origin [:citizen/id seller])]
                        [named])
-                     (potential-contacts origin buyer good start))
+                     (potential-contacts
+                       origin
+                       buyer
+                       good
+                       (:eligible?
+                         (availability/supplier-search buyer good start))))
             transition (if next-turn lost-contact first-contact)
             check
               (fn [other]

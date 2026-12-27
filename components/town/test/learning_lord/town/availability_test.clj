@@ -50,6 +50,26 @@
 
 (defn- shop [db time good] (trade/decision db (person db :edith) time good 1))
 
+(deftest filtering-and-ranking-use-one-availability-history
+  (let [db (d/db-with (town)
+                      [{:citizen/id :hugh, :citizen/position [500.0 550.0]}])
+        buyer (person db :edith)
+        calls (atom 0)]
+    (with-redefs [availability/recent (fn [_ _]
+                                        (swap! calls inc)
+                                        [{:memory/type :report,
+                                          :memory/good :cloth,
+                                          :memory/occurred-ms 0,
+                                          :memory/learned-ms 0,
+                                          :memory/fact {:kind :deal,
+                                                        :partner :hugh}}])]
+      (is (= :hugh
+             (:citizen/id
+               (#'trade/nearby-contact db nil buyer {:good :cloth} day))))
+      (is (= 1 @calls))
+      (is (= :hugh (:seller (shop db day :cloth))))
+      (is (= 2 @calls)))))
+
 (deftest a-single-failure-survives-sleep-and-expiry
   (let [db (wake (ask (town) 0 nil))
         later (* 10 day)]
