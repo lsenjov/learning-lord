@@ -8,6 +8,7 @@
             [learning-lord.town.resources :as resources]
             [learning-lord.town.availability :as availability]
             [learning-lord.town.demand :as demand]
+            [learning-lord.town.decision :as decision]
             [learning-lord.town.water :as water]
             [learning-lord.town.trade-experience :as experience]
             [learning-lord.town.demand-sales :as sales]
@@ -227,7 +228,7 @@
                                                                       inputs])
             :else (recur (conj history inputs))))))
 
-(defn- production-context
+(defn- compute-production-context
   [town citizen time]
   (let [members (household/members town (:citizen/household citizen))
         known (filter (fn [good] (some #(knowledge/known? % good) members))
@@ -248,6 +249,10 @@
                                                           (assoc context
                                                             :ingredients %)
                                                           producers))))))
+
+(defn- production-context
+  [town citizen time]
+  (decision/reuse town citizen time compute-production-context))
 
 (defn crop-options
   [town citizen time extra-hours]

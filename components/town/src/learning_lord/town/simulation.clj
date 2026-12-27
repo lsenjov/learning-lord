@@ -1,6 +1,7 @@
 (ns learning-lord.town.simulation
   (:require
     [learning-lord.town.repairs :as repairs]
+    [learning-lord.town.decision :as decision]
     [learning-lord.town.tools :as tools]
     [learning-lord.town.benefits :as benefits]
     [learning-lord.town.equipment :as equipment]
@@ -605,7 +606,7 @@
           (forage-decision town citizen position)))
       (fallback))))
 
-(defn- work-choice
+(defn- choose-work
   [town citizen time]
   (let [[activity target problems :as result] (decision town citizen time)
         trip (when (and (or (= :trade (:kind target))
@@ -616,6 +617,10 @@
                                      time
                                      (when (= :trade (:kind target)) target)))]
     (if trip [(:activity trip) trip problems] result)))
+
+(defn- work-choice
+  [town citizen time]
+  (decision/within town citizen time choose-work))
 
 (defn- interrupt-outing?
   [town citizen time]

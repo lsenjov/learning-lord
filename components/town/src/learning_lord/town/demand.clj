@@ -3,6 +3,7 @@
             [learning-lord.town.commitments :as plans]
             [learning-lord.town.construction :as construction]
             [learning-lord.town.demand-sales :as sales]
+            [learning-lord.town.decision :as decision]
             [learning-lord.town.food :as food]
             [learning-lord.town.goods :as goods]
             [learning-lord.town.household :as household]
@@ -81,7 +82,7 @@
                    (/ (- kcal held) (food/kcal-per-unit good)))]))
        needs))))
 
-(defn context
+(defn- compute-context
   [town citizen time]
   (let [members (vec (household/members town (:citizen/household citizen)))
         {:keys [expected tomorrow], :as supply}
@@ -113,3 +114,7 @@
                                               members))),
             :share #(tax/output-share rule %),
             :forecast (tax/forecast-output town citizen)})))
+
+(defn context
+  [town citizen time]
+  (decision/reuse town citizen time compute-context))
