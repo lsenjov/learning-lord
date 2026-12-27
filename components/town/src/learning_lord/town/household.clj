@@ -749,21 +749,34 @@
   (when fixture
     (workstation-position town buyer (dissoc (into {} fixture) :place/owner))))
 
+(defn- beds
+  [town citizen]
+  (concat (usable-fixtures town citizen :bed)
+          (known-public-fixtures town citizen #{:bed})))
+
+(defn- seen-occupied?
+  [town citizen bed time]
+  (if (navigation/visible? (room-geometry town)
+                           (:citizen/position citizen)
+                           (:place/position bed)
+                           true)
+    (occupied? town bed time)
+    (contains? (:citizen/occupied-beds citizen) (:place/id bed))))
+
+(defn occupied-beds
+  [town citizen time]
+  (into #{}
+        (comp (filter #(seen-occupied? town citizen % time)) (map :place/id))
+        (beds town citizen)))
+
 (defn sleep-target
   [town citizen time home]
   (or (some (fn [bed]
-              (when-not (and (or (at-home? town citizen)
-                                 (navigation/visible? (room-geometry town)
-                                                      (:citizen/position
-                                                        citizen)
-                                                      (:place/position bed)
-                                                      true))
-                             (occupied? town bed time))
+              (when-not (seen-occupied? town citizen bed time)
                 (when-let [position (workstation-position town citizen bed)]
                   {:position position,
                    :outcome {:surface :bed, :fixture (:place/id bed)}})))
-            (concat (usable-fixtures town citizen :bed)
-                    (known-public-fixtures town citizen #{:bed})))
+            (beds town citizen))
       (if (:home/room (d/entity town [:place/id (:id home)]))
         (let [room (room-geometry town (:citizen/home citizen))
               world (room-geometry town)

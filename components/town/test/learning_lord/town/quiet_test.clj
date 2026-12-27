@@ -5,6 +5,7 @@
             [learning-lord.town.food :as food]
             [learning-lord.town.household :as household]
             [learning-lord.town.interface :as town]
+            [learning-lord.town.navigation :as navigation]
             [learning-lord.town.simulation :as simulation]))
 
 (defn- resting
@@ -28,7 +29,7 @@
   []
   (d/db-with (away) [{:citizen/id :joan, :citizen/activity :going-home}]))
 
-(deftest an-unfinished-walk-reconsiders-on-the-next-step
+(deftest a-walk-home-keeps-observing-without-reconsidering-on-every-step
   (let [ready (d/db-with (heading-home)
                          [{:place/id :tree,
                            :place/kind :tree,
@@ -45,11 +46,50 @@
         (is (pos? (get-in (town/inspect-citizen walking :joan)
                           [:motivation :social-ms])))
         (town/advance walking 1000)
-        (is (= [0 1000] @calls))))
+        (is (= [0] @calls))))
     (let [home (joan (town/advance ready 10000))]
       (is (= [90.0 144.0] (:citizen/position home)))
       (is (= :idle (:citizen/activity home)))
       (is (= 10000 (:citizen/idle-since-ms home))))))
+
+(deftest walking-past-a-doorway-on-the-way-to-sleep
+  (let [bedtime (* 16 3600000)
+        ready (d/db-with (heading-home)
+                         [{:town/id :town, :town/time-ms bedtime}
+                          {:citizen/id :joan,
+                           :citizen/hydration [900 bedtime],
+                           :citizen/energy-deadline-ms (+ bedtime 60000)}
+                          {:place/id :inn,
+                           :place/kind :home,
+                           :place/position [100.0 138.0],
+                           :home/room {:bounds [94.0 134.0 106.0 142.0],
+                                       :door [100.0 142.0]}}
+                          {:place/id :public-bed,
+                           :place/kind :bed,
+                           :place/position [100.0 138.0],
+                           :fixture/home :inn}])
+        steps (iterate #(town/advance % 500) ready)
+        outside (joan (nth steps 4))
+        passing-door (joan (nth steps 6))
+        taken (d/db-with ready
+                         [{:citizen/id :sleeper,
+                           :citizen/sleep-outcome {:surface :bed,
+                                                   :fixture :public-bed},
+                           :citizen/wake-ms (+ bedtime 50000)}])
+        occupied-steps (iterate #(town/advance % 500) taken)
+        vacated (d/db-with (nth occupied-steps 6)
+                           [[:db/retractEntity [:citizen/id :sleeper]]])
+        asleep (joan (nth occupied-steps 21))]
+    (is (= :sleeping (:citizen/activity asleep)))
+    (is (= [90.0 144.0] (:citizen/position asleep)))
+    (is (nil? (:citizen/occupied-beds asleep)))
+    (is (= :public-bed
+           (get-in (joan (town/advance vacated 100))
+                   [:citizen/walk :target :outcome :fixture])))
+    (is (= :home (get-in outside [:citizen/walk :target :kind])))
+    (is (nil? (get-in outside [:citizen/discovered-places :public-bed])))
+    (is (= :public-bed
+           (get-in passing-door [:citizen/walk :target :outcome :fixture])))))
 
 (deftest needs-at-the-end-of-a-walking-step-are-immediate
   (let [walk (fn [attributes]
@@ -273,3 +313,34 @@
         (is (true? (get-in (joan (seconds near 3))
                            [:citizen/fields :joan-section-1 :state
                             :weeded?])))))))
+
+(deftest discovering-a-forest-interrupts-the-search-for-food
+  (let [db (d/db-with (away)
+                      [{:citizen/id :joan,
+                        :citizen/inventory {},
+                        :citizen/explored-regions #{}}
+                       {:place/id :forest, :place/position [191.0 144.0]}])
+        work @#'simulation/work-choice
+        calls (atom [])]
+    (with-redefs [simulation/work-choice (fn [db citizen time]
+                                           (swap! calls conj time)
+                                           (work db citizen time))]
+      (let [walking (town/advance db 4000)
+            c (joan walking)]
+        (is (= [0 3000] @calls))
+        (is (= :seeking-food (:citizen/activity c)))
+        (is (= :forest (get-in c [:citizen/walk :target :id])))))))
+
+(deftest an-impassable-route-ends-the-walk-before-moving-again
+  (let [walking (town/advance (heading-home) 1000)
+        c (joan walking)
+        route navigation/route
+        destination (get-in c [:citizen/walk :target :position])]
+    (is (= [90.0 144.0] destination))
+    (with-redefs [navigation/route (fn [room from to]
+                                     (when (not= destination to)
+                                       (route room from to)))]
+      (let [stopped (joan (town/advance walking 1000))]
+        (is (= (:citizen/position c) (:citizen/position stopped)))
+        (is (nil? (:citizen/walk stopped)))
+        (is (= :idle (:citizen/activity stopped)))))))

@@ -888,6 +888,9 @@
                                        (inc (:citizen/floor-sleep-nights citizen
                                                                          0)))))
                           (learning/start citizen time (civil-time-ms time)))
+                (:citizen/occupied-beds citizen)
+                  (d/db-with [[:db/retract (:db/id citizen)
+                               :citizen/occupied-beds]])
                 (and floor? (= :no-free-bed (:reason outcome)))
                   (household/record-bed-shortage citizen (calendar-day night))))
       (update-citizen town citizen (sight town position citizen)))))
@@ -1441,13 +1444,17 @@
 
 (defn- walk-needs
   [town citizen time]
-  [(>= time (thirst-time citizen time)) (>= time (energy-deadline town citizen))
-   (>= time (sleep-deadline citizen time))])
+  {:thirsty? (>= time (thirst-time citizen time)),
+   :hungry? (>= time (energy-deadline town citizen)),
+   :sleep-due? (>= time (sleep-deadline citizen time))})
 
 (defn- known-provisions
-  [citizen]
+  [citizen walk]
   (into #{}
-        (filter #(or (= :well (:kind %))
+        (filter #(or (and (get-in walk [:needs :thirsty?]) (= :well (:kind %)))
+                     (and (:sleep-walk? walk) (= :bed (:kind %)))
+                     (and (= :seeking-food (:activity walk))
+                          (= :forest (:kind %)))
                      (= (:citizen/home citizen) (:id %))
                      (household/storage? (:kind %))))
         (vals (:citizen/discovered-places citizen))))
@@ -1484,20 +1491,23 @@
 
 (defn- begin-walk
   [town citizen time activity target]
-  (when (or (and (= activity :seeking-water) (nil? (:kind target)))
-            (contains? target :looking-for))
-    (let [walk {:activity activity,
-                :target target,
+  (when (#{:seeking-water :seeking-food :going-home :exploring} activity)
+    (let [needs (walk-needs town citizen time)
+          walk {:activity activity,
+                :target (dissoc target :choice),
+                :sleep-walk? (and (= :going-home activity) (:sleep-due? needs)),
                 :day (calendar-day time),
-                :needs (walk-needs town citizen time),
+                :needs needs,
                 :home (at-home-supplies town citizen),
                 :deadline (reduce min
                             Long/MAX_VALUE
                             (filter #(< time %)
                               (farming/field-deadlines citizen)))}]
-      (if (and (= activity :seeking-water)
-               (not= :work-travel (:purpose target)))
-        (assoc walk :provisions (known-provisions citizen))
+      (if (or (and (= activity :seeking-water)
+                   (not= :work-travel (:purpose target)))
+              (and (not (:citizen/household citizen))
+                   (not (:looking-for target))))
+        (assoc walk :provisions (known-provisions citizen walk))
         (assoc walk
           :contacts (trade/visible-contacts town citizen)
           :responsibilities (responsibilities town citizen)
@@ -1507,7 +1517,7 @@
   [town citizen time walk learned?]
   (if (:provisions walk)
     (or (not (learned? :citizen/discovered-places))
-        (= (:provisions walk) (known-provisions citizen)))
+        (= (:provisions walk) (known-provisions citizen walk)))
     (and (< time (:opportunity-ms walk))
          (not-any? learned?
                    [:citizen/discovered-places :citizen/availability
@@ -1528,7 +1538,10 @@
           learned? #(> (:tx (d/find-datom town :eavt id %) 0) started)]
       (when (and (= (:activity walk) (:citizen/activity citizen))
                  (not= point here)
-                 (not (contains? (:citizen/explored-regions citizen) point))
+                 (not (and (nil? (:kind (:target walk)))
+                           (not= :going-home (:activity walk))
+                           (contains? (:citizen/explored-regions citizen)
+                                      point)))
                  (= (:day walk) (calendar-day time))
                  (< time (:deadline walk))
                  (= (:needs walk) (walk-needs town citizen time))
@@ -1538,6 +1551,9 @@
                  (not-any? learned?
                            [:citizen/inventory :citizen/last-conversations
                             :citizen/knowledge])
+                 (or (not (:sleep-walk? walk))
+                     (= (:citizen/occupied-beds citizen #{})
+                        (household/occupied-beds town citizen time)))
                  (same-opportunities? town citizen time walk learned?))
         (if (= time end)
           walk
@@ -1571,6 +1587,16 @@
                [(:activity target) target]
                [:seeking-water well])]
             (decision/within town citizen time prepare-work))
+        ;; Losing sight of an occupied bed on the way home is not evidence
+        ;; that it has become free.
+        town
+          (if (and (= :going-home activity)
+                   (>= time (sleep-deadline citizen time)))
+            (let [occupied (household/occupied-beds town citizen time)]
+              (if (or (seq occupied) (:citizen/occupied-beds citizen))
+                (update-citizen town citizen {:citizen/occupied-beds occupied})
+                town))
+            town)
         choice (:choice target)
         town (if choice
                (update-citizen town citizen {:citizen/leisure choice})

@@ -703,3 +703,27 @@
     (is (= 3000
            (:household/production-water (d/entity after
                                                   [:household/id :alice]))))))
+
+(deftest a-walker-learns-that-a-bed-is-taken-only-within-sight
+  (let [db (d/db-with (town/initial-town)
+                      [{:place/id :alice-home,
+                        :home/additions [{:id :alice-extension,
+                                          :building :alice-home,
+                                          :parent :alice-home,
+                                          :bounds [535.0 495.0 547.0 503.0],
+                                          :door [541.0 503.0]}]}
+                       {:citizen/id :hugh,
+                        :citizen/wake-ms 5000,
+                        :citizen/sleep-outcome {:surface :bed,
+                                                :fixture :alice-bed}}])
+        seen (fn [position time]
+               (let [town (d/db-with db
+                                     [{:citizen/id :alice,
+                                       :citizen/position position}])]
+                 (household/occupied-beds town (citizen town :alice) time)))]
+    (is (household/at-home? db
+                            (assoc (into {} (citizen db :alice))
+                              :citizen/position [537.0 500.0])))
+    (is (empty? (seen [537.0 500.0] 0)))
+    (is (= #{:alice-bed} (seen [538.0 505.0] 0)))
+    (is (empty? (seen [538.0 505.0] 5000)))))
