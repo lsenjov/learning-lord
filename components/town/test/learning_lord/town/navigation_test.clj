@@ -12,6 +12,13 @@
   (is (not (navigation/direct? room [4 -1] [4 1])))
   (is (not (navigation/direct? room [-1 5] [11 5]))))
 
+(deftest sight-keeps-the-circular-boundary-and-indoor-walls
+  (doseq [point [[-84 0] [0 84] [84.00001 0] [0 -84.00001] [60 60] [50 60]]]
+    (is (= (<= (navigation/distance [0 0] point) 84.0)
+           (navigation/visible? [0 0] point))))
+  (is (not (navigation/visible? room [4 -1] [4 1] true)))
+  (is (navigation/visible? room [4 -1] [4 1] false)))
+
 (deftest walking-through-the-door
   (let [from [5 -1]
         to [5 5]

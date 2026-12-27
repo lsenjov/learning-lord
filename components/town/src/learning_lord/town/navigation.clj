@@ -33,7 +33,12 @@
       true)))
 
 (defn visible?
-  ([position point] (<= (distance position point) 84.0))
+  ([[x y] [px py]]
+   (let [radius 84.0
+         dx (double (- px x))]
+     (and (<= (Math/abs dx) radius)
+          (let [dy (double (- py y))]
+            (and (<= (Math/abs dy) radius) (<= (Math/hypot dx dy) radius))))))
   ([layout position point indoors?]
    (and (visible? position point)
         (or (not indoors?) (direct? layout position point)))))
