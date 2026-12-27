@@ -54,6 +54,11 @@
             :bounds [25 0 35 10],
             :doors [{:at [30 10], :to :outside}]}]})
 
+(deftest co-located-visitors-need-no-wall-check
+  (with-redefs [rooms/interior-interval
+                  (fn [& _] (throw (ex-info "Unexpected wall scan" {})))]
+    (is (navigation/direct? connected-buildings [40 10] [40 10]))))
+
 (deftest routes-between-rooms-and-buildings
   (let [from [5 5]
         to [15 5]

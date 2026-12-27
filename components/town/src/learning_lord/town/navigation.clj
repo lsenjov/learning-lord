@@ -22,7 +22,7 @@
   "Whether the segment stays on one side of the walls or crosses the doorway."
   [{:keys [bounds door door-width rooms]} from to]
   (if rooms
-    (multi-direct? rooms from to)
+    (or (= from to) (multi-direct? rooms from to))
     (if bounds
       (let [from-inside? (room/interior? bounds from)
             to-inside? (room/interior? bounds to)]
