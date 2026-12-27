@@ -96,12 +96,13 @@
                              (update good (fnil + 0) coins))))
                      (household/known-storage-total town citizen :chest/costs)
                      [citizen]),
-            :needs (merge needs
-                          (food-targets expected
-                                        market
-                                        member-count
-                                        (= :farmer
-                                           (:citizen/profession citizen)))),
+            :needs (merge-with max
+                               needs
+                               (food-targets
+                                 expected
+                                 market
+                                 member-count
+                                 (= :farmer (:citizen/profession citizen)))),
             :share #(tax/output-share rule %),
             :forecast (tax/forecast-output town citizen)})))
 
