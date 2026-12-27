@@ -41,11 +41,15 @@
 
 (defn interior-interval
   [[left top right bottom] [x y] [other-x other-y]]
-  (when-let [[enter-x exit-x] (open-interval left right x other-x)]
-    (when-let [[enter-y exit-y] (open-interval top bottom y other-y)]
-      (let [enter (max enter-x enter-y)
-            exit (min exit-x exit-y)]
-        (when (< (max 0 enter) (min 1 exit)) [enter exit])))))
+  (when-not (or (and (<= x left) (<= other-x left))
+                (and (>= x right) (>= other-x right))
+                (and (<= y top) (<= other-y top))
+                (and (>= y bottom) (>= other-y bottom)))
+    (when-let [[enter-x exit-x] (open-interval left right x other-x)]
+      (when-let [[enter-y exit-y] (open-interval top bottom y other-y)]
+        (let [enter (max enter-x enter-y)
+              exit (min exit-x exit-y)]
+          (when (< (max 0 enter) (min 1 exit)) [enter exit]))))))
 
 (defn crosses-interior? [bounds a b] (boolean (interior-interval bounds a b)))
 

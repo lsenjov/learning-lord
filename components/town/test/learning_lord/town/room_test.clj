@@ -7,6 +7,11 @@
   [kind position]
   {:kind kind, :bounds (room/furniture-bounds kind position)})
 
+(deftest rectangle-edge-endpoints-respect-the-open-interior
+  (is (nil? (room/interior-interval [0.0 0.0 2.0 2.0] [-1.0 1.0] [0.0 1.0])))
+  (is (= [0.0 2.0]
+         (room/interior-interval [0.0 0.0 2.0 2.0] [0.0 1.0] [1.0 1.0]))))
+
 (deftest a-bed-against-a-wall-needs-only-one-long-side
   (let [bed (fixture :bed [0.5 1.0])
         layout (room/with-furniture {:bounds [0.0 0.0 3.0 5.0],
