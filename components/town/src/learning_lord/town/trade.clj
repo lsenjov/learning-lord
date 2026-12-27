@@ -920,7 +920,7 @@
                      (eligible? id))))
       (citizens town))))
 
-(defn- nearby-contact
+(defn nearby-contact
   [town room buyer {:keys [good]} time]
   (let [{:keys [reports eligible?]}
           (availability/supplier-search buyer good time)
@@ -1080,6 +1080,8 @@
   ([town buyer action time end ceiling-fn estimate]
    (step town buyer action time end ceiling-fn estimate nil))
   ([town buyer action time end ceiling-fn estimate origin]
+   (step town buyer action time end ceiling-fn estimate origin nil))
+  ([town buyer action time end ceiling-fn estimate origin contact]
    (let [{seller-id :seller, :keys [position next-turn inquiry]} action
          seller (when seller-id
                   (d/entity (or origin town) [:citizen/id seller-id]))
@@ -1153,9 +1155,14 @@
        (and seen? (in-talking-range? room buyer-position seller-position))
          (begin town buyer seller action time end ceiling-fn)
        :else
-         (if-let [other
-                    (when-not (:seller action)
-                      (nearby-contact (or origin town) room buyer action time))]
+         (if-let [other (when-not (:seller action)
+                          (if contact
+                            @contact
+                            (nearby-contact (or origin town)
+                                            room
+                                            buyer
+                                            action
+                                            time)))]
            (begin town buyer other action time end ceiling-fn)
            (let [destination (if seen? seller-position position)
                  stop-distance (if (and seen? (not origin)) talking-distance 0)

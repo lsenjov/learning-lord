@@ -1,5 +1,6 @@
 (ns learning-lord.town.economy
-  (:require [learning-lord.town.tools :as tools]
+  (:require [learning-lord.town.calendar :as calendar]
+            [learning-lord.town.tools :as tools]
             [learning-lord.town.benefits :as benefits]
             [learning-lord.town.flock :as flock]
             [learning-lord.town.supply :as supply]
@@ -1455,6 +1456,53 @@
             (forecast capable production-target)))
         (workshop-routes worker stock production-target (comp seq :missing))))))
 
+(defn- sales-changed?
+  [town id since time tx]
+  ;; A repeated inquiry can add demand evidence without changing a contact.
+  (when (:memory/trade-at (d/schema town))
+    (let [seller? #(= :seller (:memory/role (d/entity town (:e %))))
+          records (fn [from to]
+                    (d/index-range town :memory/trade-at [id from] [id to]))
+          cutoff (- time availability/week-ms)]
+      (or (some #(and (> (:tx %) tx) (seller? %)) (records since time))
+          (and (pos? cutoff)
+               (< since time)
+               (some #(and (< (second (:v %)) cutoff) (seller? %))
+                     (records (- since availability/week-ms) cutoff)))))))
+
+(defn- stable-supplies?
+  [town citizen]
+  (and (not (household/at-home? town citizen))
+       (empty? (:memory/_expecting citizen))
+       (not (and (knowledge/known? citizen :carpentry)
+                 (construction/assigned-order town citizen)))
+       (empty? (supply/processing town citizen))))
+
+(defn- continuing-purchase?
+  [town citizen {:keys [started-ms plan-checked-ms position]} time]
+  (let [since (or plan-checked-ms started-ms)
+        id (:db/id citizen)
+        tx (:tx (d/find-datom town :eavt id :citizen/action))
+        changed? #(> (:tx (d/find-datom town :eavt id %) 0) tx)]
+    (and tx
+         since
+         (not= position (:citizen/position citizen))
+         (= (calendar/calendar-day since) (calendar/calendar-day time))
+         (not-any? changed?
+                   [:citizen/inventory :citizen/costs :citizen/knowledge
+                    :citizen/skills :citizen/trade-memory :citizen/availability
+                    :citizen/home-memory :citizen/production-plans
+                    :citizen/discovered-places :citizen/fields
+                    :citizen/last-conversations :citizen/demand-sales-started
+                    :citizen/clothing-until-ms])
+         (<= (:tx (d/find-datom town :aevt :town/policies) 0) tx)
+         (not (sales-changed? town id since time tx))
+         (not-any? #(< since % (inc time)) (farming/field-deadlines citizen))
+         (= (goods/clothing-due? (:citizen/clothing-until-ms citizen)
+                                 (+ since calendar/day-ms))
+            (goods/clothing-due? (:citizen/clothing-until-ms citizen)
+                                 (+ time calendar/day-ms))))))
+
 (defn- domestic-order
   [town citizen time {:keys [good], :as action}]
   (let [step (revised-domestic-step town citizen time action)]
@@ -1464,17 +1512,32 @@
   [town citizen
    {:keys [good plan production-target next-turn quantity wanted], :as action}
    time end origin]
-  (let [check? (and (or production-target (:domestic-quantity action))
-                    (if next-turn
-                      (<= next-turn (if origin time end))
-                      (or (not (:seller action))
-                          (when-let [seller (d/entity (or origin town)
-                                                      [:citizen/id
-                                                       (:seller action)])]
-                            (trade/in-talking-range?
-                              (household/room-geometry town)
-                              (:citizen/position citizen)
-                              (:citizen/position seller))))))
+  (let [contact (when (and production-target
+                           plan
+                           (:workshop action)
+                           (not (:seller action))
+                           (not next-turn)
+                           (stable-supplies? town citizen))
+                  ;; Use the same encounter for planning and negotiation.
+                  (delay (trade/nearby-contact (or origin town)
+                                               (household/room-geometry town)
+                                               citizen
+                                               action
+                                               time)))
+        check?
+          (and (or production-target (:domestic-quantity action))
+               (cond
+                 next-turn (<= next-turn (if origin time end))
+                 (:seller action)
+                   (when-let [seller (d/entity (or origin town)
+                                               [:citizen/id (:seller action)])]
+                     (trade/in-talking-range? (household/room-geometry town)
+                                              (:citizen/position citizen)
+                                              (:citizen/position seller)))
+                 :else
+                   (not (and contact
+                             (nil? @contact)
+                             (continuing-purchase? town citizen action time)))))
         refresh? (and check? production-target)
         plan (if refresh? (purchase-plan town citizen time action) plan)
         ceiling (fn [quantity]
@@ -1503,16 +1566,30 @@
       [(-> town
            (trade/cancel-inquiry citizen action time)
            (d/db-with [[:db/retract (:db/id citizen) :citizen/action]])) time]
-      (trade/step town
-                  citizen
-                  (cond-> action
-                    refresh? (assoc :plan plan)
-                    check? (assoc :wanted (min wanted required)))
-                  time
-                  end
-                  ceiling
-                  restock-estimate
-                  origin))))
+      (let [walking? (and contact (nil? @contact))
+            ;; Save the recheck once so the same observation cannot restart
+            ;; planning on every step of the remaining walk.
+            town (if (and refresh?
+                          walking?
+                          (not= time (:plan-checked-ms action))
+                          (not= (:position action) (:citizen/position citizen)))
+                   (d/db-with town
+                              [[:db/add (:db/id citizen) :citizen/action
+                                (assoc action
+                                  :plan plan
+                                  :plan-checked-ms time)]])
+                   town)]
+        (trade/step town
+                    citizen
+                    (cond-> action
+                      refresh? (assoc :plan plan)
+                      check? (assoc :wanted (min wanted required)))
+                    time
+                    end
+                    ceiling
+                    restock-estimate
+                    origin
+                    contact)))))
 
 (defn trade-step
   [town citizen {:keys [activity], :as action} time end origin]

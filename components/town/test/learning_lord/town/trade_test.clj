@@ -1232,3 +1232,103 @@
            (experience/clearance-discount (citizen after :robert)
                                           :garment
                                           (+ market-time 60000))))))
+
+(defn- workshop-trip
+  []
+  (d/db-with (town/initial-town :exploration)
+             [{:citizen/id :joan,
+               :citizen/position [90.0 144.0],
+               :citizen/action {:kind :trade,
+                                :activity :shopping,
+                                :started-ms 0,
+                                :workshop :will-home,
+                                :position [160.0 144.0],
+                                :production-target :cloth,
+                                :good :flax,
+                                :wanted 400,
+                                :plan [{:good :thread, :missing {:flax 400}}]}}
+              {:citizen/id :will, :citizen/position [180.0 144.0]}]))
+
+(defn- continue-trip
+  [db time]
+  (let [buyer (citizen db :joan)]
+    (first (economy/trade-step db
+                               buyer
+                               (:citizen/action buyer)
+                               time
+                               (+ time 100)
+                               db))))
+
+(deftest a-workshop-walk-reconsiders-a-new-observation-once
+  (let [checks (atom [])
+        forecast [{:good :thread, :missing {:flax 200}}]]
+    (with-redefs [economy/purchase-plan
+                    (fn [_ _ time _] (swap! checks conj time) forecast)]
+      (let [walk (-> (workshop-trip)
+                     (continue-trip 0)
+                     (continue-trip 100))
+            changed (d/db-with walk
+                               [{:citizen/id :joan,
+                                 :citizen/inventory {:flax 200}}])
+            buyer (citizen changed :joan)
+            boundary (first (economy/trade-step changed
+                                                buyer
+                                                (:citizen/action buyer)
+                                                200
+                                                200
+                                                nil))
+            after (-> boundary
+                      (continue-trip 200)
+                      (continue-trip 300))]
+        (is (= [200] @checks))
+        (is (= forecast (get-in (citizen after :joan) [:citizen/action :plan])))
+        (is (< 90.0 (first (:citizen/position (citizen after :joan)))))))))
+
+(deftest an-obsolete-order-stops-before-contact-or-arrival
+  (let [db (workshop-trip)]
+    (with-redefs [economy/purchase-plan (constantly nil)]
+      (doseq [change [{:citizen/id :will, :citizen/position [91.0 144.0]}
+                      {:citizen/id :joan, :citizen/position [160.0 144.0]}]]
+        (let [after (continue-trip (d/db-with db [change]) 100)
+              buyer (citizen after :joan)]
+          (is (nil? (:citizen/action buyer)))
+          (is (empty? (get-in buyer [:citizen/trade-memory :missed])))))
+      (is (nil? (:citizen/action (citizen (continue-trip db calendar/day-ms)
+                                          :joan)))))))
+
+(deftest workshop-orders-reconsider-published-taxes-and-expiring-sales
+  (let [db (workshop-trip)
+        taxed (tax/set-policy db :domain :socage {:rate 100, :goods #{:cloth}})
+        buyer (citizen db :joan)
+        id (:db/id buyer)
+        week (* 7 calendar/day-ms)
+        recent (d/db-with db
+                          [{:memory/type :trade,
+                            :memory/role :seller,
+                            :memory/citizen id,
+                            :memory/trade-at [id 10],
+                            :memory/occurred-ms 10}
+                           {:db/id id,
+                            :citizen/action (assoc (:citizen/action buyer)
+                                              :started-ms week)}])]
+    (with-redefs [economy/purchase-plan (constantly nil)]
+      (is (nil? (:citizen/action (citizen (continue-trip taxed 100) :joan))))
+      (is (some? (:citizen/action (citizen (continue-trip recent (+ week 10))
+                                           :joan))))
+      (is (nil? (:citizen/action (citizen (continue-trip recent (+ week 11))
+                                          :joan)))))))
+
+(deftest a-new-inquiry-can-change-demand-without-changing-a-contact
+  (let [db (workshop-trip)
+        id (:db/id (citizen db :joan))
+        asked (d/db-with db
+                         [{:memory/type :trade,
+                           :memory/role :seller,
+                           :memory/outcome :out-of-stock,
+                           :memory/good :cloth,
+                           :memory/citizen id,
+                           :memory/trade-at [id 100],
+                           :memory/occurred-ms 100}])]
+    (with-redefs [economy/purchase-plan (constantly nil)]
+      (is (some? (:citizen/action (citizen (continue-trip db 100) :joan))))
+      (is (nil? (:citizen/action (citizen (continue-trip asked 100) :joan)))))))
