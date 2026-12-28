@@ -77,8 +77,8 @@
       owned)))
 
 (defn- remaining-work
-  [{:keys [kind remaining-ms]}]
-  (or remaining-ms (skills/hours-ms (:hours (projects kind)))))
+  [{:keys [kind hours remaining-ms]}]
+  (or remaining-ms (skills/hours-ms (or hours (:hours (projects kind))))))
 
 (defn- project-ms
   [carpenter project]
@@ -94,11 +94,17 @@
         (when-let [n (:planks plan)] {:planks n})
         {})))
 
+;; Snapshot the terms before negotiation. Existing saves without terms
+;; keep the original hours and material quantities from the project table.
+(defn- with-terms
+  [{:keys [kind], :as request}]
+  (assoc request
+    :hours (* 10 (:hours (projects kind)))
+    :materials (update-vals (project-materials request) #(* 3 %))))
+
 (defn- quotation
-  [carpenter {:keys [kind], :as request}]
-  (let [hours (:hours (projects kind))
-        materials (project-materials request)
-        cost (reduce-kv
+  [carpenter {:keys [hours materials], :as request}]
+  (let [cost (reduce-kv
                (fn [total good quantity]
                  (+ total
                     (if (= good :planks)
@@ -117,13 +123,11 @@
 
 (defn quote-project
   [carpenter kind]
-  (:asking (quotation carpenter {:kind kind})))
+  (:asking (quotation carpenter (with-terms {:kind kind}))))
 
 (defn- customer-limit
-  [purse budget need request]
-  (let [hours (:hours (projects (:kind request)))
-        materials (project-materials request)
-        extra-days (max 0 (- (household/shortage-days purse need) 2))
+  [purse budget need {:keys [hours materials]}]
+  (let [extra-days (max 0 (- (household/shortage-days purse need) 2))
         labour (* hours pricing/baseline-hourly-return)
         value (+ (reduce-kv (fn [total good quantity]
                               (+ total (* quantity (pricing/baseline good))))
@@ -293,7 +297,8 @@
                        (household/food-needed town citizen)))]
       (some (fn [need]
               (when (projects need)
-                (when-let [request (request-for town purse need)]
+                (when-let [request (some-> (request-for town purse need)
+                                           with-terms)]
                   (let [limit (customer-limit purse budget need request)]
                     (seq (sort-by (juxt :coins :asked-coins :carpenter)
                                   (keep #(when (can-source? town % request)

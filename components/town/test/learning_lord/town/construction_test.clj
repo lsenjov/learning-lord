@@ -6,6 +6,7 @@
             [clojure.test :refer [deftest is testing]]
             [datascript.core :as d]
             [learning-lord.town.construction :as construction]
+            [learning-lord.town.construction-fixture :refer [legacy-bed]]
             [learning-lord.town.household :as household]
             [learning-lord.town.tax :as tax]
             [learning-lord.town.trade :as trade]
@@ -43,14 +44,14 @@
   (let [short (d/db-with (stocked-carpenter (needs-bed))
                          [{:citizen/id :alice, :citizen/inventory {}}
                           {:citizen/id :hugh, :citizen/inventory {}}
-                          {:household/id :alice, :household/coins 1339}])
-        enough (d/db-with short [{:household/id :alice, :household/coins 1340}])
+                          {:household/id :alice, :household/coins 1739}])
+        enough (d/db-with short [{:household/id :alice, :household/coins 1740}])
         commission (fn [db customer]
                      (construction/commission-bed db (citizen db customer) 0))
         ordered (commission enough :hugh)]
     (testing "The household has 9,600 kcal to buy at the baseline root price"
       (is (nil? (order (commission short :hugh))))
-      (is (= 60 (:coins (order ordered))))
+      (is (= 460 (:coins (order ordered))))
       (is (= 1280 (:household/coins (purse ordered :alice)))))
     (testing "The second resident sees the same order and spends nothing"
       (is (= (order ordered)
@@ -66,7 +67,7 @@
                   :household/coins 100000}
                  {:citizen/id :thomas,
                   :citizen/inventory
-                    {:roots 8000, :berries 8000, :planks 5, :bricks 8}}])
+                    {:roots 8000, :berries 8000, :planks 15, :bricks 24}}])
         ordered (construction/commission ready (citizen ready :alice) 0)
         project (:household/order (purse ordered :alice))
         position (:position project)
@@ -89,19 +90,22 @@
         pile (get-in (d/entity all-delivered [:town/id :town])
                      [:town/construction-stockpiles position])]
     (is (= :oven (:kind project)))
+    (is (= 60 (:hours project)))
+    (is (= (construction/quote-project (citizen ready :thomas) :oven)
+           (:asked-coins project)))
     (let [loaded (d/db-with ordered
                             [{:citizen/id :thomas,
                               :citizen/inventory {:bricks 8, :roots 10000}}])]
       (is (= :delivering-material
              (:activity (construction/decision loaded
                                                (citizen loaded :thomas))))))
-    (is (= {:planks 5, :bricks 8}
+    (is (= {:planks 15, :bricks 24}
            (construction/required-materials ordered project)))
     (is (= {:planks 0, :bricks 0}
            (construction/missing-materials ordered
                                            (citizen ordered :thomas)
                                            project)))
-    (is (= {:planks 5, :bricks 8} (select-keys pile [:planks :bricks])))
+    (is (= {:planks 15, :bricks 24} (select-keys pile [:planks :bricks])))
     (is (not-any? pos?
                   (vals (construction/missing-materials all-delivered
                                                         (citizen all-delivered
@@ -110,7 +114,7 @@
 
 (deftest invalid-site-at-completion-preserves-the-final-work-interval
   (let [ready (stocked-carpenter (needs-bed))
-        ordered (construction/commission ready (citizen ready :alice) 0)
+        ordered (legacy-bed ready 0)
         invalid (d/db-with ordered
                            [{:household/id :alice,
                              :household/bed-order (assoc (order ordered)
@@ -138,7 +142,7 @@
                 (concat [{:citizen/id :thomas, :citizen/position [541.0 529.0]}]
                         (for [name [:alice :hugh :thomas]]
                           {:citizen/id name, :citizen/hydration [900 0]})))
-        working (town/advance ready 120000)
+        working (town/advance (legacy-bed ready 0) 120000)
         {:keys [bed position coins]} (order working)
         finish (:complete-ms (:citizen/action (citizen working :thomas)))
         blocked (d/db-with working
@@ -223,7 +227,15 @@
                          :citizen/costs {:roots 40}}]))))
 
 (deftest an-affordable-bed-need-triggers-a-plank-purchase
-  (let [ready (ready-market)
+  (let [stocked (d/db-with (ready-market)
+                           [{:place/id :agnes-chest,
+                             :chest/inventory {:planks 4, :roots 5000},
+                             :chest/costs {:planks 20, :roots 333}}])
+        ready (d/db-with stocked
+                         [{:citizen/id :agnes,
+                           :citizen/home-memory (household/home-memory
+                                                  stocked
+                                                  (citizen stocked :agnes))}])
         buy (fn [db]
               (construction/plank-purchase db
                                            (citizen db :thomas)
@@ -234,10 +246,10 @@
             (construction/commission db (citizen db :alice) (town/time-ms db)))
         poor-carpenter
           (let [poor (d/db-with ready
-                                [{:household/id :thomas, :household/coins 19}])]
+                                [{:household/id :thomas, :household/coins 59}])]
             (household/observe-payment poor (citizen poor :thomas)))
         unaffordable (d/db-with ready
-                                [{:household/id :alice, :household/coins 59}])
+                                [{:household/id :alice, :household/coins 459}])
         no-site (d/db-with ready
                            [{:place/id :alice-home,
                              :home/room (assoc (:home/room (d/entity
@@ -245,34 +257,36 @@
                                                              [:place/id
                                                               :alice-home]))
                                           :door-width 0.5)}])
-        ordered (town/advance ready 600000)
+        ordered (town/advance ready 3600000)
         bed (:bed (order ordered))
-        completed (town/advance ordered 7200000)
+        building (town/advance ordered 1200000)
         purchases (fn [db]
                     (filter #(and (= :planks (:good %))
                                   (= :accepted (:outcome %)))
                       (town/ledger db)))]
     (is (zero? (planks ready)))
-    (is (= 2 (get (household/stock ready (citizen ready :agnes)) :planks)))
+    (is (= 6 (get (household/stock ready (citizen ready :agnes)) :planks)))
     (is (nil? (buy (town/initial-town))))
     (is (nil? (buy ready)))
     (is (nil? (order (book unaffordable))))
     (is (nil? (order (book poor-carpenter))))
     (is (nil? (order (book no-site))))
-    (is (= 2 (:wanted (buy (book ready)))))
+    (is (= 6 (:wanted (buy (book ready)))))
     (is (= 20000 (:household/coins (purse ready :alice))))
     (is (nil? (order ready)))
-    (is (= [[:thomas :agnes 2 20]]
+    (is (= (repeat 3 [:thomas :agnes 2 20])
            (mapv (juxt :buyer :seller :quantity :coins) (purchases ordered))))
     (is (= 2 (planks ordered)))
     (is (some? bed))
-    (is (= 19900 (:household/coins (purse ordered :alice))))
-    (is (= :bed (:place/kind (d/entity completed [:place/id bed]))))
-    (is (zero? (planks completed)))
-    (is (= 10080 (:household/coins (purse completed :thomas))))
-    (is (= 10020 (:household/coins (purse completed :agnes))))
-    (is (= (purchases ordered) (purchases completed)))
-    (is (nil? (order completed)))))
+    (is (= 19140 (:household/coins (purse ordered :alice))))
+    (is (= 9940 (:household/coins (purse building :thomas))))
+    (is (= 10060 (:household/coins (purse building :agnes))))
+    (is (= (purchases ordered) (purchases building)))
+    (is (= 2 (construction/required-planks building (order building))))
+    (is (= :build-bed (:kind (:citizen/action (citizen building :thomas)))))
+    (is (= 20 (:hours (order building))))
+    (is (= {:planks 6} (:materials (order building))))
+    (is (nil? (d/entity building [:place/id bed])))))
 
 (deftest an-in-flight-plank-purchase-stops-if-the-bed-need-is-filled
   (let [ready (ready-market)
@@ -281,7 +295,7 @@
         later (town/advance helped 600000)]
     (is (= :buying-planks
            (:activity (:citizen/action (citizen shopping :thomas)))))
-    (is (= 19900 (:household/coins (purse shopping :alice))))
+    (is (= 19140 (:household/coins (purse shopping :alice))))
     (is (zero? (planks shopping)))
     (is (nil? (order later)))
     (is (= 20000 (:household/coins (purse later :alice))))
@@ -314,54 +328,55 @@
     (is (zero? (planks later)))))
 
 (deftest non-bed-projects-use-generic-orders
-  (let [ready (d/db-with (stocked-for (town/initial-town) 5)
+  (let [ready (d/db-with (stocked-for (town/initial-town) 15)
                          [{:household/id :alice, :household/needs #{:loom}}])
         ordered (construction/commission ready (citizen ready :alice) 1234)
         order (:household/order (purse ordered :alice))
         duplicate
           (construction/commission ordered (citizen ordered :hugh) 1235)]
-    (is (= #{:kind :object :position :carpenter :coins :asked-coins :ordered-ms}
+    (is (= #{:kind :object :position :carpenter :coins :asked-coins :ordered-ms
+             :hours :materials}
            (set (keys order))))
     (is (= :loom (:kind order)))
-    (is (= 210 (:coins order)))
+    (is (= 1750 (:coins order)))
     (is (= 1234 (:ordered-ms order)))
     (is (= :build-object
            (:kind (construction/decision ordered (citizen ordered :thomas)))))
-    (is (= 19790 (:household/coins (purse ordered :alice))))
+    (is (= 18250 (:household/coins (purse ordered :alice))))
     (is (identical? ordered duplicate))))
 
 (deftest outdoor-projects-also-use-generic-orders
-  (let [ready (d/db-with (stocked-for (town/initial-town) 8)
+  (let [ready (d/db-with (stocked-for (town/initial-town) 24)
                          [{:household/id :alice, :household/needs #{:well}}])
         ordered (construction/commission ready (citizen ready :alice) 9)
         order (:household/order (purse ordered :alice))
         working (town/advance ordered 600000)
         practice (:citizen/practice (citizen working :thomas))]
     (is (= :construction (:skill practice)))
-    (is (= (* 8 3600000) (- (:complete-ms practice) (:start-ms practice))))
+    (is (= (* 80 3600000) (- (:complete-ms practice) (:start-ms practice))))
     (is (= :well (:kind order)))
-    (is (= 400 (:coins order)))
+    (is (= 3440 (:coins order)))
     (is (= :build-object
            (:kind (construction/decision ordered (citizen ordered :thomas)))))))
 
 (deftest chair-construction-clears-only-the-completed-shortage
-  (let [ready (d/db-with (stocked-for (town/initial-town) 1)
+  (let [ready (d/db-with (stocked-for (town/initial-town) 3)
                          [[:db/retractEntity [:place/id :hugh-chair]]
                           {:household/id :alice,
                            :household/needs #{:chair},
                            :household/shortages {:chair 2, :table 1}}])
         ordered (construction/commission ready (citizen ready :alice) 0)
         request (:household/order (purse ordered :alice))
-        result (town/advance ordered 3900000)
+        result (town/advance ordered (* 11 3600000))
         customer (purse result :alice)]
     (is (= :chair (:kind request)))
-    (is (= 50 (:coins request)))
+    (is (= 430 (:coins request)))
     (is (= :chair
            (:place/kind (d/entity result [:place/id (:object request)]))))
     (is (empty? (:household/needs customer)))
     (is (= {:table 1} (:household/shortages customer)))
     (is (nil? (:household/order customer)))
-    (is (= 10050 (:household/coins (purse result :thomas))))
+    (is (= 10430 (:household/coins (purse result :thomas))))
     (is (zero? (planks result)))))
 
 (deftest quotes-use-the-carpenters-own-rate-and-the-project-hours
@@ -369,18 +384,18 @@
                       [{:citizen/id :thomas, :citizen/carpentry-rate 45}])
         thomas (citizen db :thomas)
         ordered (construction/commission db (citizen db :alice) 0)]
-    (is (= 110 (:asked-coins (order ordered))))
-    (is (= 100 (:coins (order ordered))))
-    (is (= 19900 (:household/coins (purse ordered :alice))))
-    (is (= 230 (construction/quote-project thomas :loom)))
-    (is (= 60 (construction/quote-project {:citizen/carpentry-rate 10} :bed)))
-    (is (= 260 (construction/quote-project {} :sawbench)))))
+    (is (= 960 (:asked-coins (order ordered))))
+    (is (= 860 (:coins (order ordered))))
+    (is (= 19140 (:household/coins (purse ordered :alice))))
+    (is (= 1950 (construction/quote-project thomas :loom)))
+    (is (= 460 (construction/quote-project {:citizen/carpentry-rate 10} :bed)))
+    (is (= 2180 (construction/quote-project {} :sawbench)))))
 
 (deftest compare-carpenters-for-the-same-priority-need
   (let [db (d/db-with (stocked-carpenter (needs-bed))
                       [[:db/retractEntity [:place/id :hugh-chair]]
                        {:household/id :alice,
-                        :household/coins 110,
+                        :household/coins 960,
                         :household/needs #{:chair}}
                        {:citizen/id :edith,
                         :citizen/profession :carpenter,
@@ -390,7 +405,7 @@
                         :citizen/costs {:planks 20}}])
         ordered (construction/commission db (citizen db :alice) 0)]
     (is (= :thomas (:carpenter (order ordered))))
-    (is (= 100 (:coins (order ordered))))))
+    (is (= 860 (:coins (order ordered))))))
 
 (deftest estimates-use-only-the-carpenters-own-costs-and-price-memory
   (let [base {:citizen/carpentry-rate 45}
@@ -411,10 +426,10 @@
         stocked (assoc partial
                   :citizen/inventory {:planks 3}
                   :citizen/costs {:planks 31})]
-    (is (= [110 118 114 110 111]
+    (is (= [960 984 972 968 967]
            (mapv #(construction/quote-project % :bed)
              [base heard purchased partial stocked])))
-    (is (= 114
+    (is (= 972
            (construction/quote-project (dissoc partial :citizen/costs) :bed)))))
 
 (deftest more-nights-without-a-bed-raise-the-households-counteroffer
@@ -428,9 +443,10 @@
                                             (vec (range nights))}])]
                       (order
                         (construction/commission db (citizen db :alice) 0))))]
-    (is (= [100 104 172 180] (mapv #(:coins (negotiate % 10000)) [2 3 20 30])))
-    (is (= 90 (:coins (negotiate 20 90))))
-    (is (nil? (negotiate 20 59)))))
+    (is (= [860 900 1580 1660]
+           (mapv #(:coins (negotiate % 10000)) [2 3 20 30])))
+    (is (= 850 (:coins (negotiate 20 850))))
+    (is (nil? (negotiate 20 459)))))
 
 (deftest recurring-object-shortages-count-once-a-day-until-installation
   (let [db (d/db-with (town/initial-town)
@@ -542,8 +558,9 @@
         needs #(construction/required-materials %
                                                 (:household/order
                                                   (purse % :alice)))]
-    (is (= {:planks 4} (needs (d/db-with (commission db) quarry))))
-    (is (= {:planks 4, :stone 4} (needs (commission (d/db-with db quarry)))))))
+    (is (= {:planks 12} (needs (d/db-with (commission db) quarry))))
+    (is (= {:planks 12, :stone 12}
+           (needs (commission (d/db-with db quarry)))))))
 
 (defn- interruptible-bed
   [time need]
@@ -557,7 +574,7 @@
                              need)]
                      (for [id [:alice :hugh :joan :will :edith :robert :agnes]]
                        {:citizen/id id, :citizen/wake-ms (+ time 86400000)})))]
-    (construction/commission db (citizen db :alice) time)))
+    (legacy-bed db time)))
 
 (defn- pending-work
   [db]

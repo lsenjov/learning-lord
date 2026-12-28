@@ -28,8 +28,8 @@
                         {:citizen/id :hugh, :citizen/position [541.0 507.5]}
                         {:citizen/id :thomas,
                          :citizen/position [541.0 513.0],
-                         :citizen/inventory {:planks 14, :roots 4800},
-                         :citizen/costs {:planks 140}}]))))
+                         :citizen/inventory {:planks 42, :roots 4800},
+                         :citizen/costs {:planks 420}}]))))
 
 (defn- build
   [db time]
@@ -93,11 +93,11 @@
                                    [541.0 507.0]
                                    (:position target))))
         (is (not (:household/needs-bed? (customer finished))))
-        (is (= (- 20000 (:coins order) 100)
+        (is (= (- 20000 (:coins order) 860)
                (:household/coins (customer finished))))
-        (is (= (+ 10000 (:coins order) 100)
+        (is (= (+ 10000 (:coins order) 860)
                (:household/coins (d/entity finished [:household/id :thomas]))))
-        (is (= (if (= kind :extension) 4 0)
+        (is (= (if (= kind :extension) 12 0)
                (get (:citizen/inventory (citizen finished :thomas))
                     :planks
                     0)))))))
@@ -147,4 +147,4 @@
     (is (= [:table] (furniture furnished)))
     (is (= [:table :chair] (furniture seated)))
     (is (empty? (household/needs (customer seated))))
-    (is (= (- 20000 320 150 50) (:household/coins (customer seated))))))
+    (is (= (- 20000 2640 1290 430) (:household/coins (customer seated))))))

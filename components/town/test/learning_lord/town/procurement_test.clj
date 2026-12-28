@@ -3,12 +3,13 @@
             [datascript.core :as d]
             [learning-lord.town.construction :as construction]
             [learning-lord.town.interface :as town]
+            [learning-lord.town.construction-fixture :refer [legacy-bed]]
             [learning-lord.town.trade :as trade]))
 
 (defn- citizen [db id] (d/entity db [:citizen/id id]))
 (defn- household [db id] (d/entity db [:household/id id]))
 
-(defn- commissioned-bed
+(defn- legacy-bed-order
   [owned-planks order-time]
   (let [initial (town/initial-town)
         thomas (citizen initial :thomas)
@@ -35,19 +36,16 @@
                 :citizen/inventory (assoc (:citizen/inventory agnes) :planks 2),
                 :citizen/costs (assoc (:citizen/costs agnes) :planks 28),
                 :citizen/hydration [900 0]}
-               {:household/id :alice, :household/needs-bed? true}]))
-        ordered (construction/commission prepared
-                                         (citizen prepared :alice)
-                                         order-time)]
-    ordered))
+               {:household/id :alice, :household/needs-bed? true}]))]
+    (legacy-bed prepared order-time)))
 
 (defn- plank-deals
   [db]
   (filter #(and (= :planks (:good %)) (= :accepted (:outcome %)))
     (town/ledger db)))
 
-(deftest commissions-bed-before-buying-planks-at-the-locked-quote
-  (let [ordered (commissioned-bed 0 0)
+(deftest saved-bed-order-keeps-the-locked-quote-and-requirements
+  (let [ordered (legacy-bed-order 0 0)
         quote (:household/bed-order (household ordered :alice))
         started (:started-ms (:citizen/action
                                (citizen (town/advance ordered 10000) :thomas)))
@@ -80,7 +78,7 @@
       (is (nil? (:household/bed-order (household completed :alice)))))))
 
 (deftest procures-only-the-plank-missing-from-a-bed-order
-  (let [ordered (commissioned-bed 1 0)
+  (let [ordered (legacy-bed-order 1 0)
         quote (:household/bed-order (household ordered :alice))
         completed (town/advance ordered 10800000)
         deal (first (plank-deals completed))]
@@ -92,7 +90,7 @@
           (get (:citizen/inventory (citizen completed :thomas)) :planks 0)))))
 
 (deftest rejection-refunds-the-customer-and-stops-rebooking
-  (let [ordered (commissioned-bed 0 0)
+  (let [ordered (legacy-bed-order 0 0)
         expensive (d/db-with ordered
                              [{:citizen/id :agnes,
                                :citizen/costs {:planks 102}}])
@@ -110,7 +108,7 @@
                                              (town/time-ms after))))))
 
 (deftest searching-for-suppliers-waits-until-the-order-is-placed
-  (let [pending (commissioned-bed 0 500)
+  (let [pending (legacy-bed-order 0 500)
         purchase #(construction/plank-purchase pending
                                                (citizen pending :thomas)
                                                %
@@ -122,7 +120,7 @@
       (is (= :buying-planks (:purpose (purchase 500)))))))
 
 (deftest a-new-commission-waits-for-the-next-idle-check
-  (let [ready (d/db-with (commissioned-bed 0 5000)
+  (let [ready (d/db-with (legacy-bed-order 0 5000)
                          [{:citizen/id :thomas, :citizen/inventory {:roots 600}}
                           {:place/id :thomas-chest,
                            :chest/inventory {:roots 4200}}])
@@ -133,7 +131,7 @@
     (is (= (town/advance ready 300000) ordered))))
 
 (deftest a-lounging-seller-can-still-trade
-  (let [ready (d/db-with (commissioned-bed 0 0)
+  (let [ready (d/db-with (legacy-bed-order 0 0)
                          [{:citizen/id :thomas, :citizen/position [576.0 880.0]}
                           [:db/retract [:citizen/id :agnes] :citizen/wake-ms]
                           {:citizen/id :agnes,
@@ -151,7 +149,7 @@
 (deftest rejection-after-bedtime-refunds-before-sleep
   (let [bedtime (* 16 3600000)
         start (- bedtime 30000)
-        ready (d/db-with (commissioned-bed 0 start)
+        ready (d/db-with (legacy-bed-order 0 start)
                          [{:town/id :town, :town/time-ms start}
                           {:citizen/id :thomas,
                            :citizen/position [576.0 880.0],
@@ -165,7 +163,7 @@
     (is (= 20000 (:household/coins (household after :alice))))))
 
 (deftest commissioned-work-is-taxed-at-completion
-  (let [ordered (town/set-policy (commissioned-bed 0 0)
+  (let [ordered (town/set-policy (legacy-bed-order 0 0)
                                  [:profession :carpenter]
                                  :revenue
                                  {:rate 10})
@@ -186,6 +184,8 @@
                (town/set-policy [:profession :carpenter] :revenue {:rate 20}))
         ordered (construction/commission db (citizen db :alice) 0)
         quote (:household/bed-order (household ordered :alice))]
-    (is (= 125 (:asked-coins quote)))
-    (is (= 100 (:coins quote)))
-    (is (= 80 (:quoted-net quote)))))
+    (is (= 1075 (:asked-coins quote)))
+    (is (= 860 (:coins quote)))
+    (is (= 688 (:quoted-net quote)))
+    (is (= 20 (:hours quote)))
+    (is (= {:planks 6} (:materials quote)))))

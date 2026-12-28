@@ -105,8 +105,8 @@
         db (d/db-with (town/initial-town)
                       [{:town/id :town, :town/time-ms start}
                        {:citizen/id :thomas,
-                        :citizen/inventory {:planks 2, :roots 4800},
-                        :citizen/costs {:planks 20}}
+                        :citizen/inventory {:planks 6, :roots 4800},
+                        :citizen/costs {:planks 60}}
                        {:household/id :alice, :household/needs-bed? true}])
         ordered
           (construction/commission db (d/entity db [:citizen/id :alice]) start)
@@ -119,8 +119,8 @@
         after (town/advance working 1000)
         carpenter (d/entity after [:citizen/id :thomas])]
     (is (= 44 (workload/hourly-rate carpenter)))
-    (is (= 108 (construction/quote-project carpenter :bed)))
-    (is (= 100
+    (is (= 940 (construction/quote-project carpenter :bed)))
+    (is (= 860
            (:coins (:household/bed-order (d/entity after
                                                    [:household/id :alice])))))))
 
@@ -146,11 +146,11 @@
                  :citizen/profession :carpenter,
                  :citizen/knowledge (knowledge/initial :carpenter),
                  :citizen/skills (skills/initial :carpenter),
-                 :citizen/inventory {:planks 2, :roots 4800},
-                 :citizen/costs {:planks 20},
+                 :citizen/inventory {:planks 6, :roots 4800},
+                 :citizen/costs {:planks 60},
                  :citizen/workload {:since (- start hour-ms), :activity :idle}}
                 {:household/id :alice, :household/needs-bed? true}])
           after (town/advance db 1000)
           order (:household/bed-order (d/entity after [:household/id :alice]))]
-      (is (= 92 (:coins order)))
+      (is (= 780 (:coins order)))
       (is (= midnight-ms (:ordered-ms order))))))
