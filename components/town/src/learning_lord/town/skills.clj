@@ -53,12 +53,15 @@
 
 (defn initial [profession] (zipmap (professions profession) (repeat skilled)))
 
+(defn- skill-multiplier
+  [citizen skill]
+  (if-let [records (:citizen/skills citizen)]
+    (:multiplier (get records skill novice))
+    1))
+
 (defn- work-hours
   [citizen skill base]
-  (let [multiplier (if-let [records (:citizen/skills citizen)]
-                     (:multiplier (get records skill novice))
-                     1)]
-    (tools/hours citizen skill (* base multiplier))))
+  (tools/hours citizen skill (* base (skill-multiplier citizen skill))))
 
 (def ^:private recipes
   (merge (into {}
@@ -112,6 +115,14 @@
 (defn project-hours
   [citizen kind base-hours]
   (work-hours citizen (project-skill kind) base-hours))
+
+(defn project-work-ms
+  "Return base project work achieved in elapsed real working time."
+  [citizen kind elapsed-ms]
+  (let [skill (project-skill kind)
+        elapsed (/ elapsed-ms hour-ms)
+        multiplier (skill-multiplier citizen skill)]
+    (hours-ms (/ (tools/base-hours citizen skill elapsed) multiplier))))
 
 (def ^:private weights
   {:independent 1,

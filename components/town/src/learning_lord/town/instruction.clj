@@ -525,6 +525,12 @@
 (defn finish
   [town time]
   (reduce (fn [db {:keys [e v]}]
-            (if (<= v time) (progress db (d/entity db e) time) db))
+            (if (<= v time)
+              (let [pupil (d/entity db e)]
+                (progress
+                  db
+                  pupil
+                  (if (= :observation (:mode (:study/session pupil))) v time)))
+              db))
     town
     (d/datoms town :aevt :study/next-ms)))

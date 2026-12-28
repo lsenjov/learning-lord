@@ -25,6 +25,8 @@
 
 (defn- factor [tool] (if (= tool :rope) 9/10 4/5))
 
+(defn- saved-hours [tool assisted] (* assisted (dec (/ (factor tool)))))
+
 (defn equipped
   [town citizen]
   (let [h (d/entity town [:household/id (:citizen/household citizen)])]
@@ -34,22 +36,42 @@
                            (equipment/assigned? citizen item))]
             [(:good item) (:remaining item)]))))
 
+(defn- held-tools
+  [citizen]
+  (or (:tools citizen)
+      (when (and (:citizen/household citizen) (not (map? citizen)))
+        (equipped (d/entity-db citizen) citizen))))
+
 (defn hours
   [citizen skill base]
   (if-let [tools (by-skill skill)]
-    (let [held (or (:tools citizen)
-                   (when (and (:citizen/household citizen) (not (map? citizen)))
-                     (equipped (d/entity-db citizen) citizen)))]
+    (let [held (held-tools citizen)]
       (reduce (fn [hours good]
                 (if-let [left (get held good)]
                   (let [rate (factor good)]
                     (if (= good :rope)
                       (* rate hours)
-                      (max (* rate hours) (- hours (* left (dec (/ rate)))))))
+                      (max (* rate hours) (- hours (saved-hours good left)))))
                   hours))
         base
         tools))
     base))
+
+(defn base-hours
+  "Return base work represented by real hours, reversing current tool savings."
+  [citizen skill elapsed]
+  (if-let [tools (by-skill skill)]
+    (let [held (held-tools citizen)]
+      (reduce (fn [base good]
+                (let [left (get held good)]
+                  (if left
+                    (+ base
+                       (saved-hours good
+                                    (if (= good :rope) base (min base left))))
+                    base)))
+        elapsed
+        (reverse tools)))
+    elapsed))
 
 (defn work
   [town citizen skill hours]
@@ -63,7 +85,7 @@
         (let [per-use? (= :uses (:unit item))
               assisted (if per-use? remaining (min remaining (:remaining item)))
               units (if per-use? 1 assisted)
-              saved (* assisted (dec (/ (factor good))))
+              saved (saved-hours good assisted)
               used (-> db
                        (equipment/wear citizen good units)
                        (benefits/record-use (d/entity db (:db/id citizen))

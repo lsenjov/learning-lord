@@ -4,6 +4,17 @@
             [learning-lord.town.knowledge :as knowledge]
             [learning-lord.town.skills :as skills]))
 
+(defn end-observations
+  [town teacher time]
+  (reduce (fn [db {:keys [e v]}]
+            (if (and (= :observation (:mode v))
+                     (= (:citizen/id teacher) (:teacher v))
+                     (< time (:study/next-ms (d/entity db e))))
+              (d/db-with db [[:db/add e :study/next-ms time]])
+              db))
+    town
+    (d/datoms town :aevt :study/session)))
+
 (defn experience
   [citizen recipe mode start end teacher]
   (let [skill (skills/recipe-skill recipe)

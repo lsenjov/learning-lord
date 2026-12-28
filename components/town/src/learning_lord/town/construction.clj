@@ -3,6 +3,7 @@
             [learning-lord.town.supply :as supply]
             [learning-lord.town.knowledge :as knowledge]
             [learning-lord.town.skills :as skills]
+            [learning-lord.town.study :as study]
             [learning-lord.town.tax :as tax]
             [datascript.core :as d]
             [learning-lord.town.buildings :as buildings]
@@ -75,10 +76,15 @@
       (+ owned (* missing (expected-plank-price carpenter)))
       owned)))
 
+(defn- remaining-work
+  [{:keys [kind remaining-ms]}]
+  (or remaining-ms (skills/hours-ms (:hours (projects kind)))))
+
 (defn- project-ms
-  [carpenter kind]
-  (skills/hours-ms
-    (skills/project-hours carpenter kind (:hours (projects kind)))))
+  [carpenter project]
+  (skills/hours-ms (skills/project-hours carpenter
+                                         (:kind project)
+                                         (/ (remaining-work project) 3600000))))
 
 (defn- project-materials
   [{:keys [kind materials]}]
@@ -106,7 +112,7 @@
         materials-cost (long (Math/ceil (double cost)))]
     {:asking (+ materials-cost (* hours (workload/hourly-rate carpenter))),
      :minimum (+ materials-cost
-                 (* (/ (project-ms carpenter kind) 3600000)
+                 (* (/ (project-ms carpenter request) 3600000)
                     production/minimum-hourly-return))}))
 
 (defn quote-project
@@ -618,37 +624,84 @@
   [town carpenter action]
   (d/db-with town [[:db/add (:db/id carpenter) :citizen/action action]]))
 
+(defn- stop-work
+  [town carpenter {:keys [work-start-ms project complete-ms]} time]
+  (cond-> town
+    (and complete-ms (< time complete-ms)) (study/end-observations carpenter
+                                                                   time)
+    ;; Older saves already charged the entire job when work started.
+    (and work-start-ms (> time work-start-ms))
+      (tools/work carpenter
+                  (skills/project-skill project)
+                  (/ (- time work-start-ms) 3600000))))
+
+(defn- pause
+  [town carpenter purse project
+   {:keys [work-start-ms waiting-for-site?], :as action} time]
+  (let [kind (:kind project)
+        attribute (order-attribute kind)
+        remaining (cond waiting-for-site? 0
+                        (nil? work-start-ms) (- (:complete-ms action) time)
+                        :else (- (remaining-work project)
+                                 (skills/project-work-ms carpenter
+                                                         kind
+                                                         (- time
+                                                            work-start-ms))))]
+    [(d/db-with (stop-work town carpenter action time)
+                [(clear-action carpenter)
+                 [:db/add (:db/id purse) attribute
+                  (cond-> (assoc (get purse attribute)
+                            :remaining-ms (max 0 remaining))
+                    (and (not waiting-for-site?) (nil? work-start-ms))
+                      (assoc :prepaid-work? true))]]) time]))
+
 (defn step
   [town carpenter {:keys [customer complete-ms], :as action} time end
-   move-towards]
+   move-towards & [break-ms]]
   (let [purse (d/entity town [:household/id customer])
         {:keys [ordered-ms position kind shell], :as order} (order purse)
         work-target (:work-position action)
+        end (if break-ms (max time (min end break-ms)) end)
         delivering? (#{:delivering-planks :delivering-material}
                      (:activity action))]
     (cond
       (not= (:citizen/id carpenter) (:carpenter order))
         [(d/db-with town [(clear-action carpenter)]) time]
+      (and (not complete-ms) break-ms (<= break-ms time))
+        [(d/db-with town [(clear-action carpenter)]) end]
       (< time ordered-ms) [town (min ordered-ms end)]
       (or (not (needed? purse order))
           (and (not delivering?)
                (some pos? (vals (missing-materials town carpenter order)))))
-        (cancel town carpenter purse kind order time)
+        (cancel (stop-work town carpenter action time)
+                carpenter
+                purse
+                kind
+                order
+                time)
+      (and complete-ms break-ms (<= break-ms end) (< break-ms complete-ms))
+        (pause town carpenter purse order action end)
       (and complete-ms (> complete-ms end)) [town end]
       (and complete-ms (not (valid-site? town purse order)))
-        (cancel town carpenter purse kind order (max time complete-ms))
+        (cancel (stop-work town carpenter action complete-ms)
+                carpenter
+                purse
+                kind
+                order
+                (max time complete-ms))
       complete-ms
         (let [furnished (when-not (or shell (:outdoor? (projects kind)))
                           (room/with-object (household/room-at town position)
                                             kind
                                             position))
-              time (max time complete-ms)]
+              time (max time complete-ms)
+              town (stop-work town carpenter action complete-ms)]
           (if (or (and shell (buildings/occupied? town shell))
                   (and furnished
                        (household/installation-blocker town furnished)))
             [(update-action town
                             carpenter
-                            (assoc action
+                            (assoc (dissoc action :work-start-ms)
                               :waiting-for-site? true
                               :complete-ms (+ time retry-ms))) time]
             [(finish town carpenter purse kind order time) time]))
@@ -703,15 +756,16 @@
             (cancel town carpenter purse kind order time))
           (cancel town carpenter purse kind order time))
       (= work-target (:citizen/position carpenter))
-        (let [ms (project-ms carpenter kind)]
-          [(update-action (tools/work town
-                                      carpenter
-                                      (skills/project-skill kind)
-                                      (/ ms 3600000))
+        (let [prepaid? (:prepaid-work? order)
+              ms (if prepaid?
+                   (:remaining-ms order)
+                   (project-ms carpenter order))]
+          [(update-action town
                           carpenter
-                          (assoc action
-                            :project kind
-                            :complete-ms (+ time ms))) time])
+                          (cond-> (assoc action
+                                    :project kind
+                                    :complete-ms (+ time ms))
+                            (not prepaid?) (assoc :work-start-ms time))) time])
       :else (let [[moved next-time]
                     (move-towards town carpenter work-target time end)]
               (if (and (< time end) (identical? moved town))

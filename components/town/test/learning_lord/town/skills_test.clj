@@ -55,6 +55,19 @@
            [:independent :supervised :experimentation :failed :instruction
             :observation :teaching :conversation]))))
 
+(deftest project-work-inverts-skill-and-tool-time
+  (let [skilled {:citizen/skills {:construction
+                                    (#'skills/record (skills/hours-ms 200) 0)}}
+        novice {:citizen/skills {:construction (#'skills/record 0 0)}}
+        expert {:citizen/skills {:construction
+                                   (#'skills/record (skills/hours-ms 500) 0)}}
+        finite-tool (assoc skilled :tools {:hammer (/ 1000 3600000)})]
+    (is (= 1000 (skills/project-work-ms {} :building 1000)))
+    (is (= 333 (skills/project-work-ms novice :building 1000)))
+    (is (= 1176 (skills/project-work-ms expert :building 1000)))
+    (is (= 1125 (skills/project-work-ms finite-tool :building 900)))
+    (is (= 1350 (skills/project-work-ms finite-tool :building 1100)))))
+
 (deftest activity-experience-is-variant-specific-hands-on-time
   (let [db (town/initial-town)
         db (d/db-with db

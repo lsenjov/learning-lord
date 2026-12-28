@@ -1,5 +1,8 @@
 (ns learning-lord.town.construction-test
   (:require [learning-lord.town.knowledge :as knowledge]
+            [learning-lord.town.instruction :as instruction]
+            [clojure.edn :as edn]
+            [learning-lord.town.equipment :as equipment]
             [clojure.test :refer [deftest is testing]]
             [datascript.core :as d]
             [learning-lord.town.construction :as construction]
@@ -541,3 +544,176 @@
                                                   (purse % :alice)))]
     (is (= {:planks 4} (needs (d/db-with (commission db) quarry))))
     (is (= {:planks 4, :stone 4} (needs (commission (d/db-with db quarry)))))))
+
+(defn- interruptible-bed
+  [time need]
+  (let [db (d/db-with
+             (stocked-carpenter (needs-bed))
+             (concat [{:town/id :town, :town/time-ms time}
+                      (merge {:citizen/id :thomas,
+                              :citizen/position [541.0 529.0],
+                              :citizen/hydration [900 time],
+                              :citizen/energy-deadline-ms (+ time 21600000)}
+                             need)]
+                     (for [id [:alice :hugh :joan :will :edith :robert :agnes]]
+                       {:citizen/id id, :citizen/wake-ms (+ time 86400000)})))]
+    (construction/commission db (citizen db :alice) time)))
+
+(defn- pending-work
+  [db]
+  (some #(when (= :woodworking (:skill %)) (:pending-ms %))
+        (town/skills db :thomas)))
+
+(deftest hunger-and-thirst-interrupt-only-the-work-performed
+  (doseq [need [{:citizen/energy-deadline-ms 180000}
+                {:citizen/hydration [305 0]}]]
+    (let [db (interruptible-bed 0 need)
+          working (town/advance db 120000)
+          start (get-in (citizen working :thomas)
+                        [:citizen/action :work-start-ms])
+          paused (town/advance working 60000)
+          left (:remaining-ms (order paused))
+          resumed (town/advance paused 1200000)
+          completed (town/advance resumed 7200000)]
+      (is (pos? start))
+      (is (= (- 180000 start) (pending-work paused)))
+      (is (= 7200000 (+ left (pending-work paused))))
+      (is (= 2 (planks paused)))
+      (is (= (:object (order db)) (:object (order resumed))))
+      (is (= :build-bed
+             (get-in (citizen resumed :thomas) [:citizen/action :kind])))
+      (is (if (:citizen/hydration need)
+            (> (first (:citizen/hydration (citizen resumed :thomas))) 305)
+            (> (:citizen/energy-deadline-ms (citizen resumed :thomas)) 180000)))
+      (is (nil? (order completed)))
+      (is (= 7200000 (pending-work completed)))
+      (is (d/entity completed [:place/id (:bed (order db))])))))
+
+(deftest sleeping-carpenter-resumes-saved-work-at-the-new-skill-level
+  (let [hour 3600000
+        db (interruptible-bed (* 15 hour) {})
+        asleep (town/advance db (+ hour 600000))
+        left (:remaining-ms (order asleep))
+        saved (d/init-db (map #(apply d/datom %)
+                           (edn/read-string (pr-str (mapv (juxt :e :a :v :tx)
+                                                      (d/datoms asleep
+                                                                :eavt)))))
+                         (d/schema asleep))
+        awake (town/advance saved (* 8 hour))
+        worker (citizen awake :thomas)
+        action (:citizen/action worker)
+        duration (- (:complete-ms action) (:work-start-ms action))]
+    (is (:citizen/wake-ms (citizen asleep :thomas)))
+    (is (< hour left (* 2 hour)))
+    (is (= (:object (order db)) (:object (order awake))))
+    (is (< 0 duration left))
+    (is (=
+          0
+          (get-in (purse asleep :thomas) [:household/receipts :commissions] 0)))
+    (is (nil? (order (town/advance awake duration))))))
+
+(deftest interrupted-and-cancelled-work-only-wears-the-tool-for-time-worked
+  (let [db (interruptible-bed 0 {})
+        db (d/db-with db
+                      [{:citizen/id :thomas,
+                        :citizen/inventory (assoc (:citizen/inventory
+                                                    (citizen db :thomas))
+                                             :axe 1)}])
+        equipped (equipment/equip db (citizen db :thomas) :axe)
+        working (town/advance equipped 120000)
+        practice (pending-work working)
+        thirsty (town/advance (town/make-thirsty working :thomas) 1)
+        resumed (town/advance thirsty 1200000)
+        cancelled
+          (town/advance (town/add-bed resumed :alice :gift [540.0 505.0]) 1)
+        wear (fn [db]
+               (- 100
+                  (:remaining
+                    (equipment/active db (citizen db :thomas) :axe))))]
+    (is (pos? practice))
+    (is (= (/ practice 3600000) (wear thirsty)))
+    (is (= (- 7200000 (Math/round (double (* practice 5/4))))
+           (:remaining-ms (order thirsty))))
+    (is (< practice (pending-work resumed)))
+    (is (= (/ (pending-work resumed) 3600000) (wear cancelled)))
+    (is (nil? (order cancelled)))
+    (is (= 2 (planks cancelled)))
+    (is (= 20000 (:household/coins (purse cancelled :alice))))))
+
+(deftest old-in-flight-work-keeps-its-already-priced-duration-across-breaks
+  (let [working (town/advance (interruptible-bed 0 {}) 120000)
+        action (dissoc (:citizen/action (citizen working :thomas))
+                 :work-start-ms)
+        old (d/db-with working [{:citizen/id :thomas, :citizen/action action}])
+        paused (town/advance (town/make-thirsty old :thomas) 1)
+        left (- (:complete-ms action) 120000)
+        resumed (town/advance paused 1200000)]
+    (is (= left (:remaining-ms (order paused))))
+    (is (= 7200000 (+ left (pending-work paused))))
+    (is (nil? (order (town/advance resumed left))))))
+
+(deftest thirst-before-a-future-order-does-not-stall-the-clock
+  (let [ready (interruptible-bed 0 {:citizen/hydration [300 100]})
+        ordered (d/db-with ready
+                           [{:household/id :alice,
+                             :household/bed-order (assoc (order ready)
+                                                    :ordered-ms 500)}])
+        later (town/advance ordered 1000)]
+    (is (= 1000 (town/time-ms later)))
+    (is (= (order ordered) (order later)))
+    (is (zero? (pending-work later)))))
+
+(deftest a-break-inside-a-tick-preserves-work-before-the-deadline
+  (let [ready (interruptible-bed 0 {:citizen/hydration [300 500]})
+        pos (#'construction/work-position ready :bed (:position (order ready)))
+        on-site (d/db-with ready [{:citizen/id :thomas, :citizen/position pos}])
+        whole (town/advance on-site 500)
+        split (-> on-site
+                  (town/advance 499)
+                  (town/advance 1))]
+    (is (= 500 (pending-work whole) (pending-work split)))
+    (is
+      (= 7199500 (:remaining-ms (order whole)) (:remaining-ms (order split))))))
+
+(deftest thirst-at-the-instant-of-starting-work-is-not-ignored
+  (let [ready (interruptible-bed 0 {})
+        worker (citizen ready :thomas)
+        known (:citizen/discovered-places worker)
+        action (assoc (construction/decision ready worker) :started-ms 0)]
+    (doseq [places [known (into {} (remove #(= :well (:kind (val %))) known))]]
+      (let [chosen (d/db-with ready
+                              [{:citizen/id :thomas,
+                                :citizen/action action,
+                                :citizen/discovered-places places}])
+            later (town/advance (town/make-thirsty chosen :thomas) 1000)]
+        (is (= :seeking-water (:citizen/activity (citizen later :thomas))))
+        (is (zero? (pending-work later)))))))
+
+(deftest resuming-work-precedes-household-chores
+  (let [db (interruptible-bed 0 {})
+        paused (d/db-with db
+                          [{:household/id :alice,
+                            :household/bed-order (assoc (order db)
+                                                   :remaining-ms 600000)}
+                           {:household/id :thomas,
+                            :household/jug? true,
+                            :household/water-ml 0}])
+        resumed (town/advance paused 1)]
+    (is (= :build-bed
+           (get-in (citizen resumed :thomas) [:citizen/action :kind])))))
+
+(deftest a-break-ends-the-apprentices-observation
+  (let [working (town/advance (interruptible-bed 0 {:citizen/hydration [305 7]})
+                              120000)
+        awake (d/db-with working
+                         [[:db/retract [:citizen/id :hugh] :citizen/wake-ms]])
+        observing (#'instruction/reserve
+                   awake
+                   (citizen awake :hugh)
+                   :carpentry
+                   120000
+                   {:mode :observation, :teacher :thomas, :duration 3600000})
+        stopped (town/advance observing 61000)
+        pupil (citizen stopped :hugh)]
+    (is (nil? (:study/session pupil)))
+    (is (= (/ 60007 4) (knowledge/pending pupil :carpentry)))))

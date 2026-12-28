@@ -533,6 +533,12 @@
             [:going-home
              (household/sleep-target town citizen time home-memory)])
           [:idle nil]))
+      (when (and (not thirsty?)
+                 (< time (energy-deadline town citizen))
+                 (knowledge/known? citizen :carpentry)
+                 (:remaining-ms (construction/assigned-order town citizen)))
+        (when-let [job (construction/decision town citizen)]
+          [(:activity job) job]))
       (when-let [target (household/stock-target
                           town
                           citizen
@@ -904,6 +910,16 @@
     (cond-> (min end (+ (bedtime time) day-ms))
       (< time thirst) (min thirst)
       (< time hunger) (min hunger))))
+
+(defn- construction-break
+  [town citizen action]
+  (when-let [start (:started-ms action)]
+    (if (and (= start (thirst-time citizen start))
+             (or (and (knowledge/known? citizen :water)
+                      (drink-target town citizen (:citizen/position citizen)))
+                 (exploration/target town citizen (:citizen/position citizen))))
+      start
+      (next-decision town citizen start Long/MAX_VALUE))))
 
 (defn move-towards
   ([town citizen destination time end]
@@ -1700,12 +1716,15 @@
                     :repair
                       (repairs/step town citizen action time end move-towards)
                     :farm (farm-step town citizen action time end)
-                    (:build-bed :build-object) (construction/step town
-                                                                  citizen
-                                                                  action
-                                                                  time
-                                                                  end
-                                                                  move-towards)
+                    (:build-bed :build-object)
+                      (construction/step
+                        town
+                        citizen
+                        action
+                        time
+                        end
+                        move-towards
+                        (construction-break town citizen action))
                     :household-stock
                       (if (= position (:position action))
                         [(if (or (:commission action)
@@ -2220,16 +2239,20 @@
                  [thirsty-water-ml (time-ms town)]]])))
 
 (defn- waiting-until
-  [start {:citizen/keys [wake-ms action foraging idle-until-ms activity]}]
+  [town start
+   {:citizen/keys [wake-ms action foraging idle-until-ms activity],
+    :as citizen}]
   (cond wake-ms wake-ms
-        action (case (:kind action)
-                 (:study :farm :craft :build-bed :build-object)
-                   (:complete-ms action start)
-                 :breakfast
-                   (if (<= (:arrival-ms action) (:serve-ms action) start)
-                     (:complete-ms action)
-                     start)
-                 start)
+        action
+          (case (:kind action)
+            (:build-bed :build-object)
+              (min (:complete-ms action start)
+                   (or (construction-break town citizen action) Long/MAX_VALUE))
+            (:study :farm :craft) (:complete-ms action start)
+            :breakfast (if (<= (:arrival-ms action) (:serve-ms action) start)
+                         (:complete-ms action)
+                         start)
+            start)
         foraging (let [[_ since] foraging]
                    (+ since (* (forage-batch since start) food/batch-ms)))
         (= :walking activity) start
@@ -2245,7 +2268,7 @@
                                (d/datoms town :aevt :household/bed-order))))
     (let [midnight (+ start (- day-ms (mod (civil-time-ms start) day-ms)))]
       (reduce (fn [limit citizen]
-                (let [until (waiting-until start citizen)]
+                (let [until (waiting-until town start citizen)]
                   (if (<= until start) (reduced start) (min limit until))))
         (conversation/deadline town
                                (conversation/active town)
