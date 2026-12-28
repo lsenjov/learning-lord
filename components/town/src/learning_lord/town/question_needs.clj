@@ -4,6 +4,7 @@
             [learning-lord.town.calendar :as calendar]
             [learning-lord.town.construction :as construction]
             [learning-lord.town.economy :as economy]
+            [learning-lord.town.food :as food]
             [learning-lord.town.goods :as goods]
             [learning-lord.town.household :as household]
             [learning-lord.town.questions :as questions]
@@ -74,6 +75,44 @@
     (cond shortage (+ held shortage)
           (and required (>= held required)) required)))
 
+(defn- material-forecast
+  [town citizen time]
+  (update (economy/material-needs town citizen time)
+          :fallback
+          select-keys
+          (keep attempted-purchase (questions/active citizen))))
+
+(defn shortfall
+  [town q time]
+  (let [citizen (:question/citizen q)
+        good (:question/good q)
+        {:keys [purpose commission]} (peek (:question/causes q))
+        stock (delay (household/planning-stock town citizen))]
+    (cond commission
+            (let [project (construction/assigned-order town citizen)]
+              (when (= commission (:object project))
+                (get (construction/materials-to-buy town citizen project time)
+                     good)))
+          (= :production purpose)
+            (let [forecast (material-forecast town citizen time)]
+              (when-let [target (production-target forecast q)]
+                (- target (get (:stock forecast) good 0))))
+          (= :food purpose)
+            (let [{:keys [kind quantity], item :good} (:citizen/action citizen)
+                  paid (if (= :collect kind)
+                         (* quantity (food/kcal-per-unit item))
+                         0)]
+              (long (Math/ceil
+                      (double (/ (- (household/food-needed town citizen) paid)
+                                 (food/kcal-per-unit good))))))
+          (and (= :clothing purpose)
+               (or (not (goods/clothing-due? (:citizen/clothing-until-ms
+                                               citizen)
+                                             time))
+                   (pos? (goods/clothing-count @stock))))
+            nil
+          :else (- (:question/target-stock q) (get @stock good 0)))))
+
 (defn- reassess
   [town citizen time stock forecast purchases q]
   (let [good (:question/good q)
@@ -117,10 +156,7 @@
     (when-let [active (seq (questions/active citizen))]
       (let [time (:town/time-ms (d/entity town [:town/id :town]))
             stock (household/stock town citizen)
-            forecast (delay (update (economy/material-needs town citizen time)
-                                    :fallback
-                                    select-keys
-                                    (keep attempted-purchase active)))
+            forecast (delay (material-forecast town citizen time))
             purchases (group-by :memory/good
                                 (filter #(= :buyer (:memory/role %))
                                   (experience/recent citizen time)))]

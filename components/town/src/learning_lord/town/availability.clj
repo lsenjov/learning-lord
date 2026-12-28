@@ -189,8 +189,10 @@
 (defn- observe
   [beliefs
    {:memory/keys [type role outcome partner originator good occurred-ms
-                  interaction fact negotiated offered learned-ms last-ask]}]
+                  interaction conversation fact negotiated offered learned-ms
+                  last-ask]}]
   (let [direct? (and (= type :trade) (= role :buyer))
+        answer? (= type :stock-answer)
         entry (:trade/entry interaction)
         sold-out? (if direct? (:sold-out? entry) (:sold-out? fact))
         kind (cond sold-out? :out-of-stock
@@ -199,14 +201,15 @@
                                  (or (pos? (or offered 0))
                                      (pos? (or negotiated 0)))
                                    :quote)
+                   answer? (if (pos? (:available fact)) :restock :out-of-stock)
                    (= type :report) (:kind fact))
-        seller (if direct?
-                 partner
-                 (if (= :seller (:role fact)) originator (:partner fact)))
+        seller (cond direct? partner
+                     (or answer? (= :seller (:role fact))) originator
+                     :else (:partner fact))
         observed (if (= :quote kind)
                    (or (:time-ms last-ask) (:quoted-ms fact) occurred-ms)
                    occurred-ms)
-        order [observed direct? (:db/id interaction)]
+        order [observed direct? (:db/id (or interaction conversation))]
         old (get-in beliefs [good seller])]
     (if (and seller
              (#{:deal :quote :out-of-stock :restock} kind)
@@ -222,6 +225,10 @@
             (:market? entry) (assoc :market? true)
             (not (:market? entry)) (dissoc :market?)
             positive? (dissoc :wait-until)
+            (and answer? (not positive?)) (assoc :wait-until
+                                            (or (:restock-ms fact)
+                                                (max (:wait-until old 0)
+                                                     (+ observed week-ms))))
             (and direct? (not positive?)) (assoc :wait-until
                                             (or (:restock-ms entry) ##Inf)))))
       beliefs)))
@@ -291,13 +298,16 @@
 
 (defn hear
   [town reports]
-  (reduce (fn [db {:memory/keys [citizen interaction], :as report}]
-            (if interaction
-              (record db
-                      (assoc report
-                        :memory/citizen (d/entity db citizen)
-                        :memory/interaction (d/entity db interaction)))
-              db))
+  (reduce
+    (fn [db {:memory/keys [citizen interaction conversation type], :as report}]
+      (if (or interaction (= :stock-answer type))
+        (record db
+                (cond-> (assoc report :memory/citizen (d/entity db citizen))
+                  interaction (assoc :memory/interaction
+                                (d/entity db interaction))
+                  conversation (assoc :memory/conversation
+                                 (d/entity db conversation))))
+        db))
     town
     reports))
 

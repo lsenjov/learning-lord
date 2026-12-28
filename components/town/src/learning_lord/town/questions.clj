@@ -279,7 +279,9 @@
            (case (:question/type q)
              :price (:coins turn)
              (:supplier :availability)
-               (and (or (= :deal (:kind turn))
+               (and (or (and (= :stock-answer (:kind turn))
+                             (pos? (:available turn)))
+                        (= :deal (:kind turn))
                         (= :restock (:kind turn))
                         (and (= :supplier (:question/type q))
                              (= :quote (:kind turn))))
@@ -332,7 +334,15 @@
 
 (defn reply
   [town turn time]
-  (cond (:question-id turn) (answer town turn time)
+  (cond (and (:question-id turn) (:wanted turn)) {:kind :stock-answer,
+                                                  :role :seller,
+                                                  :speaker (:recipient turn),
+                                                  :recipient (:speaker turn),
+                                                  :answer-to (:question-id
+                                                               turn),
+                                                  :good (:good turn),
+                                                  :wanted (:wanted turn)}
+        (:question-id turn) (answer town turn time)
         (and (:answer-to turn) (= :deal (:kind turn)) (not (:coins turn)))
           (let [q (d/entity town (:answer-to turn))
                 price (outstanding (:question/citizen q) :price (:good turn))]

@@ -107,7 +107,7 @@
                                   :b "retry"
                                   :cloth (inc now)
                                   :seller :out-of-stock
-                                  0 11
+                                  0 13
                                   false false)
         later-request (add-trade started
                                  :b "later"

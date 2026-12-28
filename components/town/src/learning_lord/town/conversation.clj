@@ -8,9 +8,11 @@
             [datascript.core :as d]
             [learning-lord.town.woodland :as woodland]
             [learning-lord.town.calendar :as calendar]
+            [learning-lord.town.economy :as economy]
             [learning-lord.town.availability :as availability]
             [learning-lord.town.household :as household]
             [learning-lord.town.navigation :as navigation]
+            [learning-lord.town.question-needs :as needs]
             [learning-lord.town.questions :as questions]
             [learning-lord.town.speech :as speech]
             [learning-lord.town.trade :as trade]
@@ -290,17 +292,68 @@
                                           (zipmap others (repeat time)))]])))
                      citizens))))
 
+(defn- supply-question
+  [town
+   {:keys [speaker recipient good question-id question-type excluding],
+    :as turn} time]
+  (let [buyer (d/entity town [:citizen/id speaker])
+        seller (d/entity town [:citizen/id recipient])
+        q (d/entity town question-id)]
+    (when (and (#{:supplier :availability} question-type)
+               (not= recipient excluding)
+               (= :open (:question/status q))
+               (trade/known-supplier? buyer seller good time)
+               (availability/seller-knows-good? seller good))
+      (when-let [n (needs/shortfall town q time)]
+        (when (pos? n) (assoc turn :wanted n))))))
+
+(defn- stock-answer
+  [town {:keys [speaker good wanted], :as turn} time]
+  (let [seller (d/entity town [:citizen/id speaker])
+        stock (:available (availability/sale-stock town seller good :choose nil)
+                          0)
+        estimate (when (zero? stock)
+                   (economy/restock-estimate town seller good time))]
+    (cond-> (assoc turn :available (min wanted stock))
+      estimate (assoc :restock-ms estimate))))
+
+(defn- enquiry-memory
+  [town {:keys [kind speaker recipient good wanted], :as turn} id time]
+  (let [listener (d/entity town [:citizen/id recipient])
+        eid (:db/id listener)
+        memory {:memory/citizen eid,
+                :memory/conversation id,
+                :memory/good good,
+                :memory/wanted wanted,
+                :memory/occurred-ms time,
+                :memory/learned-ms time,
+                :memory/trade-at [eid time]}]
+    (if (= kind :question)
+      (cond-> (assoc memory
+                :memory/type :enquiry
+                :memory/role :seller
+                :memory/partner speaker)
+        (not (availability/on-sale? town listener good)) (assoc :memory/outcome
+                                                           :out-of-stock))
+      (assoc memory
+        :memory/type :stock-answer
+        :memory/originator speaker
+        :memory/fact (select-keys turn [:available :restock-ms])))))
+
 (defn- recheck
   [town {:keys [kind speaker originator interaction answer-to], :as pending}
    time]
-  (if (and (= kind :restock) (= speaker originator))
-    (let [seller (d/entity town [:citizen/id speaker])]
-      (cond (some #(= interaction (:db/id %))
-                  (availability/current-restocks seller time))
-              (assoc pending :occurred-ms time)
-            answer-to {:kind :unknown, :speaker speaker, :answer-to answer-to}
-            :else (speech/acknowledgement speaker)))
-    pending))
+  (cond (= kind :question) (or (supply-question town pending time) pending)
+        (= kind :stock-answer) (stock-answer town pending time)
+        (and (= kind :restock) (= speaker originator))
+          (let [seller (d/entity town [:citizen/id speaker])]
+            (cond (some #(= interaction (:db/id %))
+                        (availability/current-restocks seller time))
+                    (assoc pending :occurred-ms time)
+                  answer-to
+                    {:kind :unknown, :speaker speaker, :answer-to answer-to}
+                  :else (speech/acknowledgement speaker)))
+        :else pending))
 
 (defn- complete
   [town record citizens time ending]
@@ -309,7 +362,10 @@
         pending (recheck town (:pending state) time)
         utterance
           (speech/utterance pending time (peek (:conversation/turns record)))
-        reports (speech/reports citizens utterance id time)
+        reports (if (and (#{:question :stock-answer} (:kind utterance))
+                         (:wanted utterance))
+                  [(enquiry-memory town utterance id time)]
+                  (speech/reports citizens utterance id time))
         names (into {} (map (juxt :db/id :citizen/id)) citizens)
         turn (assoc utterance
                :time-ms time

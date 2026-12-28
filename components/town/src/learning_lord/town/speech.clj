@@ -248,12 +248,36 @@
       (when (= kind :quote) ", but the trade fell through")
       ".")))
 
+(defn- restock-time
+  [time]
+  (let [minutes (quot (mod (calendar/civil-time-ms time) calendar/day-ms)
+                      60000)]
+    (format "%02d:%02d on Day %d"
+            (quot minutes 60)
+            (mod minutes 60)
+            (calendar/calendar-day time))))
+
+(defn- amount-text [good n] (str (number-text n) " " (goods good n)))
+
 (defn spoken
   [{:keys [kind speaker variant partner role good occurred-ms sold-out?],
     :as turn} time-ms]
   (cond
     (= :production-plan kind) (production-plan-text turn {:citizen/id speaker})
-    (= :question kind) (cond (:about turn) "How much did that cost?"
+    (= :stock-answer kind)
+      (cond (= (:available turn) (:wanted turn)) "I do."
+            (pos? (:available turn))
+              (str "I can offer " (number-text (:available turn)) ".")
+            :else (str "I've none to spare."
+                       (when-let [at (:restock-ms turn)]
+                         (str " I should have some around "
+                              (restock-time at)
+                              "."))))
+    (= :question kind) (cond (:wanted turn) (str "Do you have "
+                                                 (amount-text good
+                                                              (:wanted turn))
+                                                 " for sale?")
+                             (:about turn) "How much did that cost?"
                              (:excluding turn) (str "Who sells "
                                                     (goods good nil)
                                                     " besides "
@@ -409,8 +433,20 @@
 
 (defn learned
   [{:keys [kind speaker originator informant good occurred-ms], :as turn}]
-  (if (= :production-plan kind)
-    (production-plan-text turn {})
+  (case kind
+    :production-plan (production-plan-text turn {})
+    :question
+      (str (person speaker) " wanted " (amount-text good (:wanted turn)) ".")
+    :stock-answer
+      (str (person speaker)
+           " had " (cond (zero? (:available turn)) (str "no " (goods good nil))
+                         (= (:available turn) (:wanted turn))
+                           (str "at least "
+                                (amount-text good (:available turn)))
+                         :else (amount-text good (:available turn)))
+           " for sale."
+             (when-let [at (:restock-ms turn)]
+               (str " They expected more around " (restock-time at) ".")))
     (let [[buyer seller] (traders turn false)
           [amount price] (when (:coins turn) (terms turn))
           account

@@ -7,7 +7,8 @@
   [members time]
   (->> members
        (mapcat #(experience/recent % time))
-       (filter #(and (= :trade (:memory/type %)) (= :seller (:memory/role %))))
+       (filter #(and (#{:trade :enquiry} (:memory/type %))
+                     (= :seller (:memory/role %))))
        (reduce (fn [unique m]
                  (assoc unique
                    (or (:db/id (:memory/interaction m)) (:db/id m)) m))
@@ -15,7 +16,7 @@
        vals
        (group-by :memory/good)))
 
-(def ^:private request-key (juxt :memory/partner :memory/wanted))
+(def ^:private request-key :memory/partner)
 
 (defn- used-request?
   [members good key started time]
@@ -31,7 +32,7 @@
                           (d/rseek-datoms db :avet :memory/trade-at [id time])
                         :while (and (= a :memory/trade-at) (= id (first v)))
                         :let [m (d/entity db e)]
-                        :when (and (= :trade (:memory/type m))
+                        :when (and (#{:trade :enquiry} (:memory/type m))
                                    (= :seller (:memory/role m))
                                    (= good (:memory/good m))
                                    (or (= :accepted (:memory/outcome m))
@@ -46,7 +47,8 @@
 
 (defn- estimate
   [members time good memories started sold?]
-  (let [sales (filter #(and (= :accepted (:memory/outcome %))
+  (let [sales (filter #(and (= :trade (:memory/type %))
+                            (= :accepted (:memory/outcome %))
                             (not (:memory/clearance? %))
                             (pos? (:memory/purchased % 0)))
                 memories)
@@ -61,8 +63,8 @@
                    quantity
                    (> wanted base)
                    (:sold-out? (:trade/entry (:memory/interaction latest))))
-        ;; Asking another member for the same lot is one inquiry. Only a
-        ;; request after the latest sale can be evidence of a new shortage.
+        ;; Quantity changes from one buyer remain one need. A sale resets
+        ;; it.
         last-sale (reduce max
                     -1
                     (for [m memories

@@ -199,6 +199,16 @@
     (contains? goods good)
     (= profession (:profession contact))))
 
+(defn known-supplier?
+  [buyer seller good time]
+  (let [id (:citizen/id seller)
+        contact (get-in buyer [:citizen/trade-memory :people id])
+        profession (availability/supplier-profession good)]
+    (and profession
+         (not (same-household? buyer seller))
+         (or (supplier-lead? contact profession good)
+             (contains? (experience/supplier-reports buyer time good) id)))))
+
 (defn- supplier-rank
   [reports seller quote]
   (let [evidence (get @reports seller)]
