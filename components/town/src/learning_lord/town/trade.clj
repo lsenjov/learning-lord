@@ -536,6 +536,7 @@
             quote (assoc-in [:quotes [seller-id good]] quote)
             (and (:commission action) (#{:unaffordable :rejected} outcome))
               (assoc :plank-order-failed? true)
+            sale? (update :asked-on dissoc [seller-id good])
             (and quote (= :rejected outcome) (:final? final-quote))
               (-> (assoc-in [:expected :buy good]
                             {:coins (expected-price buyer :buy good),

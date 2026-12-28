@@ -1,6 +1,7 @@
 (ns learning-lord.town.economy-test
   (:require [clojure.test :refer [deftest is]]
             [datascript.core :as d]
+            [learning-lord.town.availability :as availability]
             [learning-lord.town.economy :as economy]
             [learning-lord.town.goods :as goods]
             [learning-lord.town.interface :as town]
@@ -43,7 +44,7 @@
     (is (= (- 10000 (:coins deal))
            (:household/coins (household result :alice))))
     (is (= (/ (:coins deal) 400) (trade/remembered-price buyer :buy :flax)))
-    (is (= 1 (get-in buyer [:citizen/trade-memory :asked-on [:joan :flax]])))
+    (is (availability/eligible? buyer :joan :flax 61000 true))
     (is (= 200 (:flax (:citizen/inventory buyer))))
     (is (= :crafting (:citizen/activity buyer)))
     (is (pos? (:thread (:citizen/inventory (citizen after-work :alice)) 0)))))

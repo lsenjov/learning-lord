@@ -221,6 +221,29 @@
     (is (= 10000 (coins result :farmer) (coins result :weaver)))
     (is (= {:flax 1000} (:citizen/inventory (citizen result :farmer))))))
 
+(deftest a-successful-partial-sale-allows-another-purchase-the-same-day
+  (let [db (d/db-with (fixture)
+                      [{:citizen/id :weaver,
+                        :citizen/inventory {:roots 24500}}])
+        first-sale (haggle db 140)
+        buyer (citizen first-sale :weaver)
+        unloaded (d/db-with first-sale
+                            [{:citizen/id :weaver,
+                              :citizen/inventory
+                                (dissoc (:citizen/inventory buyer) :roots)}])
+        action
+          (trade/decision unloaded (citizen unloaded :weaver) 60000 :flax 500)
+        second-sale (haggle unloaded action 140 60000 nil)]
+    (is (= [[:accepted 500] [:accepted 500]]
+           (mapv (juxt :outcome :quantity) (trade/ledger second-sale))))
+    (is (= 1000 (:flax (:citizen/inventory (citizen second-sale :weaver)))))))
+
+(deftest failed-trades-keep-the-same-day-purchase-restriction
+  (let [result (haggle (fixture) 18)
+        buyer (citizen result :weaver)]
+    (is (= :rejected (:outcome (first (trade/ledger result)))))
+    (is (not (availability/eligible? buyer :farmer :flax 60000 true)))))
+
 (deftest food-reserve
   (let [seller {:citizen/profession :farmer,
                 :citizen/inventory {:roots 4800, :potatoes 1250}}]
