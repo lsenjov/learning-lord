@@ -95,16 +95,32 @@
   [fixture]
   (if (= :mine (:place/kind fixture)) (/ 4000 (:place/yield fixture 4000)) 1))
 
+(defn- known-stock
+  [citizen id quantity]
+  (get (:citizen/resource-memory citizen)
+       id
+       {:stock quantity, :yield quantity}))
+
 (defn rank
   "Ranks a reachable resource place using only the citizen's remembered estimate."
   [citizen fixture time quantity distance]
-  (let [memory (get (:citizen/resource-memory citizen)
-                    (:id fixture)
-                    {:stock quantity, :yield quantity})]
+  (let [memory (known-stock citizen (:id fixture) quantity)]
     (let [available (stock-at memory time)]
       (when (>= available quantity)
         (+ (/ quantity (max 1 (:yield memory 1)))
            (/ (max 0 distance) 100.0))))))
+
+(defn forecast-use
+  "Reserve a planned batch against the worker's last observation."
+  [town citizen id time quantity]
+  (let [known (known-stock citizen id quantity)
+        left (- (stock-at known time) quantity)]
+    (d/db-with town
+               [[:db/add (:db/id citizen) :citizen/resource-memory
+                 (assoc (:citizen/resource-memory citizen)
+                   id (assoc known
+                        :stock left
+                        :time-ms time))]])))
 
 (defn visit
   "Debits actual stock, recording the observation time in the fixture."

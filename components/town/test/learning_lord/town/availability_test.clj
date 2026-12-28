@@ -114,6 +114,17 @@
     (is (< 60001 (:restock-ms (first (trade/ledger after)))))
     (is (nil? (shop after 60002 :cloth)))))
 
+(deftest a-buyer-can-retry-after-the-seller-spins-and-weaves
+  (let [db (d/db-with (town)
+                      [{:citizen/id :alice,
+                        :citizen/inventory {:flax 400},
+                        :citizen/demand-sales-started {:thread 0, :cloth 0}}])
+        after (ask db 1 economy/restock-estimate)
+        {:keys [time-ms restock-ms]} (first (trade/ledger after))]
+    (is (= (+ time-ms (* 3 3600000)) restock-ms))
+    (is (nil? (shop after (+ time-ms (* 4 3600000)) :cloth)))
+    (is (= :alice (:seller (shop (wake after) day :cloth))))))
+
 (defn- tell
   [db seller listener good time]
   (let [people [(person db seller) (person db listener)]

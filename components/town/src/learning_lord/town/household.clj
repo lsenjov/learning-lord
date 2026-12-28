@@ -1080,7 +1080,7 @@
     [source target kcal-needed space]
     food/edible))
 
-(defn food-space-after-unloading
+(defn pack-after-unloading
   [town citizen]
   (if-let [action (unload-food town citizen)]
     (let [store (some #(when (= (:place/id %) (:chest action)) %)
@@ -1090,8 +1090,12 @@
                               :deposit
                               (- (pack-kcal citizen) food/meal-kcal)
                               (storage-space store :roots))]
-      (goods/fits pack :pack :roots))
-    (goods/pack-space citizen :roots)))
+      pack)
+    (:citizen/inventory citizen {})))
+
+(defn food-space-after-unloading
+  [town citizen]
+  (goods/fits (pack-after-unloading town citizen) :pack :roots))
 
 (defn collect-breakfast
   [town citizen {:keys [chest withdraw]}]

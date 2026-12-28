@@ -798,6 +798,150 @@
               :production-target good))))
       options)))
 
+(defn- batch-work-hours
+  [good station]
+  (let [{:keys [hours workstation]} (production/recipes good)
+        kind (:place/kind station)]
+    (* hours
+       (cond (and station (= kind (industry/upgrades workstation))) 3/4
+             (resources/kinds kind) (resources/work-rate station)
+             :else 1))))
+
+(defn- batch-finish
+  [town citizen good station time]
+  (let [active (batch-work-hours good station)
+        [town adjusted]
+          (if (and (#{:weaver :tailor :shoemaker :chandler :ropemaker
+                      :blacksmith}
+                    (:profession (production/recipes good)))
+                   (>= (:town/expansion (d/entity town [:town/id :town]) 0) 3))
+            (benefits/illuminate town citizen time active)
+            [town active])
+        duration (skills/good-hours citizen good adjusted)]
+    [(tools/work town citizen (skills/recipe-skill good) duration)
+     (+ time (skills/hours-ms duration))]))
+
+(defn- use-work-supplies
+  [town citizen good elapsed]
+  (let [{:keys [requires water-ml], :as recipe} (production/recipes good)
+        purse (when water-ml (household/purse town citizen))]
+    (cond-> town
+      requires (equipment/wear citizen
+                               requires
+                               (if (= good :net-fishing) (/ elapsed 3600000) 1))
+      water-ml (d/db-with [[:db/add (:db/id purse) :household/production-water
+                            (- (:household/production-water purse) water-ml)]])
+      (or requires water-ml) (household/observe-work-supplies citizen recipe))))
+
+(defn- forecast-water
+  [town citizen good time]
+  (if-let [required (:water-ml (production/recipes good))]
+    (let [held (:household/production-water (household/known-purse town citizen)
+                                            0)
+          missing (- required held)
+          load (when (pos? missing) (:load (collect-water town citizen)))]
+      (when (or (not (pos? missing)) load)
+        (let [trips (if load (inc (quot (dec missing) load)) 0)
+              supply
+                (min (+ held (* trips (or load 0)))
+                     (household/production-water-capacity town citizen false))]
+          (when (>= supply required)
+            [(d/db-with town
+                        [[:db/add (:db/id (household/purse town citizen))
+                          :household/production-water supply]])
+             (+ time (* water/jug-ms trips))]))))
+    [town time]))
+
+(defn- forecast-pack
+  [town citizen good]
+  (let [load (fn [pack]
+               (let [loaded (merge-with +
+                                        pack
+                                        (production/missing-inputs good pack))]
+                 (when (and (<= (goods/weight loaded) (goods/capacity :pack))
+                            (batch-fits? {:citizen/inventory loaded} good))
+                   (merge-with - loaded (:inputs (production/recipes good))))))]
+    (or (load (:citizen/inventory citizen {}))
+        (load (household/pack-after-unloading town citizen)))))
+
+(defn- forecast-batch
+  [town citizen good time]
+  (let [{:keys [workstation passive-hours quantity]} (production/recipes good)
+        site (if workstation
+               (workstation-job town citizen good :crafting true time)
+               (craft-site town citizen good))
+        station (when-let [id (:workstation site)]
+                  (d/entity town [:place/id id]))
+        pack (when site (forecast-pack town citizen good))]
+    (when-let [[db ready] (and pack (forecast-water town citizen good time))]
+      ;; Later batches must see wear and consumption without spending real
+      ;; stock.
+      (let [start (max (:place/released-ms station 0) ready)
+            db (d/db-with db
+                          [{:db/id (:db/id citizen),
+                            :citizen/position (:position site),
+                            :citizen/inventory pack}])
+            worker (d/entity db (:db/id citizen))
+            [after stop] (batch-finish db worker good station start)]
+        [(cond-> (use-work-supplies after worker good (- stop start))
+           (= :sheep-pen workstation) (#(first
+                                          (flock/work % station start good)))
+           (resources/kinds workstation) (resources/forecast-use citizen
+                                                                 (:workstation
+                                                                   site)
+                                                                 start
+                                                                 quantity))
+         (+ stop (skills/hours-ms (or passive-hours 0)))]))))
+
+(defn- forecast-output
+  [context carry recipe]
+  (reduce-kv (fn [[stock carry] good quantity]
+               (let [[carry n] ((:forecast context) carry good quantity)]
+                 [(update stock good (fnil + 0) n) carry]))
+             [{} carry]
+             (production/outputs recipe)))
+
+(defn- self-supplied-batch
+  [town citizen target time context worker]
+  (let [action (:citizen/action citizen)
+        underway? (and (= :craft (:kind action)) (:complete-ms action))
+        held (household/stock town citizen)
+        [incoming carry] (when underway?
+                           (forecast-output context {} (:good action)))
+        start (if underway?
+                (+ (max time (:complete-ms action))
+                   (skills/hours-ms
+                     (:passive-hours (production/recipes (:good action)) 0)))
+                time)]
+    (loop [db town
+           held held
+           incoming incoming
+           carry (or carry {})
+           at start]
+      (let [stock (merge-with + held incoming)
+            db (if (seq incoming)
+                 (let [pack (:citizen/inventory (d/entity db (:db/id citizen))
+                                                {})]
+                   (d/db-with db
+                              [[:db/add (:db/id citizen) :citizen/inventory
+                                (merge-with + pack incoming)]]))
+                 db)
+            person (d/entity db (:db/id citizen))
+            usable (production/input-stock context target stock)
+            {:keys [good missing]} (production/next-job worker target usable)
+            recipe (cond (empty? missing) good
+                         (and (:firewood missing)
+                              (knowledge/known? person :gather-firewood))
+                           :gather-firewood)]
+        (when (and recipe (pos? ((:share context) (production/output recipe))))
+          (when-let [[after finish] (forecast-batch db person recipe at)]
+            (if (= target recipe)
+              [finish citizen target (:quantity (production/recipes target))]
+              (let [remaining
+                      (merge-with - stock (:inputs (production/recipes recipe)))
+                    [output carry] (forecast-output context carry recipe)]
+                (recur after remaining output carry finish)))))))))
+
 (defn- intended-batch
   [town citizen good time]
   (when (knowledge/known? citizen good)
@@ -822,22 +966,20 @@
               (skills/farm-ms citizen :harvest)) citizen good yield]))
       (let [context (production-context town citizen time)
             timber? (= :woodcutter (:profession (production/recipes good)))
-            target (if timber?
-                     (:production-target
-                       (woodcutter-job town citizen context time))
-                     (first (:ranked (workshop-options town citizen context))))]
-        (when (and (= target good)
-                   (or timber?
-                       (empty? (production/missing-inputs
-                                 good
-                                 (production/input-stock context
-                                                         good
-                                                         (:tomorrow context)))))
-                   (empty? (production/missing-inputs
-                             good
-                             (household/stock town citizen))))
-          [(+ time (skills/hours-ms (production/good-hours citizen good)))
-           citizen good (:quantity (production/recipes good))])))))
+            {:keys [worker ranked]} (when-not timber?
+                                      (workshop-options town citizen context))
+            action (:citizen/action citizen)
+            target (cond (= :craft (:kind action)) (:production-target action)
+                         timber? (:production-target
+                                   (woodcutter-job town citizen context time))
+                         :else (first ranked))]
+        (when (= target good)
+          (self-supplied-batch town
+                               citizen
+                               good
+                               time
+                               context
+                               (or worker citizen)))))))
 
 (defn- first-surplus
   [town seller good batches]
@@ -866,6 +1008,7 @@
   [town seller good time]
   (when (seq (production/methods-by-good good))
     (let [members [seller]
+          action (:citizen/action seller)
           batches (if (farming/yields good)
                     (farming/expected-harvests town members time)
                     (for [{:keys [kind complete-ms], recipe :good}
@@ -883,7 +1026,9 @@
         good
         (concat batches
                 (filter #(= good (nth % 2)) (supply/passive-output town seller))
-                (when-not (= :craft (:kind (:citizen/action seller)))
+                (when (or (not= :craft (:kind action))
+                          (and (= good (:production-target action))
+                               (not= good (:good action))))
                   (when-let [intended (intended-batch town seller good time)]
                     [intended])))))))
 
@@ -1370,33 +1515,13 @@
         [town
          (min end (:place/released-ms (d/entity town [:place/id workstation])))]
       :else
-        (let [{:keys [inputs hours]} (production/recipes good)
+        (let [{:keys [inputs]} (production/recipes good)
               [stock basis cost] (production/commit-inputs
                                    inventory
                                    costs
                                    (prices citizen :buy (keys inputs))
                                    good)
-              rate (cond (and station
-                              (= (:place/kind station)
-                                 (industry/upgrades
-                                   (:workstation (production/recipes good)))))
-                           3/4
-                         (resources/kinds (:place/kind station))
-                           (resources/work-rate station)
-                         :else 1)
-              active (* rate hours)
-              [town adjusted] (if (and (#{:weaver :tailor :shoemaker :chandler
-                                          :ropemaker :blacksmith}
-                                        (:profession (production/recipes good)))
-                                       (>= (:town/expansion
-                                             (d/entity town [:town/id :town])
-                                             0)
-                                           3))
-                                (benefits/illuminate town citizen time active)
-                                [town active])
-              duration (skills/good-hours citizen good adjusted)
-              town (tools/work town citizen (skills/recipe-skill good) duration)
-              finish (+ time (skills/hours-ms duration))]
+              [town finish] (batch-finish town citizen good station time)]
           [(d/db-with
              (cond->
                (sales/record-start town citizen (production/output good) time)
@@ -1407,21 +1532,9 @@
                                   {:id workstation}
                                   time
                                   (:quantity (production/recipes good)))
-               (:requires (production/recipes good))
-                 (equipment/wear
-                   citizen
-                   (:requires (production/recipes good))
-                   (if (= good :net-fishing) (/ (- finish time) 3600000) 1))
-               (:water-ml (production/recipes good))
-                 (d/db-with [[:db/add (:db/id (household/purse town citizen))
-                              :household/production-water
-                              (- (:household/production-water
-                                   (household/purse town citizen))
-                                 (:water-ml (production/recipes good)))]])
                (or (:water-ml (production/recipes good))
                    (:requires (production/recipes good)))
-                 (household/observe-work-supplies citizen
-                                                  (production/recipes good))
+                 (use-work-supplies citizen good (- finish time))
                (= :forest (:workstation (production/recipes good)))
                  (woodland/begin citizen
                                  (d/entity town [:place/id workstation]))
