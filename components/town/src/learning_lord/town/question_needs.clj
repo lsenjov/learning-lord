@@ -2,7 +2,8 @@
   (:require [clojure.string :as str]
             [datascript.core :as d]
             [learning-lord.town.calendar :as calendar]
-            [learning-lord.town.advance :as advance]
+            [learning-lord.town.supply :as supply]
+            [learning-lord.town.commitments :as plans]
             [learning-lord.town.construction :as construction]
             [learning-lord.town.economy :as economy]
             [learning-lord.town.food :as food]
@@ -83,15 +84,23 @@
           select-keys
           (keep attempted-purchase (questions/active citizen))))
 
+(defn- clothing-question?
+  [purpose good]
+  ;; Earlier purchases of alternative garments were recorded as ordinary
+  ;; purchases.
+  (or (= purpose :clothing) (and (= purpose :purchase) (goods/garment? good))))
+
+(defn- clothing-goal?
+  [citizen time]
+  (or (goods/clothing-due? (:citizen/clothing-until-ms citizen) time)
+      (plans/expecting citizen :garment time)))
+
 (defn shortfall
   [town q time]
   (let [citizen (:question/citizen q)
         good (:question/good q)
         {:keys [purpose commission]} (peek (:question/causes q))
-        stock (delay (update (household/planning-stock town citizen)
-                             good
-                             (fnil + 0)
-                             (advance/expected town citizen good)))]
+        stock (delay (supply/planned-stock town citizen))]
     (cond commission
             (let [project (construction/assigned-order town citizen)]
               (when (= commission (:object project))
@@ -109,11 +118,9 @@
               (long (Math/ceil
                       (double (/ (- (household/food-needed town citizen) paid)
                                  (food/kcal-per-unit good))))))
-          (and (= :clothing purpose)
-               (or (not (goods/clothing-due? (:citizen/clothing-until-ms
-                                               citizen)
-                                             time))
-                   (pos? (goods/clothing-count @stock))))
+          (and (clothing-question? purpose good)
+               (not (and (clothing-goal? citizen time)
+                         (supply/clothing-needed? citizen time @stock))))
             nil
           :else (- (:question/target-stock q) (get @stock good 0)))))
 
@@ -146,9 +153,9 @@
                      0))
             (>= held target))
           (and (= :food purpose) (zero? (household/food-needed town citizen)))
-          (and (= :clothing purpose)
-               (not (goods/clothing-due? (:citizen/clothing-until-ms citizen)
-                                         time))))
+          (and (clothing-question? purpose good)
+               (or (pos? (goods/clothing-count stock))
+                   (not (clothing-goal? citizen time)))))
         (questions/close q :resolved time "The household has met this need.")
       :else (cond-> (evidence citizen time purchases q)
               (not= target (:question/target-stock q))

@@ -360,14 +360,26 @@
                  (some (fn [[input n]] (fetch town citizen input n)) needed)
                  (craft-action town citizen good))})))
 
+(defn- domestic-step
+  [town citizen time target quantity offer context]
+  (when (or (not (goods/garment? target))
+            (supply/clothing-needed? citizen time (:tomorrow context)))
+    (domestic/plan town
+                   citizen
+                   target
+                   quantity
+                   #(craft-action town citizen %)
+                   offer
+                   context)))
+
 (defn- choose-domestic
   [town citizen time target quantity offer]
-  (let [{:keys [step cost hours]} (domestic/plan
+  (let [{:keys [step cost hours]} (domestic-step
                                     town
                                     citizen
+                                    time
                                     target
                                     quantity
-                                    #(craft-action town citizen %)
                                     offer
                                     (demand/context town citizen time))
         {:keys [kind action good]} step]
@@ -1178,7 +1190,7 @@
 
 (def garments goods/garments)
 
-(defn- clothing-options
+(defn clothing-options
   [town citizen]
   (let [owned (household/stock town citizen)
         days #(second (equipment/life %))]
@@ -1196,16 +1208,20 @@
                    (>= (:town/expansion (d/entity town [:town/id :town]) 0) 3))
         garments))))
 
+(defn clothing-choice
+  [town citizen time]
+  (some #(domestic-choice town citizen time % 1)
+        (clothing-options town citizen)))
+
 (defn clothing-action
   [town citizen time]
   (when (goods/clothing-due? (:citizen/clothing-until-ms citizen) time)
-    (some (fn [good]
-            (if (pos? (get (:citizen/inventory citizen) good 0))
-              {:kind :dress, :good good, :activity :dressing}
-              (or (fetch town citizen good 1)
-                  (when (plans/available? citizen good time)
-                    (domestic-action town citizen time good 1)))))
-          (clothing-options town citizen))))
+    (or (some (fn [good]
+                (if (pos? (get (:citizen/inventory citizen) good 0))
+                  {:kind :dress, :good good, :activity :dressing}
+                  (fetch town citizen good 1)))
+              (clothing-options town citizen))
+        (:action (clothing-choice town citizen time)))))
 
 (defn- useful-tool?
   [citizen good]
@@ -1304,12 +1320,7 @@
        (when (and farm (not= :sow (:job farm))) farm)
        (ware-action town citizen time)
        (improvement town citizen time)
-       (let [seek-clothes? (when (goods/clothing-due?
-                                   (:citizen/clothing-until-ms citizen)
-                                   time)
-                             (let [{:keys [needs tomorrow]}
-                                     (demand/context town citizen time)]
-                               (> (:garment needs) (get tomorrow :garment 0))))
+       (let [seek-clothes? (supply/seek-clothing? town citizen time)
              job (or (when (knowledge/known? citizen :carpentry)
                        (construction/material-purchase town
                                                        citizen
@@ -1337,7 +1348,8 @@
 
 (defn- domestic-target
   [context {:keys [domestic responsibility domestic-quantity]}]
-  (let [goal (or domestic responsibility)]
+  (let [goal
+          (if (goods/garment? domestic) :garment (or domestic responsibility))]
     (min domestic-quantity
          (get-in context [:needs goal] (if domestic domestic-quantity 0)))))
 
@@ -1349,11 +1361,11 @@
                 (if (and (= :trade (:kind action)) (= item good))
                   (assoc action :wanted n)
                   (purchase town citizen time item n)))]
-    (:step (domestic/plan town
+    (:step (domestic-step town
                           citizen
+                          time
                           (or domestic responsibility)
                           target
-                          #(craft-action town citizen %)
                           offer
                           context))))
 

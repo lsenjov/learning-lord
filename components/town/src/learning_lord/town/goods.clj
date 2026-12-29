@@ -24,6 +24,7 @@
        (if (contains? costs good) (update costs good - cost) costs) cost])))
 
 (def garments [:garment :woollen-garment :reinforced-garment])
+(def garment? (set garments))
 (defn clothing-count [stock] (reduce + (map #(get stock % 0) garments)))
 (defn units
   [stock goal]

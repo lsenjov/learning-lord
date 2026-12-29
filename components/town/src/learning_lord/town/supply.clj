@@ -1,5 +1,8 @@
 (ns learning-lord.town.supply
-  (:require [datascript.core :as d]
+  (:require [learning-lord.town.commitments :as plans]
+            [learning-lord.town.goods :as goods]
+            [learning-lord.town.requirement :as requirement]
+            [datascript.core :as d]
             [learning-lord.town.advance :as advance]
             [learning-lord.town.calendar :as calendar]
             [learning-lord.town.farming :as farming]
@@ -44,19 +47,31 @@
         [output n] (production/outputs good)]
     [ready-ms citizen output n]))
 
+(defn- with-orders
+  [town citizen stock]
+  (reduce (fn [s o] (update s (:good o) (fnil + 0) (advance/anticipated o)))
+    stock
+    (advance/pending town citizen)))
+
+(defn planned-stock
+  [town citizen]
+  (with-orders town citizen (household/planning-stock town citizen)))
+
+(defn clothing-needed?
+  [citizen time stock]
+  (and (plans/available? citizen :garment time)
+       (pos? (requirement/shortfall :clothing 1 stock))))
+
+(defn seek-clothing?
+  [town citizen time]
+  (and (goods/clothing-due? (:citizen/clothing-until-ms citizen) time)
+       (clothing-needed? citizen time (planned-stock town citizen))))
+
 (defn forecast
   "Forecast the citizen's carried, stored, and committed supply."
   [town citizen time]
   (let [members [citizen]
-        stock (merge-with
-                +
-                (:citizen/inventory citizen {})
-                (household/known-storage-total town citizen :chest/inventory))
-        anticipated (reduce
-                      (fn [s o]
-                        (update s (:good o) (fnil + 0) (advance/anticipated o)))
-                      stock
-                      (advance/pending town citizen))
+        anticipated (with-orders town citizen (household/stock town citizen))
         incoming (concat (deliveries members time)
                          (passive-output town citizen)
                          (farming/expected-harvests town members time))]

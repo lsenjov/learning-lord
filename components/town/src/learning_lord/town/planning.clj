@@ -1,5 +1,6 @@
 (ns learning-lord.town.planning
-  (:require [learning-lord.town.industry :as industry]
+  (:require [learning-lord.town.supply :as supply]
+            [learning-lord.town.industry :as industry]
             [learning-lord.town.equipment :as equipment]
             [learning-lord.town.exploration :as exploration]
             [learning-lord.town.calendar :as calendar]
@@ -45,21 +46,15 @@
                :progress (str (- target missing) " of " target " kcal"),
                :target target}))))
 
-(defn- needs-clothes?
-  [person time]
-  (and (goods/clothing-due? (:citizen/clothing-until-ms person) time)
-       (zero? (goods/clothing-count (:citizen/inventory person)))))
-
 (defn- supplies
   [town person time]
   (let [members (household/member-count town person)
         stored (household/known-storage-total town person :chest/inventory)
-        clothing? (needs-clothes? person time)
         material-questions (->> (questions/active person)
                                 (filter plans/production-question?)
                                 (group-by :question/good)
                                 (sort-by key))]
-    (concat (when (and clothing? (< (goods/clothing-count stored) 1))
+    (concat (when (supply/seek-clothing? town person time)
               [{:goal :garment,
                 :task :clothing,
                 :requester (:citizen/id person),
@@ -126,29 +121,44 @@
           needed (- target (goods/units stored goal))]
       (when (pos? needed)
         (let [requester? (= (:requester spec) (:citizen/id person))
-              held (get (:citizen/inventory person) goal 0)]
+              pack (:citizen/inventory person)
+              held (goods/units pack goal)]
           (cond (and (pos? held)
                      (if (= mode :bid)
                        (and (not requester?) (>= held needed))
                        (or (not requester?)
                            (zero? (goods/pack-space person goal)))))
-                  (when-let [delivery
-                               (household/delivery town person goal needed)]
-                    {:action delivery})
+                  (some (fn [item]
+                          (when (pos? (get pack item 0))
+                            (when-let [delivery (household/delivery town
+                                                                    person
+                                                                    item
+                                                                    needed)]
+                              {:action delivery})))
+                        (if (= :clothing task) goods/garments [goal]))
+                (= :clothing task) (economy/clothing-choice town person time)
                 :else
                   (economy/domestic-choice town person time goal target)))))))
+
+(defn- awaiting-clothing?
+  [town person task]
+  (and (= :clothing task)
+       (zero? (goods/clothing-count (household/stock town person)))
+       (pos? (goods/clothing-count (supply/planned-stock town person)))))
 
 (defn work
   [town person time]
   (when (seq (:memory/_expecting person))
     (some (fn [plan]
             (let [{:keys [task goal], :as spec} (:commitment/spec plan)]
-              (when (and task (pos? (:target spec)))
+              (when (and task
+                         (pos? (:target spec))
+                         (not (awaiting-clothing? town person task)))
                 (if-let [action (:action
                                   (supply-choice town person spec time :work))]
                   (cond-> (assoc action :responsibility goal)
                     (= task :material) (dissoc :domestic)
-                    (not= task :material) (assoc :domestic goal))
+                    (= task :ware) (assoc :domestic goal))
                   (when-not (household/at-home? town person)
                     (when-let [home (household/home-point town person)]
                       (when (navigation/route (household/room-geometry town)
@@ -401,13 +411,17 @@
                                      (food-route town citizen time))
                          "I couldn't find a way to bring home more food.")
         (and task
+             (not (awaiting-clothing? town citizen task))
              (not (supply-choice town citizen spec time :work))
-             (not (economy/waiting-for-station?
-                    town
-                    citizen
-                    time
-                    goal
-                    (if (= task :ware) 1 (:target spec)))))
+             (not-any? #(economy/waiting-for-station?
+                          town
+                          citizen
+                          time
+                          %
+                          (if (= task :ware) 1 (:target spec)))
+                       (if (= :clothing task)
+                         (economy/clothing-options town citizen)
+                         [goal])))
           (str "I couldn't "
                (:intent spec)
                ". I ran out of ways to get what we need.")))

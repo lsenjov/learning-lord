@@ -1,7 +1,8 @@
 (ns learning-lord.town.trade-experience
   "Firsthand trade accounts and reports share the original interaction.
   Citizens choose suppliers from their own recent memories."
-  (:require [learning-lord.town.availability :as availability]
+  (:require [learning-lord.town.goods :as goods]
+            [learning-lord.town.availability :as availability]
             [datascript.core :as d]
             [learning-lord.town.calendar :as calendar]
             [learning-lord.town.food :as food]
@@ -16,7 +17,7 @@
   [{:keys [good plan commission domestic responsibility]}]
   (cond commission :commission
         (or plan (and responsibility (not domestic))) :production
-        (= (or domestic good) :garment) :clothing
+        (goods/garment? (or domestic good)) :clothing
         (pos? (food/kcal-per-unit good)) :food
         :else :purchase))
 

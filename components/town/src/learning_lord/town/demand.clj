@@ -1,5 +1,7 @@
 (ns learning-lord.town.demand
-  (:require [learning-lord.town.advance :as advance]
+  (:require [learning-lord.town.commitments :as plans]
+            [learning-lord.town.requirement :as requirement]
+            [learning-lord.town.advance :as advance]
             [learning-lord.town.calendar :as calendar]
             [learning-lord.town.construction :as construction]
             [learning-lord.town.demand-sales :as sales]
@@ -89,9 +91,14 @@
                                       (advance/outstanding order)))
                       {}
                       (advance/active town citizen))
-        alternatives (- (goods/clothing-count tomorrow)
-                        (get tomorrow :garment 0))
-        needs (update needs :garment #(max 0 (- % alternatives)))
+        ;; Production compares this target with plain garments separately.
+        needs (update needs
+                      :garment
+                      #(if (plans/available? citizen :garment time)
+                         (requirement/shortfall :clothing
+                                                %
+                                                (dissoc tomorrow :garment))
+                         0))
         rule (tax/effective town citizen :socage)]
     (merge supply
            requirements
