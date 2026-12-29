@@ -26,9 +26,6 @@
 (def garments [:garment :woollen-garment :reinforced-garment])
 (def garment? (set garments))
 (defn clothing-count [stock] (reduce + (map #(get stock % 0) garments)))
-(defn units
-  [stock goal]
-  (if (= goal :garment) (clothing-count stock) (get stock goal 0)))
 
 (def garment-life-ms (* 20 24 60 60 1000))
 

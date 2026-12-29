@@ -11,7 +11,15 @@
             [learning-lord.town.interface :as town]
             [learning-lord.town.planning :as planning]
             [learning-lord.town.question-needs :as needs]
-            [learning-lord.town.questions :as questions]))
+            [learning-lord.town.questions :as questions]
+            [learning-lord.town.requirement :as requirement]))
+
+(deftest the-purpose-determines-which-goods-count
+  (let [stock {:potatoes 750, :berries 1000, :woollen-garment 1}]
+    (is (= 100 (requirement/shortfall :food 1200 stock)))
+    (is (= 450 (requirement/shortfall :potatoes 1200 stock)))
+    (is (zero? (requirement/shortfall :clothing 1 stock)))
+    (is (= 1 (requirement/shortfall :garment 1 stock)))))
 
 (defn- person [db id] (d/entity db [:citizen/id id]))
 (defn- alice [db] (person db :alice))
@@ -110,13 +118,20 @@
         carried (d/db-with checked
                            [{:citizen/id :alice,
                              :citizen/clothing-until-ms 99999999,
-                             :citizen/inventory {:reinforced-garment 1}}])]
+                             :citizen/inventory {:reinforced-garment 1}}])
+        job (planning/work carried (alice carried) 10)
+        started
+          (-> (planning/start carried (alice carried) (:activity job) job 10)
+              (d/db-with [{:citizen/id :alice,
+                           :citizen/action job,
+                           :citizen/position (:position job)}]))
+        moved (home/transfer started (alice started) job)
+        done (planning/complete-action started moved (alice started) 12)
+        plan (first (plans/assigned checked (alice checked)))]
     (is (nil? (planning/work waiting (alice waiting) 10)))
-    (is (= :accepted
-           (:commitment/status (first (plans/assigned checked
-                                                      (alice checked))))))
-    (is (= :reinforced-garment
-           (:deliver (planning/work carried (alice carried) 10))))))
+    (is (= :accepted (:commitment/status plan)))
+    (is (= :reinforced-garment (:deliver job)))
+    (is (= :fulfilled (:commitment/status (d/entity done (:db/id plan)))))))
 
 (deftest a-promise-or-order-suppresses-other-clothing-enquiries
   (let [initial (household)

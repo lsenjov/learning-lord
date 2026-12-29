@@ -12,6 +12,7 @@
             [learning-lord.town.trade :as trade]
             [learning-lord.town.speech :as speech]
             [learning-lord.town.questions :as questions]
+            [learning-lord.town.requirement :as requirement]
             [datascript.core :as d]
             [learning-lord.town.commitments :as plans]
             [learning-lord.town.food :as food]
@@ -65,7 +66,7 @@
                   :let [asked (apply max (map :question/target-stock qs))
                         carried (+ (get (:citizen/inventory person) good 0)
                                    (household/pending-collection person good))
-                        communal (goods/units stored good)
+                        communal (get stored good 0)
                         target (- asked carried)]
                   :when (> target communal)
                   :let [label (speech/goods good (- target communal))]]
@@ -100,6 +101,8 @@
                  :reason "We need it for our work.",
                  :target 1})))))
 
+(defn- supply-goal [{:keys [task goal]}] (if (= task :clothing) :clothing goal))
+
 (defn- supply-choice
   [town person {:keys [goal task], :as spec} time mode]
   (if (= :ware task)
@@ -116,12 +119,13 @@
                              goal
                              (if (= mode :bid) quantity 1))))
     (let [target (:target spec)
+          requirement (supply-goal spec)
           stored (household/known-storage-total town person :chest/inventory)
-          needed (- target (goods/units stored goal))]
+          needed (requirement/shortfall requirement target stored)]
       (when (pos? needed)
         (let [requester? (= (:requester spec) (:citizen/id person))
               pack (:citizen/inventory person)
-              held (goods/units pack goal)]
+              held (requirement/amount requirement pack)]
           (cond (and (pos? held)
                      (if (= mode :bid)
                        (and (not requester?) (>= held needed))
@@ -375,7 +379,7 @@
 
 (defn- progress
   [town citizen plan]
-  (let [{:keys [goal requester]} (:commitment/spec plan)
+  (let [{:keys [goal requester], :as spec} (:commitment/spec plan)
         purse (household/known-purse town citizen)]
     (case goal
       :water (:household/water-ml purse 0)
@@ -384,11 +388,11 @@
       :water-jug (if (:household/jug? purse) 1 0)
       (:net :cooking-pot :storage-jar :crucible)
         (if (household/known-equipment town citizen goal) 1 0)
-      (goods/units
+      (requirement/amount
+        (supply-goal spec)
         (if (and (= requester (:citizen/id citizen)) (plans/mine? citizen plan))
           (household/planning-stock town citizen)
-          (household/known-storage-total town citizen :chest/inventory))
-        goal))))
+          (household/known-storage-total town citizen :chest/inventory))))))
 
 (defn- enough
   [goal]
