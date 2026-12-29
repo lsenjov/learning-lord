@@ -486,7 +486,8 @@
                                                  seller
                                                  good
                                                  (:chest action)
-                                                 (when (:market? action) time)))
+                                                 time
+                                                 (:market? action)))
         chest (:chest action)
         fixture (when chest (d/entity town [:place/id chest]))
         pickup (when (and fixture (= :accepted outcome) (not (:market? action)))
@@ -728,12 +729,13 @@
         {:keys [good wanted]} action
         remembered-balance (homes/known-balance town buyer)
         ceiling-fn (or ceiling-fn (constantly remembered-balance))
-        {stock :available, chest :chest, :as source}
-          (availability/sale-stock town
-                                   seller
-                                   good
-                                   :choose
-                                   (when (:market? action) time))
+        {stock :available, chest :chest, :as source} (availability/sale-stock
+                                                       town
+                                                       seller
+                                                       good
+                                                       :choose
+                                                       time
+                                                       (:market? action))
         stock (or stock 0)
         offered (min wanted stock (goods/pack-space buyer good))
         sell-unit (expected-price seller :sell good)

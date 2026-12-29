@@ -3,6 +3,8 @@
   the agreed location or hearing from the producer."
   (:require [datascript.core :as d]
             [learning-lord.town.calendar :as calendar]
+            [learning-lord.town.flock :as flock]
+            [learning-lord.town.goods :as goods]
             [learning-lord.town.food :as food]
             [learning-lord.town.household :as home]
             [learning-lord.town.production :as production]
@@ -78,7 +80,8 @@
       (let [o (merge (select-keys terms
                                   [:buyer :seller :quantity :good :coins
                                    :deadline-ms :chest :position])
-                     {:accepted-ms time,
+                     {:position (or (:position terms) (:place/position store)),
+                      :accepted-ms time,
                       :status :active,
                       :fulfilled 0,
                       :collected 0,
@@ -151,3 +154,180 @@
                               :ended-ms v))))))
     town
     (d/datoms town :aevt :advance/due)))
+
+(defn promised
+  [town seller good]
+  (reduce +
+    (for [o (active town seller) :when (= good (:good o))] (outstanding o))))
+
+(defn essential-reserve
+  [stock seller time context good]
+  (let [n (get stock good 0)
+        replacement? (and (some #{good} goods/garments)
+                          (= n (goods/clothing-count stock))
+                          (goods/clothing-due? (:citizen/clothing-until-ms
+                                                 seller)
+                                               (+ time calendar/day-ms)))]
+    (max (production/own-target context good) (if replacement? 1 0))))
+
+(defn- free-stock
+  [town seller time context good]
+  (let [stock (home/stock town seller)]
+    (max 0
+         (- (get stock good 0)
+            (essential-reserve stock seller time context good)))))
+
+(defn- waiting-for-delivery
+  [town seller time context {:keys [chest good id deadline-ms], :as o}]
+  (when (< time deadline-ms)
+    (let [animal? (= :sheep good)
+          fixture (if animal?
+                    (home/known-pen town seller)
+                    (some #(when (= chest (:place/id %)) %)
+                          (home/known-stores town seller)))
+          ready (if animal?
+                  (when (and (:flock/state fixture)
+                             (flock/ready? fixture time :sheep))
+                    1)
+                  (min (outstanding o)
+                       (free-stock town seller time context good)))
+          in-store (get (:chest/inventory fixture) good 0)]
+      (when (and fixture
+                 (= chest (:place/id fixture))
+                 (pos? (or ready 0))
+                 (or animal?
+                     (pos? in-store)
+                     (pos? (home/storage-space fixture good))))
+        (if (or animal?
+                (pos? in-store)
+                (pos? (get (:citizen/inventory seller) good 0)))
+          (when-let [position (home/workstation-position town seller fixture)]
+            {:kind :fulfil,
+             :activity :stocking-home,
+             :position position,
+             :order id,
+             :good good})
+          (home/fetch town seller good ready))))))
+
+(defn delivery
+  [town seller time context]
+  (some #(waiting-for-delivery town seller time context %)
+        (sort-by (juxt :accepted-ms :id)
+                 (map first (vals (group-by :good (active town seller)))))))
+
+(defn- pack-delivery
+  [town seller fixture good quantity]
+  (let [stored (get (:chest/inventory fixture) good 0)
+        from-store (min stored quantity)
+        carried (min (- quantity from-store)
+                     (home/storage-space fixture good)
+                     (get (:citizen/inventory seller) good 0))
+        n (+ from-store carried)
+        [stock costs] (goods/remove-stock (:chest/inventory fixture {})
+                                          (:chest/costs fixture {})
+                                          good
+                                          from-store)
+        [pack basis] (goods/remove-stock (:citizen/inventory seller {})
+                                         (:citizen/costs seller {})
+                                         good
+                                         carried)]
+    [(d/db-with
+       town
+       (cond-> [{:db/id (:db/id fixture),
+                 :chest/inventory stock,
+                 :chest/costs costs,
+                 :chest/reserved-grams (+ (:chest/reserved-grams fixture 0)
+                                          (* n (goods/grams good)))}
+                {:db/id (:db/id seller),
+                 :citizen/inventory pack,
+                 :citizen/costs basis}]
+         (and (= good (:citizen/deposit seller)) (zero? (get pack good 0)))
+           (home/clear-deposit seller))) n]))
+
+(defn fulfil
+  [town seller action time context]
+  (let [{:keys [id chest good deadline-ms status], :as o}
+          (order town (:order action))
+        fixture (d/entity town [:place/id chest])
+        db (d/db-with town [[:db/retract (:db/id seller) :citizen/action]])]
+    (if (and (= :active status)
+             (< time deadline-ms)
+             (= (:seller o) (:citizen/id seller))
+             (= (:place/owner fixture) (:citizen/household seller))
+             (= (:citizen/position seller)
+                (home/workstation-position town seller fixture)))
+      (let [[db n] (if (= good :sheep)
+                     (flock/reserve db fixture time (outstanding o))
+                     (pack-delivery
+                       db
+                       seller
+                       fixture
+                       good
+                       (min (outstanding o)
+                            (free-stock town seller time context good))))]
+        (settle db id n time))
+      db)))
+
+(defn observe
+  [town id time]
+  (let [o (order town id)]
+    (revise town
+            (assoc o
+              :seen (:fulfilled o)
+              :checked-ms time
+              :final? (not= :active (:status o))
+              :unreachable? false))))
+
+(defn- pickup
+  [town buyer fixture {:keys [id good collected fulfilled], :as o}]
+  (let [n (min (- fulfilled collected) (goods/pack-space buyer good))
+        total (+ collected n)
+        coins (- (portion o total) (portion o collected))
+        sheep? (= :sheep good)
+        destination (when sheep? (home/home-point town buyer))]
+    (if (and (pos? n) (or (not sheep?) destination))
+      (let [db (if sheep?
+                 (d/db-with (flock/collect town fixture (:checked-ms o))
+                            [{:db/id (:db/id buyer),
+                              :citizen/activity :leading-sheep,
+                              :citizen/action {:kind :collect,
+                                               :good good,
+                                               :quantity n,
+                                               :coins coins,
+                                               :chest (:chest o),
+                                               :leading? true,
+                                               :position destination}}])
+                 (let [[stock costs] (goods/add-stock (:citizen/inventory buyer)
+                                                      (:citizen/costs buyer)
+                                                      good
+                                                      n
+                                                      coins)]
+                   (d/db-with town
+                              [{:db/id (:db/id fixture),
+                                :chest/reserved-grams
+                                  (- (:chest/reserved-grams fixture)
+                                     (* n (goods/grams good)))}
+                               {:db/id (:db/id buyer),
+                                :citizen/inventory stock,
+                                :citizen/costs costs,
+                                :citizen/deposit good}])))]
+        (revise db (assoc o :collected total)))
+      town)))
+
+(defn visit
+  [town buyer {id :order} time end move-towards]
+  (let [o (order town id)
+        fixture (d/entity town [:place/id (:chest o)])
+        approach (home/collection-position town buyer fixture)
+        clear #(d/db-with town [[:db/retract (:db/id buyer) :citizen/action]])]
+    (cond (not= (:buyer o) (:citizen/id buyer)) [(clear) time]
+          (or (nil? approach)
+              (and (= :sheep (:good o)) (nil? (home/home-point town buyer))))
+            [(revise (clear)
+                     (assoc o
+                       :unreachable? true
+                       :checked-ms time)) time]
+          (= approach (:citizen/position buyer))
+            (let [db (observe (clear) id time)]
+              [(pickup db buyer fixture (order db id)) time])
+          :else (move-towards town buyer approach time end))))

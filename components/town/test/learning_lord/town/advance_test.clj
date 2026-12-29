@@ -2,6 +2,9 @@
   (:require [clojure.test :refer [deftest is]]
             [datascript.core :as d]
             [learning-lord.town.advance :as advance]
+            [learning-lord.town.availability :as availability]
+            [learning-lord.town.calendar :as calendar]
+            [learning-lord.town.household :as home]
             [learning-lord.town.simulation :as sim]
             [learning-lord.town.tax :as tax]))
 
@@ -101,3 +104,127 @@
            (household-coins settled seller-household)))
     (is (= 45 (:town/treasury (d/entity settled [:town/id :town]))))
     (is (= settled (advance/expire settled 86400000)))))
+
+(defn- resident [db id] (d/entity db [:citizen/id id]))
+(defn- chest [db] (d/entity db [:place/id :alice-chest]))
+
+(defn- at-chest
+  [db id fields]
+  (let [actor (resident db id)]
+    (d/db-with db
+               [(assoc fields
+                  :db/id (:db/id actor)
+                  :citizen/position
+                    (home/collection-position db actor (chest db)))])))
+
+(defn- fulfil
+  [db needs]
+  (let [alice (resident db :alice)
+        action (advance/delivery db alice 500 needs)]
+    (advance/fulfil db alice action 500 needs)))
+
+(deftest delivery-is-fifo-and-respects-essentials-and-free-space
+  (let [db (-> (sim/initial-town)
+               (advance/accept terms 0)
+               (advance/accept (assoc terms :buyer :robert) 0)
+               (at-chest :alice {:citizen/inventory {:cloth 16}}))
+        full (d/db-with db
+                        [{:db/id (:db/id (chest db)),
+                          :chest/inventory {:flax 100000}}])
+        partial (fulfil db {:needs {:cloth 2}})
+        delivered (fulfil partial {:ingredients {:cloth {1 2}}})]
+    (is (nil? (advance/delivery full (resident full :alice) 500 {})))
+    (is (zero? (:available (availability/sale-stock db
+                                                    (resident db :alice)
+                                                    :cloth
+                                                    :choose
+                                                    nil))))
+    (is (= [[:edith 12] [:robert 2]]
+           (mapv (juxt :buyer :fulfilled) (advance/orders delivered))))
+    (is (= 2 (get (:citizen/inventory (resident delivered :alice)) :cloth)))
+    (is (= 1680 (:chest/reserved-grams (chest delivered))))))
+
+(deftest paid-goods-survive-expiry-and-are-collected-in-loads
+  (let [db (-> (sim/initial-town)
+               (advance/accept terms 0)
+               (at-chest :alice {:citizen/inventory {:cloth 8}})
+               (fulfil {})
+               (advance/expire 86400000)
+               (at-chest :edith {:citizen/inventory {:flax 24520}}))
+        visit (fn [town]
+                (first (advance/visit town
+                                      (resident town :edith)
+                                      {:order (:id (order db))}
+                                      86400001
+                                      86400002
+                                      nil)))
+        first-load (visit db)
+        last-load (visit (at-chest first-load
+                                   :edith
+                                   {:citizen/inventory {}, :citizen/costs {}}))]
+    (is (= 12 (advance/expected db (resident db :edith) :cloth)))
+    (is (= 4 (advance/expected first-load (resident first-load :edith) :cloth)))
+    (is (= 4 (:collected (order first-load))))
+    (is (= 480 (:chest/reserved-grams (chest first-load))))
+    (is (= 8 (:collected (order last-load))))
+    (is (empty? (advance/pending last-load (resident last-load :edith))))
+    (is (zero? (:chest/reserved-grams (chest last-load))))
+    (is (= 120
+           (reduce +
+             (map #(get-in (resident % :edith) [:citizen/costs :cloth])
+               [first-load last-load]))))))
+
+(deftest simulation-expires-at-deadline
+  (let [db (advance/accept (sim/initial-town) terms 0)
+        before (d/db-with db [{:town/id :town, :town/time-ms 86399999}])
+        after (sim/advance before 1)]
+    (is (identical? db (advance/settle db (:id (order db)) 1 86400000)))
+    (is (= :expired (:status (order after))))))
+
+(deftest orders-cannot-take-a-needed-replacement-garment
+  (let [db (-> (sim/initial-town)
+               (advance/accept (assoc terms
+                                 :good :woollen-garment
+                                 :quantity 1)
+                               0)
+               (at-chest :alice
+                         {:citizen/inventory {:woollen-garment 1},
+                          :citizen/clothing-until-ms 100}))]
+    (is (some? (order db)))
+    (is (nil? (advance/delivery db (resident db :alice) 500 {})))))
+
+(deftest sales-cannot-use-the-inputs-of-a-housemates-essential-plan
+  (let [db (-> (sim/initial-town)
+               (advance/accept (assoc terms
+                                 :good :thread
+                                 :quantity 5)
+                               0)
+               (at-chest :alice
+                         {:citizen/inventory {:thread 10},
+                          :citizen/production-plans
+                            {:day (calendar/calendar-day 0),
+                             :plans {:hugh {:inputs {:thread {1 5}}}}}}))]
+    (is (zero? (:available (availability/sale-stock db
+                                                    (resident db :alice)
+                                                    :thread
+                                                    :choose
+                                                    nil))))
+    (is (zero? (:available (availability/actual-sale-stock db
+                                                           (resident db :alice)
+                                                           :thread
+                                                           nil
+                                                           nil))))))
+
+(deftest announced-order-ingredients-come-before-sales
+  (let [db (at-chest (sim/initial-town)
+                     :alice
+                     {:citizen/inventory {:thread 10},
+                      :citizen/production-plans
+                        {:day (calendar/calendar-day 0),
+                         :plans {:hugh {:inputs {:thread {3/2 7}}}}}})]
+    (is (= 3
+           (:available (availability/sale-stock db
+                                                (resident db :alice)
+                                                :thread
+                                                :choose
+                                                nil))))))

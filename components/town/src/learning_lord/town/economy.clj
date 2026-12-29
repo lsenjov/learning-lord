@@ -181,15 +181,10 @@
 
 (defn- compute-production-context
   [town citizen time]
-  (let [announced (plans/production-plans citizen time)
-        ingredients
-          (reduce (fn [all {:keys [inputs]}]
-                    (merge-with (fn [a b] (merge-with + a b)) all inputs))
-            {}
-            announced)]
-    (assoc (demand/context town citizen time) :ingredients ingredients)))
+  (assoc (demand/context town citizen time)
+    :ingredients (plans/announced-inputs citizen time)))
 
-(defn- production-context
+(defn production-context
   [town citizen time]
   (decision/reuse town citizen time compute-production-context))
 
@@ -755,15 +750,25 @@
         log-hours (when (pos? share)
                     (/ (production/good-hours citizen :logs) share))
         hours (+ (production/good-hours citizen good) (or log-hours 0))
-        revenue (production/proceeds good (proceeds town citizen [good :bark]))]
+        revenue (production/proceeds
+                  good
+                  (proceeds town citizen (keys (production/outputs good))))]
     (when (and (knowledge/known? citizen good)
                (or (pos? (get inventory :logs 0))
                    (and log-hours (knowledge/known? citizen :logs)))
                (or (not= good :firewood) (fuel-storage? town citizen)))
-      (production/score context
-                        good
-                        (get inventory good 0)
-                        (/ revenue hours)))))
+      (first (sort (keep (fn [target]
+                           (some-> (production/score context
+                                                     target
+                                                     (get inventory target 0)
+                                                     (/ revenue hours))
+                                   (assoc 3 good)))
+                         (filter #(or (= good %)
+                                      (and (= :bark %)
+                                           (pos? (get-in context
+                                                         [:advance :bark]
+                                                         0))))
+                           (keys (production/outputs good)))))))))
 
 (defn- woodcutter-job
   [town citizen context time]

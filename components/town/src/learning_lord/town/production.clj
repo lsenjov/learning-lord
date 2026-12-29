@@ -183,17 +183,24 @@
     (/ (- (proceeds good sell-prices) input-value)
        (+ (good-hours citizen good) extra-hours))))
 
-(defn- demand-priority
-  [{:keys [needs committed materials sales started ingredients]} good held]
+(defn own-target
+  [{:keys [needs materials ingredients]} good]
   (let [inputs (get ingredients good)
-        home (+ (get inputs 0 0) (get inputs 1 0))
-        ;; Material promises restate an existing input target. Independent
-        ;; uses of the same stock, including sales, are additive.
-        own ((if (contains? materials good) max +) (get needs good 0) home)
-        desired (+ own (get-in sales [good :sales] 0) (get inputs 2 0))
+        home (+ (get inputs 0 0) (get inputs 1 0))]
+    ;; A promise of material for a household job restates its input target.
+    ((if (contains? materials good) max +) (get needs good 0) home)))
+
+(defn- demand-priority
+  [{:keys [committed sales started ingredients advance], :as context} good held]
+  (let [inputs (get ingredients good)
+        own (own-target context good)
+        advance-target (+ own (get advance good 0) (get inputs 3/2 0))
+        desired
+          (+ advance-target (get-in sales [good :sales] 0) (get inputs 2 0))
         trial (+ desired (get inputs 3 0))]
     (cond (< held (get inputs 0 0)) [0 own]
           (< held own) [(if (contains? committed good) 0 1) own]
+          (< held advance-target) [3/2 advance-target]
           (< held desired) [2 desired]
           (< held trial) [3 trial]
           (and (zero? held)
@@ -278,13 +285,15 @@
 
 (defn input-stock
   "Set aside higher-priority needs before allocating inputs to a recipe."
-  [{:keys [needs sales materials ingredients], :as context} target inventory]
+  [{:keys [needs sales materials ingredients advance], :as context} target
+   inventory]
   (let [priority
           (or (first (demand-priority context target (get inventory target 0)))
               3)]
     (reduce-kv
       (fn [stock good n]
         (let [direct (+ (if (contains? materials good) 0 (get needs good 0))
+                        (if (>= priority 3/2) (get advance good 0) 0)
                         (if (< priority 2) 0 (get-in sales [good :sales] 0)))
               reserved (reduce-kv
                          (fn [held purpose required]

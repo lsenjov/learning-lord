@@ -540,6 +540,16 @@
                  (:remaining-ms (construction/assigned-order town citizen)))
         (when-let [job (construction/decision town citizen)]
           [(:activity job) job]))
+      (when (and (not thirsty?)
+                 (not provision?)
+                 (< time (energy-deadline town citizen))
+                 (seq (advance/active town citizen)))
+        (when-let [job (advance/delivery
+                         town
+                         citizen
+                         time
+                         (economy/production-context town citizen time))]
+          [(:activity job) job]))
       (when-let [target (household/stock-target
                           town
                           citizen
@@ -1343,8 +1353,9 @@
               (and (= :craft activity) (= position (:citizen/position citizen)))
                 :blocked
               :else :travel)
-      (:shopping :collect)
+      (:shopping :collect :check-order)
         (if (= :materials (report/purchase-kind good)) :travel :personal)
+      :fulfil :travel
       :household-stock
         (if (or store
                 deliver
@@ -1647,6 +1658,35 @@
                  (not (urgent? town citizen end)))
     false))
 
+(defn- order-step
+  [town citizen action time end]
+  (let [selling? (= :fulfil (:kind action))
+        order (advance/order town (:order action))
+        stop (min (next-decision town citizen time end)
+                  (sleep-deadline citizen time)
+                  (if selling? (:deadline-ms order) end))
+        clear (delay [(d/db-with town
+                                 [[:db/retract (:db/id citizen)
+                                   :citizen/action]]) time])]
+    (cond
+      (or (urgent? town citizen time)
+          (and selling?
+               (or (not= :active (:status order))
+                   (>= time (:deadline-ms order)))))
+        @clear
+      (not selling?) (advance/visit town citizen action time stop move-towards)
+      (= (:citizen/position citizen) (:position action))
+        [(advance/fulfil town
+                         citizen
+                         action
+                         time
+                         (economy/production-context town citizen time)) time]
+      :else (let [[moved until]
+                    (move-towards town citizen (:position action) time stop)]
+              (if (and (< time stop) (identical? moved town))
+                @clear
+                [moved until])))))
+
 (defn- advance-citizen
   [town entity-id start end & [boundary origin pending]]
   (loop [town town
@@ -1726,6 +1766,8 @@
                         end
                         move-towards
                         (construction-break town citizen action))
+                    (:fulfil :check-order)
+                      (order-step town citizen action time end)
                     :household-stock
                       (if (= position (:position action))
                         [(if (or (:commission action)
@@ -1891,7 +1933,8 @@
                        time
                        (conj instant-actions :market))
               (#{:repair :farm :trade :dress :craft :install-ware :water-run
-                 :work-water :household-stock :build-bed :build-object}
+                 :work-water :household-stock :fulfil :check-order :build-bed
+                 :build-object}
                (:kind target))
                 (recur (update-citizen town
                                        citizen

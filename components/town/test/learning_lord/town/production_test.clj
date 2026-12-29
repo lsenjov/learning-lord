@@ -34,6 +34,14 @@
                                       {:potatoes 30000}
                                       pricing/starting-prices)))))
 
+(deftest advance-targets-precede-sales-and-reserve-their-goods
+  (is (production/score {:advance {:thread 5}} :thread 0 0))
+  (is (nil? (production/score {:sales {:thread {:sales 5}}} :thread 0 0)))
+  (is (= 2
+         (:thread (production/input-stock {:advance {:thread 4}}
+                                          :cloth
+                                          {:thread 6})))))
+
 (deftest forecast-prices-cross-job-partial-lots
   (let [prices (assoc pricing/starting-prices
                  :cloth 70

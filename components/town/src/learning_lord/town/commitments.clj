@@ -52,6 +52,13 @@
          (sort-by :speaker)
          vec)))
 
+(defn announced-inputs
+  [citizen time]
+  (reduce (fn [all {:keys [inputs]}]
+            (merge-with (fn [a b] (merge-with + a b)) all inputs))
+    {}
+    (production-plans citizen time)))
+
 (defn knows-production-plan?
   [citizen speaker time plan]
   (let [memory (:citizen/production-plans citizen)

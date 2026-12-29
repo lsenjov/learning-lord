@@ -1,6 +1,7 @@
 (ns learning-lord.town.demand-test
   (:require [clojure.test :refer [deftest is]]
             [datascript.core :as d]
+            [learning-lord.town.advance :as advance]
             [learning-lord.town.calendar :as calendar]
             [learning-lord.town.commitments :as plans]
             [learning-lord.town.demand :as demand]
@@ -62,6 +63,25 @@
     (is (zero? (:potatoes (targets stock market 1))))
     (is (= 3000 (:potatoes (targets (assoc stock :onions 30000) market 1))))
     (is (> (:onions (targets stock market 2)) (:onions stock)))))
+
+(deftest demand-context-includes-only-the-sellers-active-orders
+  (let [db (town/initial-town)
+        terms {:buyer :edith,
+               :seller :alice,
+               :good :cloth,
+               :quantity 12,
+               :coins 181,
+               :deadline-ms calendar/day-ms,
+               :chest :alice-chest}
+        accepted (advance/accept db terms 0)
+        id (:id (first (advance/orders accepted)))
+        partial (advance/settle accepted id 4 100)
+        context (demand/context accepted (person accepted :alice) 0)]
+    (is (= {:cloth 12} (:advance context)))
+    (is (= {:cloth 8}
+           (:advance (demand/context partial (person partial :alice) 100))))
+    (is (empty? (:advance
+                  (demand/context accepted (person accepted :edith) 0))))))
 
 (deftest a-wanted-garment-needs-exactly-six-blocks
   (let [plan (fn [inventory]

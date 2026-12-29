@@ -333,6 +333,20 @@
       (or (:purse (remembered citizen)) (household-identity actual))
       actual)))
 
+(defn known-pen
+  [town citizen]
+  (let [pen (flock/pen-for town (:citizen/household citizen))
+        memory (:citizen/known-pen citizen {})
+        position (:citizen/position citizen)
+        pen-position (:place/position pen)]
+    (if (or (at-home? town citizen)
+            (and position pen-position (= position pen-position)))
+      pen
+      (or (get memory (:place/id pen))
+          (select-keys pen
+                       [:db/id :place/id :place/kind :place/owner
+                        :place/position :pasture/bounds])))))
+
 (defn known-balance
   [town citizen]
   (:household/coins (known-purse town citizen) 0))
@@ -1121,6 +1135,14 @@
             :citizen/inventory pack,
             :citizen/costs costs}])))))
 
+(defn clear-deposit
+  [tx citizen]
+  (cond-> (conj tx [:db/retract (:db/id citizen) :citizen/deposit])
+    (seq (:citizen/byproducts citizen))
+      (conj {:db/id (:db/id citizen),
+             :citizen/deposit (first (:citizen/byproducts citizen)),
+             :citizen/byproducts (vec (rest (:citizen/byproducts citizen)))})))
+
 (defn transfer
   [town citizen {:keys [chest position fetch deliver quantity]}]
   (let [fixture (d/entity town [:place/id chest])
@@ -1168,26 +1190,20 @@
                             (> (get pack fetch 0)
                                (get (:citizen/inventory citizen) fetch 0)))
                 false)]
-        (d/db-with
-          town
-          (cond-> [clear
-                   {:db/id (:db/id citizen),
-                    :citizen/inventory pack,
-                    :citizen/costs pack-costs}
-                   {:db/id (:db/id fixture),
-                    :chest/inventory store,
-                    :chest/costs store-costs}]
-            (and fetch (pos? (food/kcal-per-unit fetch)))
-              (conj [:db/add (:db/id citizen) :citizen/preparing-until
-                     (+ 600000
-                        (:town/time-ms (d/entity town [:town/id :town]) 0))])
-            clear-deposit? (conj [:db/retract (:db/id citizen)
-                                  :citizen/deposit])
-            (and clear-deposit? (seq (:citizen/byproducts citizen)))
-              (conj {:db/id (:db/id citizen),
-                     :citizen/deposit (first (:citizen/byproducts citizen)),
-                     :citizen/byproducts (vec (rest (:citizen/byproducts
-                                                      citizen)))}))))
+        (d/db-with town
+                   (cond-> [clear
+                            {:db/id (:db/id citizen),
+                             :citizen/inventory pack,
+                             :citizen/costs pack-costs}
+                            {:db/id (:db/id fixture),
+                             :chest/inventory store,
+                             :chest/costs store-costs}]
+                     (and fetch (pos? (food/kcal-per-unit fetch)))
+                       (conj [:db/add (:db/id citizen) :citizen/preparing-until
+                              (+ 600000
+                                 (:town/time-ms (d/entity town [:town/id :town])
+                                                0))])
+                     clear-deposit? (clear-deposit citizen))))
       (d/db-with town [clear]))))
 
 (defn- missing-food

@@ -310,8 +310,9 @@
 (defn- stock-answer
   [town {:keys [speaker good wanted], :as turn} time]
   (let [seller (d/entity town [:citizen/id speaker])
-        stock (:available (availability/sale-stock town seller good :choose nil)
-                          0)
+        stock (:available
+                (availability/sale-stock town seller good :choose time false)
+                0)
         estimate (when (zero? stock)
                    (economy/restock-estimate town seller good time))]
     (cond-> (assoc turn :available (min wanted stock))

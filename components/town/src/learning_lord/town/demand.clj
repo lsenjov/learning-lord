@@ -1,5 +1,6 @@
 (ns learning-lord.town.demand
-  (:require [learning-lord.town.calendar :as calendar]
+  (:require [learning-lord.town.advance :as advance]
+            [learning-lord.town.calendar :as calendar]
             [learning-lord.town.construction :as construction]
             [learning-lord.town.demand-sales :as sales]
             [learning-lord.town.decision :as decision]
@@ -81,13 +82,21 @@
         market (sales/forecast [citizen] time)
         {:keys [needs], :as requirements}
           (requirements town citizen member-count time)
+        obligations (reduce (fn [totals order]
+                              (update totals
+                                      (:good order)
+                                      (fnil + 0)
+                                      (advance/outstanding order)))
+                      {}
+                      (advance/active town citizen))
         alternatives (- (goods/clothing-count tomorrow)
                         (get tomorrow :garment 0))
         needs (update needs :garment #(max 0 (- % alternatives)))
         rule (tax/effective town citizen :socage)]
     (merge supply
            requirements
-           {:sales market,
+           {:advance obligations,
+            :sales market,
             :costs (reduce
                      (fn [costs member]
                        (let [{:keys [kind good coins]} (:citizen/action member)]

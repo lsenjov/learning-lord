@@ -48,8 +48,10 @@
 (defn project
   "Project grazing and wool since the last observation, stopping after care expires."
   [pen time]
-  (let [{:keys [sheep wool-g wool-remainder at-ms tended-ms reproduction-ms],
+  (let [{:keys [sheep reserved wool-g wool-remainder at-ms tended-ms
+                reproduction-ms],
          :or {sheep 2,
+              reserved 0,
               wool-g 0,
               wool-remainder 0,
               at-ms 0,
@@ -68,6 +70,7 @@
                  0)]
     (assoc (into {} pen)
       :flock/state {:sheep (+ sheep births),
+                    :reserved reserved,
                     :wool-g wool,
                     :wool-remainder (mod wool-work day-ms),
                     :at-ms time,
@@ -76,14 +79,36 @@
                                        (mod reproduction breeding-cycle-ms)
                                        reproduction)})))
 
+(defn surplus [state] (max 0 (- (:sheep state) (:reserved state 0) 2)))
+
 (defn ready?
   [pen time recipe]
   (let [state (:flock/state (project pen time))]
     (case recipe
       :wool (>= (:wool-g state) wool-batch-g)
-      :sheep (> (:sheep state) 2)
+      :sheep (pos? (surplus state))
       :tend (>= (- time (:tended-ms state)) (* 3/4 care-window-ms))
       false)))
+
+(defn- remember-observers
+  [town pen-id]
+  (let [pen (d/entity town pen-id)
+        record (select-keys (into {} pen)
+                            [:db/id :place/id :place/kind :place/owner
+                             :place/position :pasture/bounds :flock/state])
+        position (:place/position pen)
+        observers (when position
+                    (for [{:keys [e v]} (d/datoms town :aevt :citizen/position)
+                          :when (= position v)]
+                      e))]
+    (if (seq observers)
+      (d/db-with town
+                 (for [id observers
+                       :let [citizen (d/entity town id)
+                             memory (:citizen/known-pen citizen {})]]
+                   {:db/id id,
+                    :citizen/known-pen (assoc memory (:place/id pen) record)}))
+      town)))
 
 (defn work
   "Apply one flock job, returning [updated-town produced-good-map]."
@@ -104,6 +129,38 @@
                    :sheep {:sheep 1}
                    {})
                  {})]
-    [(if ready?
-       (d/db-with town [{:db/id (:db/id pen), :flock/state state}])
-       town) output]))
+    (let [updated (if ready?
+                    (d/db-with town [{:db/id (:db/id pen), :flock/state state}])
+                    town)]
+      [(remember-observers updated (:db/id pen)) output])))
+
+(defn reserve
+  "Reserve unallocated sheep above the breeding pair."
+  [town pen time n]
+  (let [pen (d/entity town (:db/id pen))
+        projected (project pen time)
+        state (:flock/state projected)
+        available (surplus state)
+        amount (min available (max 0 (long n)))]
+    [(remember-observers
+       (if (pos? amount)
+         (d/db-with town
+                    [{:db/id (:db/id pen),
+                      :flock/state (update state :reserved (fnil + 0) amount)}])
+         town)
+       (:db/id pen)) amount]))
+
+(defn collect
+  "Lead one reserved sheep out of the pen."
+  [town pen time]
+  (let [pen (d/entity town (:db/id pen))
+        state (:flock/state (project pen time))]
+    (if (pos? (:reserved state 0))
+      (remember-observers (d/db-with town
+                                     [{:db/id (:db/id pen),
+                                       :flock/state (-> state
+                                                        (update :sheep dec)
+                                                        (update :reserved
+                                                                dec))}])
+                          (:db/id pen))
+      town)))

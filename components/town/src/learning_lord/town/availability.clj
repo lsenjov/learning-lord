@@ -1,5 +1,6 @@
 (ns learning-lord.town.availability
-  (:require [learning-lord.town.flock :as flock]
+  (:require [learning-lord.town.advance :as advance]
+            [learning-lord.town.flock :as flock]
             [datascript.core :as d]
             [learning-lord.town.calendar :as calendar]
             [learning-lord.town.commitments :as commitments]
@@ -46,7 +47,7 @@
                          (d/datoms town :aevt :household/bed-order))))))
 
 (defn- stored-stock
-  [town seller stores good source market-time]
+  [town seller stores good source time market-time]
   (let [store (if (= source :choose)
                 (first (sort-by #(- (get (:chest/inventory %) good 0)) stores))
                 (some #(when (= source (:place/id %)) %) stores))
@@ -66,7 +67,34 @@
         total
           (min (or limit Long/MAX_VALUE)
                (+ (if market-time 0 (get (:citizen/inventory seller {}) good 0))
-                  (reduce + (map #(get (:chest/inventory %) good 0) stores))))]
+                  (reduce + (map #(get (:chest/inventory %) good 0) stores))))
+        ingredients (when (:citizen/production-plans seller)
+                      (commitments/announced-inputs seller time))
+        outstanding (+ (advance/promised town seller good)
+                       (get-in ingredients [good 3/2] 0))
+        promised
+          (if (pos? outstanding)
+            (let [stock (reduce #(merge-with + %1 (:chest/inventory %2))
+                          (:citizen/inventory seller {})
+                          stores)
+                  own (advance/essential-reserve stock
+                                                 seller
+                                                 time
+                                                 {:ingredients ingredients}
+                                                 good)]
+              (if (or (committed? town seller good time)
+                      (some #(and (= (:citizen/id seller) (:carpenter (:v %)))
+                                  (get-in % [:v :materials good]))
+                            (d/datoms town :aevt :household/order)))
+                total
+                (max 0
+                     (- (+ outstanding own)
+                        (if market-time
+                          (get (:citizen/inventory seller) good 0)
+                          0)))))
+            0)
+        total (max 0 (- total promised))
+        n (min n total)]
     (if (pos? n)
       {:chest (:place/id store),
        :stock stock,
@@ -79,17 +107,17 @@
          :total total,
          :available (min total (get (:citizen/inventory seller {}) good 0))}))))
 
-(defn sale-stock
-  [town seller good source market-time]
+(defn- sale-stock*
+  [town seller good source time market-time actual?]
   (if (= good :sheep)
     (when-not market-time
-      (let [pen (flock/pen-for town (:citizen/household seller))
+      (let [pen (if actual?
+                  (flock/pen-for town (:citizen/household seller))
+                  (homes/known-pen town seller))
             available (if (and (:flock/state pen)
-                               (flock/ready? pen
-                                             (:town/time-ms
-                                               (d/entity town [:town/id :town])
-                                               0)
-                                             :sheep))
+                               (> (flock/surplus (:flock/state
+                                                   (flock/project pen time)))
+                                  (advance/promised town seller good)))
                         1
                         0)]
         {:chest (:place/id pen),
@@ -99,21 +127,35 @@
          :available available}))
     (stored-stock town
                   seller
-                  (homes/known-stores town seller)
+                  ((if actual? homes/stores homes/known-stores) town seller)
                   good
                   source
+                  time
                   market-time)))
 
+(defn sale-stock
+  ([town seller good source market-time]
+   (sale-stock town
+               seller
+               good
+               source
+               (or market-time
+                   (:town/time-ms (d/entity town [:town/id :town]) 0))
+               market-time))
+  ([town seller good source time market?]
+   (sale-stock* town seller good source time (when market? time) false)))
+
 (defn actual-sale-stock
-  [town seller good source market-time]
-  (if (= good :sheep)
-    (sale-stock town seller good source market-time)
-    (stored-stock town
-                  seller
-                  (homes/stores town seller)
-                  good
-                  source
-                  market-time)))
+  ([town seller good source market-time]
+   (actual-sale-stock town
+                      seller
+                      good
+                      source
+                      (or market-time
+                          (:town/time-ms (d/entity town [:town/id :town]) 0))
+                      market-time))
+  ([town seller good source time market?]
+   (sale-stock* town seller good source time (when market? time) true)))
 
 (defn on-sale?
   [town seller good]
