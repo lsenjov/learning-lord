@@ -1,5 +1,6 @@
 (ns learning-lord.town.household
-  (:require [learning-lord.town.flock :as flock]
+  (:require [learning-lord.town.requirement :as requirement]
+            [learning-lord.town.flock :as flock]
             [learning-lord.town.knowledge :as knowledge]
             [learning-lord.town.equipment :as equipment]
             [learning-lord.town.industry :as industry]
@@ -943,11 +944,14 @@
   (let [{:keys [kind good quantity]} (:citizen/action citizen)]
     (if (and (= :collect kind) (= requested-good good)) quantity 0)))
 
+(defn- with-collection
+  [inventory citizen]
+  (let [{:keys [kind good quantity]} (:citizen/action citizen)]
+    (cond-> inventory (= :collect kind) (update good (fnil + 0) quantity))))
+
 (defn planning-stock
   [town citizen]
-  (let [{:keys [kind good quantity]} (:citizen/action citizen)]
-    (cond-> (stock town citizen)
-      (= :collect kind) (update good (fnil + 0) quantity))))
+  (with-collection (stock town citizen) citizen))
 
 (defn storage-space
   [store good]
@@ -1206,27 +1210,26 @@
                      clear-deposit? (clear-deposit citizen))))
       (d/db-with town [clear]))))
 
-(defn- missing-food
-  [town citizen target]
-  (max 0
-       (- target
-          (pack-kcal citizen)
-          (food/carried-kcal
-            (known-storage-total town citizen :chest/inventory)))))
-
-(defn food-needed
+(defn food-reserve
   [town citizen]
-  (if (managed? town citizen)
-    (missing-food town citizen (* 4800 (member-count town citizen)))
-    (max 0 (- 4800 (pack-kcal citizen)))))
+  (let [shared? (managed? town citizen)
+        target (* food/reserve-kcal (if shared? (member-count town citizen) 1))
+        known (if shared?
+                (planning-stock town citizen)
+                (with-collection (:citizen/inventory citizen {}) citizen))]
+    {:target target, :missing (requirement/shortfall :food target known)}))
+
+(defn food-needed [town citizen] (:missing (food-reserve town citizen)))
+
+(defn restocking?
+  [citizen {:keys [target missing]}]
+  (or (> missing (/ target 2))
+      (and (true? (:citizen/restocking? citizen)) (pos? missing))))
 
 (defn update-restocking
   [town citizen]
-  (let [target (* 4800 (member-count town citizen))
-        missing (missing-food town citizen target)
-        restocking? (:citizen/restocking? citizen false)
-        needed? (or (> missing (/ target 2)) (and restocking? (pos? missing)))]
-    (if (= restocking? needed?)
+  (let [needed? (restocking? citizen (food-reserve town citizen))]
+    (if (= (:citizen/restocking? citizen false) needed?)
       town
       (d/db-with town
                  [{:db/id (:db/id citizen), :citizen/restocking? needed?}]))))

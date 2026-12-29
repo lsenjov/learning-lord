@@ -52,7 +52,7 @@
   ([stock market member-count farmer?]
    (let [crops [:potatoes :onions]
          kcal (* (if farmer? 6 1) food/provision-kcal member-count)
-         held (food/carried-kcal stock)
+         missing (requirement/shortfall :food kcal stock)
          ;; Allocate unsold food before touching goods wanted by customers.
          lots (for [sales? [false true]
                     good crops
@@ -68,12 +68,11 @@
                      [remaining {}]
                      lots)]
      ;; Either crop can close the same gap. Re-evaluate after each section.
-     (if (and farmer? (< held kcal))
+     (if (and farmer? (pos? missing))
        (into {}
              (for [good crops]
                [good
-                (+ (get stock good 0)
-                   (/ (- kcal held) (food/kcal-per-unit good)))]))
+                (+ (get stock good 0) (/ missing (food/kcal-per-unit good)))]))
        needs))))
 
 (defn- compute-context

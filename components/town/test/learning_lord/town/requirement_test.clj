@@ -4,8 +4,10 @@
             [learning-lord.town.advance :as advance]
             [learning-lord.town.calendar :as calendar]
             [learning-lord.town.commitments :as plans]
+            [learning-lord.town.conversation :as chat]
             [learning-lord.town.economy :as economy]
             [learning-lord.town.goods :as goods]
+            [learning-lord.town.household :as home]
             [learning-lord.town.interface :as town]
             [learning-lord.town.planning :as planning]
             [learning-lord.town.question-needs :as needs]
@@ -162,3 +164,163 @@
                          [[:db/retract [:citizen/id :hugh] :citizen/action]])]
     (is (nil? (planning/work db (alice db) 1)))
     (is (= :woollen-cloth (:good (planning/work ready (alice ready) 5000))))))
+
+(defn- groceries
+  [inventory]
+  (let [db (d/db-with (household)
+                      [{:place/id :alice-chest, :chest/inventory inventory}
+                       {:citizen/id :alice,
+                        :citizen/trade-memory
+                          {:people {:will {:position [375.0 144.0],
+                                           :profession :farmer,
+                                           :goods #{:potatoes}}}}}])]
+    (d/db-with
+      db
+      (questions/raise
+        (alice db)
+        :supplier :potatoes
+        0 {:purpose :food, :kind :shortage, :wanted 750, :time-ms 0}))))
+
+(deftest purchases-and-questions-cover-the-same-calories
+  (let [db (groceries {:roots 8000, :onions 1000})
+        collecting #(d/db-with db
+                               [{:citizen/id %1,
+                                 :citizen/action {:kind :collect,
+                                                  :good :berries,
+                                                  :quantity %2}}])
+        ask #(needs/shortfall % (first (questions/active (alice %))) 1)
+        buy #(economy/food-purchase % (alice %) 1)]
+    (doseq [[town quantity] [[db 750] [(collecting :alice 1000) 125]
+                             [(collecting :alice 1199) 1]
+                             [(collecting :hugh 1000) 750]]]
+      (is (= :potatoes (:good (buy town))))
+      (is (= quantity (:wanted (buy town)) (ask town))))
+    (let [enough (collecting :alice 1200)]
+      (is (zero? (ask enough)))
+      (is (nil? (buy enough))))))
+
+(deftest restocking-thresholds-preserve-partial-progress
+  (let [restock (fn [amount active?]
+                  (let [db (d/db-with (groceries {:roots amount})
+                                      [{:citizen/id :alice,
+                                        :citizen/restocking? active?}])]
+                    (:citizen/restocking?
+                      (alice (home/update-restocking db (alice db))))))]
+    (is (true? (restock 4199 false)))
+    (is (false? (restock 4200 false)))
+    (is (true? (restock 4200 true)))
+    (is (true? (restock 8999 true)))
+    (is (false? (restock 9000 true)))))
+
+(deftest food-responsibility-yields-to-hunger
+  (let [base (groceries {:roots 8000, :onions 1000})
+        db (plans/accept base
+                         (mapv #(person base %) [:alice :hugh])
+                         :hugh
+                         {:goal :food, :target 9600, :intent "get food"}
+                         (:e (first
+                               (d/datoms base :aevt :conversation/start-ms)))
+                         0)
+        hungry (d/db-with db
+                          [{:citizen/id :alice,
+                            :citizen/energy-deadline-ms 1,
+                            :citizen/inventory {}}])
+        ask #(needs/shortfall % (first (questions/active (alice %))) 1)]
+    (is (nil? (economy/food-purchase db (alice db) 1)))
+    (is (zero? (ask db)))
+    (is (= 1500
+           (ask hungry)
+           (:wanted (economy/food-purchase hungry (alice hungry) 1))))))
+
+(deftest restocking-rechecks-the-gap-at-the-supplier
+  (let [db (groceries {:roots 8000, :onions 1000})
+        action (economy/food-purchase db (alice db) 1)
+        arrive
+          (fn [berries]
+            (let [here (d/db-with
+                         db
+                         [{:citizen/id :will, :citizen/position [541.0 507.0]}
+                          {:citizen/id :alice, :citizen/action action}
+                          {:place/id :alice-chest,
+                           :chest/inventory
+                             {:roots 8000, :onions 1000, :berries berries}}])
+                  [after] (economy/trade-step here (alice here) action 1 2 nil)]
+              (:citizen/action (alice after))))]
+    (is (= 750 (:wanted (arrive 0))))
+    (is (= 125 (:wanted (arrive 1000))))
+    (is (nil? (arrive 1200)))))
+
+(deftest food-enquiries-follow-the-current-reserve
+  (let [db (groceries {:roots 8000, :onions 1000})
+        purchase (fn [inventory good]
+                   (let [after (d/db-with db
+                                          [{:place/id :alice-chest,
+                                            :chest/inventory inventory}])
+                         changes (questions/purchase {:memory/citizen (alice
+                                                                        after),
+                                                      :memory/outcome :accepted,
+                                                      :memory/occurred-ms 5,
+                                                      :memory/good good})]
+                     (d/db-with after changes)))
+        partial (purchase {:potatoes 750} :potatoes)
+        stocked (purchase {:berries 18000} :berries)
+        active #(questions/active (alice %))]
+    (is (= :open (:question/status (first (active partial)))))
+    (is (= 10500 (needs/shortfall partial (first (active partial)) 6)))
+    (is (seq (active (d/db-with partial (needs/transactions partial :alice)))))
+    (is (empty? (active stocked)))))
+
+(deftest a-recipe-and-the-reserve-can-both-need-potatoes
+  (let [base (groceries {:roots 8000})
+        db (d/db-with base
+                      (questions/raise (alice base)
+                                       :supplier :potatoes
+                                       1 {:purpose :production,
+                                          :kind :shortage,
+                                          :wanted 3000,
+                                          :time-ms 1}))
+        purposes (fn [town]
+                   (set (map #(:purpose (peek (:question/causes %)))
+                          (questions/active (alice town)))))
+        full (d/db-with db
+                        [{:place/id :alice-chest,
+                          :chest/inventory {:roots 9000}}])
+        bought (d/db-with full
+                          (questions/purchase {:memory/citizen (alice full),
+                                               :memory/outcome :accepted,
+                                               :memory/good :roots,
+                                               :memory/occurred-ms 5}))]
+    (is (= #{:food :production} (purposes db)))
+    (is (= #{:production} (purposes bought)))))
+
+(deftest covered-reserves-do-not-prompt-generic-questions
+  (let [db (groceries {:roots 8000})
+        pair #(mapv (fn [id] (person % id)) [:alice :hugh])
+        topic (questions/topic (pair db) 1)
+        started (#'chat/start db (pair db) 1 :breakfast topic false)
+        covered (plans/accept started
+                              (pair started)
+                              :hugh
+                              {:goal :food, :target 9600, :intent "get food"}
+                              (:db/id (:citizen/conversation (alice started)))
+                              2)
+        end (chat/progress-active covered
+                                  (chat/active covered)
+                                  10001
+                                  (constantly false))]
+    (is (= :question (:kind topic)))
+    (is (nil? (questions/topic (pair covered) 3)))
+    (is (empty? (chat/active end)))
+    (is (empty? (:question/attempts (first (questions/active (alice end))))))))
+
+(deftest repeated-recipe-failures-do-not-exclude-a-reserve-supplier
+  (let [db (groceries {:roots 8000})
+        q (first (questions/active (alice db)))
+        failures (fn [purpose]
+                   (map #(hash-map :memory/occurred-ms %
+                                   :memory/partner :will
+                                   :memory/outcome :unaffordable
+                                   :memory/purpose purpose)
+                     [1 2 3]))]
+    (is (nil? (#'needs/repeated-failure (failures :production) q)))
+    (is (= :will (:seller (#'needs/repeated-failure (failures :food) q))))))

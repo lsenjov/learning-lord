@@ -1,5 +1,6 @@
 (ns learning-lord.town.supply
-  (:require [learning-lord.town.commitments :as plans]
+  (:require [learning-lord.town.food :as food]
+            [learning-lord.town.commitments :as plans]
             [learning-lord.town.goods :as goods]
             [learning-lord.town.requirement :as requirement]
             [datascript.core :as d]
@@ -66,6 +67,24 @@
   [town citizen time]
   (and (goods/clothing-due? (:citizen/clothing-until-ms citizen) time)
        (clothing-needed? citizen time (planned-stock town citizen))))
+
+(defn energy-deadline
+  [town citizen]
+  (or (:citizen/energy-deadline-ms citizen)
+      (let [world (d/entity town [:town/id :town])]
+        (food/initial-deadline (:town/food-start-ms world
+                                                    (:town/time-ms world 0))))))
+
+(defn can-provision?
+  [town citizen time]
+  (or (plans/available? citizen :food time)
+      (>= time (energy-deadline town citizen))))
+
+(defn food-to-buy
+  [town citizen time]
+  (if (can-provision? town citizen time)
+    (household/food-needed town citizen)
+    0))
 
 (defn forecast
   "Forecast the citizen's carried, stored, and committed supply."

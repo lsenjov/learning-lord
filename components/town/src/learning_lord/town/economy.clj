@@ -1,5 +1,6 @@
 (ns learning-lord.town.economy
-  (:require [learning-lord.town.calendar :as calendar]
+  (:require [learning-lord.town.requirement :as requirement]
+            [learning-lord.town.calendar :as calendar]
             [learning-lord.town.tools :as tools]
             [learning-lord.town.benefits :as benefits]
             [learning-lord.town.flock :as flock]
@@ -225,12 +226,12 @@
 
 (defn food-purchase
   [town citizen time]
-  (let [needed (household/food-needed town citizen)
+  (let [needed (supply/food-to-buy town citizen time)
         position (:citizen/position citizen)
         room (household/room-geometry town)
         choices (for [good (known-foods citizen)
                       :let [kcal (food/kcal-per-unit good)
-                            wanted (long (Math/ceil (double (/ needed kcal))))
+                            wanted (requirement/food-units needed good)
                             action (purchase town citizen time good wanted)]
                       :when action]
                   [[(boolean (:warned? action))
@@ -253,16 +254,15 @@
                      (pos? cost)
                      (> (or (forage-rate town citizen) 0) (/ rate cost)))
               {:activity :forage}
-              action)))
+              (cond-> action
+                (= :trade (:kind action)) (assoc :purpose :food)))))
         (when (and (pos? needed) (pos? (balance town citizen)))
           {:activity :explore-commerce,
            :fallback :forage,
            :questions [(supplier-question :potatoes
                                           :food
-                                          (long (Math/ceil
-                                                  (double (/ needed
-                                                             (food/kcal-per-unit
-                                                               :potatoes)))))
+                                          (requirement/food-units needed
+                                                                  :potatoes)
                                           time)]}))))
 
 (defn- batch-fits?
@@ -1657,7 +1657,9 @@
                                                action
                                                time)))
         check?
-          (and (or production-target (:domestic-quantity action))
+          (and (or production-target
+                   (:domestic-quantity action)
+                   (= :food (:purpose action)))
                (cond
                  next-turn (<= next-turn (if origin time end))
                  (:seller action)
@@ -1685,9 +1687,12 @@
                            (domestic/purchase-cost citizen action good quantity)
                            (* quantity (personal-limit citizen good))))))
         required (when check?
-                   (if refresh?
-                     (get (shortages plan) good 0)
-                     (domestic-order town citizen time action)))]
+                   (cond refresh? (get (shortages plan) good 0)
+                         (= :food (:purpose action))
+                           (requirement/food-units
+                             (supply/food-to-buy town citizen time)
+                             good)
+                         :else (domestic-order town citizen time action)))]
     (if (and check?
              (or (zero? required)
                  (and next-turn (> (or quantity 0) required))

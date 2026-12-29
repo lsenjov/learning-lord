@@ -609,7 +609,8 @@
   (let [citizens (mapv #(d/entity town [:citizen/id %])
                    (:conversation/participants record))
         breakfast? (= :breakfast (:conversation/kind record))
-        {:keys [activities due-ms until-ms]} (:conversation/state record)
+        {:keys [activities due-ms until-ms pending]} (:conversation/state
+                                                       record)
         [a b] citizens
         reason (cond (some #(@busy (:citizen/id %)) citizens) :trading
                      (some :citizen/wake-ms citizens) :urgent
@@ -626,6 +627,11 @@
                        :left)]
     ;; A scheduled activity can finish at the same instant as a full turn.
     (cond (and (= due-ms time)
+               (:question-id pending)
+               (not (questions/relevant? (d/entity town (:question-id pending))
+                                         time)))
+            (finish town record citizens time :activity)
+          (and (= due-ms time)
                (or (nil? reason)
                    (and (= until-ms time) (#{:breakfast :activity} reason))
                    (and (#{:urgent :activity} reason)

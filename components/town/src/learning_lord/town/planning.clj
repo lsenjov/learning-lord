@@ -24,8 +24,8 @@
   [town citizen]
   (let [purse (household/known-purse town citizen)
         members (household/member-count town citizen)
-        target (* 4800 members)
-        missing (household/food-needed town citizen)
+        {:keys [target missing], :as reserve} (household/food-reserve town
+                                                                      citizen)
         ml (:household/water-ml purse 0)]
     (cond-> []
       (and (:household/jug? purse) (< ml (min water/capacity (* members 600))))
@@ -36,8 +36,7 @@
                :reason "There isn't enough water for everyone to have a drink.",
                :progress (str ml " ml left"),
                :target water/capacity})
-      (or (> missing (/ target 2))
-          (and (:citizen/restocking? citizen) (pos? missing)))
+      (household/restocking? citizen reserve)
         (conj {:goal :food,
                :shared? true,
                :title "Restock food",

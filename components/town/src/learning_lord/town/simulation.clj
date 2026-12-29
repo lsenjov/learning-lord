@@ -177,12 +177,6 @@
   (let [[ml since] (hydration citizen time)]
     (+ since (* (- ml thirsty-water-ml) ms-per-ml))))
 
-(defn- energy-deadline
-  [town citizen]
-  (or (:citizen/energy-deadline-ms citizen)
-      (food/initial-deadline
-        (:town/food-start-ms (d/entity town [:town/id :town]) (time-ms town)))))
-
 (defn household-balances
   "Return each household's purse once, keyed by household ID."
   [town]
@@ -208,8 +202,8 @@
                :water-ml ml,
                :inventory inventory,
                :carried-kcal (food/carried-kcal inventory),
-               :energy-kcal (food/energy-kcal (energy-deadline town citizen)
-                                              time),
+               :energy-kcal
+                 (food/energy-kcal (supply/energy-deadline town citizen) time),
                :thirsty? (<= ml thirsty-water-ml),
                :activity (cond (:citizen/stopped-to-talk? citizen) :talking
                                (:citizen/company citizen) :socialising
@@ -316,7 +310,7 @@
   [town citizen time]
   (or (and (not (water/waiting? (:citizen/action citizen)))
            (>= time (thirst-time citizen time)))
-      (>= time (energy-deadline town citizen))
+      (>= time (supply/energy-deadline town citizen))
       (>= time (sleep-deadline citizen time))))
 
 (defn inspect-citizen
@@ -324,7 +318,7 @@
   (when-let [citizen (d/entity town [:citizen/id name])]
     (let [time (time-ms town)
           thirst (thirst-time citizen time)
-          hunger (energy-deadline town citizen)
+          hunger (supply/energy-deadline town citizen)
           clothing (:citizen/clothing-until-ms citizen)
           sleep (sleep-deadline citizen time)
           wake (:citizen/wake-ms citizen)]
@@ -510,8 +504,7 @@
 (defn- provisioning?
   [town citizen time]
   (and (:citizen/restocking? citizen)
-       (or (>= time (energy-deadline town citizen))
-           (commitments/available? citizen :food time))))
+       (supply/can-provision? town citizen time)))
 
 (defn- decision
   [town citizen time]
@@ -535,14 +528,14 @@
              (household/sleep-target town citizen time home-memory)])
           [:idle nil]))
       (when (and (not thirsty?)
-                 (< time (energy-deadline town citizen))
+                 (< time (supply/energy-deadline town citizen))
                  (knowledge/known? citizen :carpentry)
                  (:remaining-ms (construction/assigned-order town citizen)))
         (when-let [job (construction/decision town citizen)]
           [(:activity job) job]))
       (when (and (not thirsty?)
                  (not provision?)
-                 (< time (energy-deadline town citizen))
+                 (< time (supply/energy-deadline town citizen))
                  (seq (advance/active town citizen)))
         (when-let [job (advance/delivery
                          town
@@ -553,7 +546,7 @@
       (when-let [target (household/stock-target
                           town
                           citizen
-                          (>= time (energy-deadline town citizen)))]
+                          (>= time (supply/energy-deadline town citizen)))]
         [(:activity target) target])
       (when thirsty?
         (when-let [target (exploration/target town citizen position)]
@@ -655,15 +648,9 @@
 
 (defn- update-restocking
   [town citizen]
-  (cond (household/managed? town citizen) (household/update-restocking town
-                                                                       citizen)
-        (:citizen/household citizen)
-          (let [food (food/carried-kcal (:citizen/inventory citizen {}))
-                restocking? (or (< food 2400)
-                                (and (< food 4800)
-                                     (true? (:citizen/restocking? citizen))))]
-            (update-citizen town citizen {:citizen/restocking? restocking?}))
-        :else town))
+  (if (:citizen/household citizen)
+    (household/update-restocking town citizen)
+    town))
 
 (defn- meal
   [citizen inventory time]
@@ -682,7 +669,7 @@
 
 (defn- eat
   [town citizen time]
-  (let [deadline (energy-deadline town citizen)
+  (let [deadline (supply/energy-deadline town citizen)
         stock [(:citizen/inventory citizen {}) (:citizen/costs citizen)]
         [[inventory costs] replenished-deadline]
           (food/eat-while-hungry stock deadline time)]
@@ -920,7 +907,7 @@
 (defn- next-decision
   [town citizen time end]
   (let [thirst (thirst-time citizen time)
-        hunger (energy-deadline town citizen)]
+        hunger (supply/energy-deadline town citizen)]
     (cond-> (min end (+ (bedtime time) day-ms))
       (< time thirst) (min thirst)
       (< time hunger) (min hunger))))
@@ -1284,8 +1271,9 @@
                                                   (:citizen/inventory attrs)
                                                   serve-ms))
                                 :citizen/energy-deadline-ms
-                                  (food/replenish (energy-deadline town citizen)
-                                                  kcal)))
+                                  (food/replenish
+                                    (supply/energy-deadline town citizen)
+                                    kcal)))
                         changes
                         residents
                         served)]
@@ -1478,7 +1466,7 @@
 (defn- walk-needs
   [town citizen time]
   {:thirsty? (>= time (thirst-time citizen time)),
-   :hungry? (>= time (energy-deadline town citizen)),
+   :hungry? (>= time (supply/energy-deadline town citizen)),
    :sleep-due? (>= time (sleep-deadline citizen time))})
 
 (defn- known-provisions

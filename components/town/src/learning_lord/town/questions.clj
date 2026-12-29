@@ -1,5 +1,9 @@
 (ns learning-lord.town.questions
-  (:require [clojure.string :as str]
+  (:require [learning-lord.town.supply :as supply]
+            [learning-lord.town.goods :as goods]
+            [learning-lord.town.commitments :as plans]
+            [learning-lord.town.food :as food]
+            [clojure.string :as str]
             [datascript.core :as d]
             [learning-lord.town.availability :as availability]
             [learning-lord.town.calendar :as calendar]
@@ -9,15 +13,58 @@
 
 (defn active [citizen] (:question/_active-for citizen))
 
+(defn requirement
+  [good purpose]
+  (cond (and (= :food purpose) (pos? (food/kcal-per-unit good))) :food
+        ;; Older purchases of alternative garments used the generic
+        ;; purpose.
+        (or (= purpose :clothing)
+            (and (= purpose :purchase) (goods/garment? good)))
+          :clothing))
+
+(defn goal
+  [q]
+  (requirement (:question/good q) (:purpose (peek (:question/causes q)))))
+
+(defn clothing-goal?
+  [citizen time]
+  (or (goods/clothing-due? (:citizen/clothing-until-ms citizen) time)
+      (plans/expecting citizen :garment time)))
+
+(defn relevant?
+  [q time]
+  (let [owner (:question/citizen q)
+        town (d/entity-db owner)]
+    (case (goal q)
+      :food (pos? (supply/food-to-buy town owner time))
+      :clothing (and (clothing-goal? owner time)
+                     (supply/clothing-needed? owner
+                                              time
+                                              (supply/planned-stock town
+                                                                    owner)))
+      true)))
+
 (defn- outstanding
-  [citizen type good]
-  (some #(when (and (= type (:question/type %)) (= good (:question/good %))) %)
+  [citizen type good cause]
+  ;; A recipe can still need potatoes after another food fills the reserve.
+  (some (fn [q]
+          (when (and (= type (:question/type q))
+                     (= good (:question/good q))
+                     (= (requirement good (:purpose cause)) (goal q)))
+            q))
         (active citizen)))
+
+(defn- price-question
+  [q]
+  (outstanding (:question/citizen q)
+               :price
+               (:question/good q)
+               (peek (:question/causes q))))
 
 (defn raise
   "Return transactions for a new problem or new evidence about an existing one."
   [citizen type good time cause]
-  (let [q (outstanding citizen type good)
+  (let [q (outstanding citizen type good cause)
         causes (:question/causes q [])
         repeated? (if-let [interaction (:interaction cause)]
                     (some #(and (= interaction (:interaction %))
@@ -91,25 +138,30 @@
   [{:memory/keys [citizen good occurred-ms outcome commission purchased wanted],
     :as memory}]
   (if (= :accepted outcome)
-    (let [acquired (delay (get (household/planning-stock (d/entity-db citizen)
-                                                         citizen)
-                               good
-                               0))]
-      (into
-        []
-        (mapcat
-          (fn [q]
-            (when (and (= good (:question/good q))
-                       (= commission (:commission (peek (:question/causes q)))))
-              ;; Commission orders are remeasured against materials already
-              ;; on site.
-              (if (< (if commission purchased @acquired)
-                     (if commission wanted (:question/target-stock q)))
-                [[:db/add (:db/id q) :question/status :open]]
-                (close q :resolved occurred-ms "I bought what I needed.")))))
-        (active citizen)))
+    (let [town (d/entity-db citizen)
+          acquired (delay (get (household/planning-stock town citizen) good 0))
+          stocked? (delay (zero? (household/food-needed town citizen)))]
+      (into []
+            (mapcat
+              (fn [q]
+                (let [cause (peek (:question/causes q))
+                      same? (= good (:question/good q))
+                      reserve? (= :food (:purpose cause))]
+                  (when (and (= commission (:commission cause))
+                             (or same?
+                                 (and reserve?
+                                      (pos? (food/kcal-per-unit good))
+                                      @stocked?)))
+                    ;; Commission purchases only need to cover the
+                    ;; outstanding site balance.
+                    (if (cond commission (>= purchased wanted)
+                              reserve? @stocked?
+                              :else (>= @acquired (:question/target-stock q)))
+                      (close q :resolved occurred-ms "I bought what I needed.")
+                      [[:db/add (:db/id q) :question/status :open]])))))
+            (active citizen)))
     (let [cause (failure-cause memory)
-          previous (outstanding citizen :supplier good)
+          previous (outstanding citizen :supplier good cause)
           shortage? (and (= :shortage (:kind cause))
                          (some #(and (= :shortage (:kind %))
                                      (<= (- occurred-ms (:time-ms %))
@@ -193,7 +245,7 @@
         candidates
           (for [owner citizens
                 q (active owner)
-                :when (= :open (:question/status q))
+                :when (and (= :open (:question/status q)) (relevant? q time))
                 other citizens
                 :let [id (:citizen/id other)]
                 :when (and (not= (:db/id owner) (:db/id other))
@@ -313,23 +365,22 @@
                                 {:asked-ms time-ms,
                                  :recipient recipient,
                                  :conversation conversation})]])
-          answer-to
-            (let [q (d/entity town answer-to)
-                  useful (useful? q turn time-ms)
-                  attempts (:question/attempts q)
-                  attempt (assoc (peek attempts)
-                            :answer-ms time-ms
-                            :answer-index index
-                            :useful? useful)]
-              (cond-> [[:db/add answer-to :question/attempts
-                        (conj (pop attempts) attempt)]]
-                useful (conj [:db/add answer-to :question/status :answered])
-                (and useful
-                     (= :deal (:kind turn))
-                     (not (:coins turn))
-                     (nil?
-                       (outstanding (:question/citizen q) :price (:good turn))))
-                  (into (follow-up q turn time-ms))))
+          answer-to (let [q (d/entity town answer-to)
+                          useful (useful? q turn time-ms)
+                          attempts (:question/attempts q)
+                          attempt (assoc (peek attempts)
+                                    :answer-ms time-ms
+                                    :answer-index index
+                                    :useful? useful)]
+                      (cond-> [[:db/add answer-to :question/attempts
+                                (conj (pop attempts) attempt)]]
+                        useful (conj [:db/add answer-to :question/status
+                                      :answered])
+                        (and useful
+                             (= :deal (:kind turn))
+                             (not (:coins turn))
+                             (nil? (price-question q)))
+                          (into (follow-up q turn time-ms))))
           :else [])))
 
 (defn reply
@@ -345,7 +396,7 @@
         (:question-id turn) (answer town turn time)
         (and (:answer-to turn) (= :deal (:kind turn)) (not (:coins turn)))
           (let [q (d/entity town (:answer-to turn))
-                price (outstanding (:question/citizen q) :price (:good turn))]
+                price (price-question q)]
             (when (and (:useful? (peek (:question/attempts q)))
                        (= :open (:question/status price))
                        (not (asked-recently? price (:speaker turn) time)))

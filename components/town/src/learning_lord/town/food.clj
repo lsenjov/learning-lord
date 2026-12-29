@@ -15,6 +15,7 @@
 (def batch-ms (* 15 60 1000))
 (def block-ms (* 4 batch-ms))
 (def provision-kcal 2400)
+(def reserve-kcal (* 2 provision-kcal))
 (def meal-kcal 600)
 
 (def ^:private ms-per-kcal 36000)
