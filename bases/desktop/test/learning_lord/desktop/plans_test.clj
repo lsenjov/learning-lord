@@ -1,5 +1,7 @@
 (ns learning-lord.desktop.plans-test
-  (:require [clojure.test :refer [deftest is]]
+  (:require [clojure.string :as str]
+            [datascript.core :as d]
+            [clojure.test :refer [deftest is]]
             [learning-lord.desktop.plans :as plans]
             [learning-lord.town.interface :as town]))
 
@@ -9,8 +11,21 @@
             #(.getComponents ^java.awt.Container %)
             root))
 
+(defn- table-with
+  [panel column]
+  (first (filter #(and (instance? javax.swing.JTable %)
+                       (some #{column}
+                             (map (fn [i] (.getColumnName % i))
+                               (range (.getColumnCount %)))))
+           (components panel))))
+
+(defn- detail
+  [panel]
+  (.getText (first (filter #(instance? javax.swing.JTextArea %)
+                     (components panel)))))
+
 (deftest household-plans-show-task-history
-  (let [db (volatile! :db)
+  (let [db (volatile! (town/initial-town))
         task {:id 7,
               :title "Repair loom",
               :reason "The loom is damaged",
@@ -29,12 +44,10 @@
                                               town/calendar-day (constantly 1)
                                               town/conversation (fn [_ _] nil)]
                                   (plans/panel db :home nil))
-        table (first (filter #(instance? javax.swing.JTable %)
-                       (components panel)))]
+        table (table-with panel "Task")]
     (is (= 4 (.getColumnCount table)))
     (is (= "Today" (.getValueAt table 0 0)))
     (is (= "Repair loom" (.getValueAt table 0 1)))
-    (vreset! db :changed)
     (with-redefs [town/plans (fn [_ _] [(assoc task :status :fulfilled)])
                   town/time-ms (constantly 86400000)
                   town/conversation (fn [_ _] nil)]
@@ -59,7 +72,137 @@
                                               :speaker :hugh,
                                               :text "I'll fetch water."}],
                                      :learned {}})]
-    (let [view (plans/panel (atom (town/initial-town)) :alice :hugh)
-          detail (first (filter #(instance? javax.swing.JTextArea %)
-                          (components (:panel view))))]
-      (is (re-find #"I'll fetch water" (.getText detail))))))
+    (let [view (plans/panel (atom (town/initial-town)) :alice :hugh)]
+      (is (re-find #"I'll fetch water" (detail (:panel view)))))))
+
+(def ^:private order
+  {:buyer :hugh,
+   :seller :edith,
+   :quantity 12,
+   :good :cloth,
+   :fulfilled 8,
+   :seen 4,
+   :collected 2,
+   :coins 120,
+   :paid 80,
+   :chest :edith-chest,
+   :status :active,
+   :accepted-ms 0,
+   :deadline-ms 86400000})
+
+(defn- agreement
+  [o]
+  {:advance/order o,
+   :advance/waiting (:buyer o),
+   :advance/due (:deadline-ms o)})
+
+(defn- row
+  [table]
+  (mapv #(.getValueAt table 0 %) (range (.getColumnCount table))))
+
+(deftest household-orders-share-selection-with-other-plans
+  (let [sale (assoc order
+               :buyer :will
+               :seller :alice
+               :chest :alice-chest)
+        db (atom (d/db-with (town/initial-town)
+                            [(agreement order) (agreement sale)]))
+        task {:id 7,
+              :title "Repair loom",
+              :citizen :alice,
+              :created-ms 0,
+              :status :accepted}]
+    (with-redefs [town/plans (fn [_ _] [task])]
+      (let [{:keys [panel refresh]} (plans/panel db :alice nil)
+            sales (table-with panel "Buyer")
+            purchases (table-with panel "Seller")
+            tasks (table-with panel "Task")]
+        (is (= ["Alice" "Will" "12 cloth" "8/12" "Day 2"] (row sales)))
+        (is (= ["Hugh" "Edith" "12 cloth" "2/12" "Day 2"] (row purchases)))
+        (is (str/includes? (detail panel) "Will ordered 12 cloth from Alice"))
+        (.setRowSelectionInterval purchases 0 0)
+        (is (= -1 (.getSelectedRow sales)))
+        (doseq [line ["Hugh ordered 12 cloth from Edith" "Due Day 2 06:00:00"
+                      "Ready for collection: 6" "Known to buyer as ready: 2"
+                      "Collection point: Edith chest" "Agreed price: 120 coins"
+                      "80 coins paid, 40 reserved"]]
+          (is (str/includes? (detail panel) line)))
+        (.clearSelection purchases)
+        (is (= "" (detail panel)))
+        (.setRowSelectionInterval tasks 0 0)
+        (is (= -1 (.getSelectedRow purchases)))
+        (is (str/includes? (detail panel) "Repair loom"))
+        (.setRowSelectionInterval purchases 0 0)
+        (swap! db d/db-with
+          [(agreement (assoc order
+                        :seller :robert
+                        :deadline-ms 80000000))])
+        (refresh)
+        (is (= 1 (.getSelectedRow purchases)))
+        (is (str/includes? (detail panel) "from Edith"))))))
+
+(deftest citizen-orders-refresh-through-expiry-and-collection
+  (let [db (atom (d/db-with (town/initial-town) [(agreement order)]))
+        id (:e (first (d/datoms @db :aevt :advance/order)))
+        buyer (plans/panel db :alice :hugh)
+        seller (plans/panel db :edith :edith)
+        purchases (table-with (:panel buyer) "Seller")
+        sales (table-with (:panel seller) "Buyer")
+        expired (assoc order :status :expired)
+        checked (assoc expired
+                  :final? true
+                  :seen 8)]
+    (is (= ["Hugh" "12 cloth" "8/12" "Day 2"] (row sales)))
+    (is (= ["Edith" "12 cloth" "2/12" "Day 2"] (row purchases)))
+    (swap! db d/db-with
+      [[:db/retract id :advance/due] [:db/add id :advance/order expired]])
+    ((:refresh seller))
+    ((:refresh buyer))
+    (is (zero? (.getRowCount sales)))
+    (is (str/includes? (detail (:panel buyer))
+                       "Expired · awaiting buyer check"))
+    (is (str/includes? (detail (:panel buyer)) "80 coins paid, 0 reserved"))
+    (swap! db d/db-with [[:db/add id :advance/order checked]])
+    ((:refresh buyer))
+    (is (str/includes? (detail (:panel buyer)) "Expired · awaiting collection"))
+    (swap! db d/db-with
+      [[:db/add id :advance/order (assoc checked :collected 8)]
+       [:db/retract id :advance/waiting]])
+    ((:refresh buyer))
+    (is (zero? (.getRowCount purchases)))
+    (is (= "" (detail (:panel buyer))))
+    (is (= 1 (count (town/advance-orders @db [:hugh]))))))
+
+(deftest fulfilled-orders-awaiting-a-check-show-the-full-goods-name
+  (let [ready (assoc order
+                :good :reinforced-garment
+                :status :fulfilled
+                :fulfilled 12
+                :paid 120)
+        db (d/db-with (town/initial-town)
+                      [{:advance/order ready, :advance/waiting :hugh}])
+        {:keys [panel]} (plans/panel (atom db) :alice nil)
+        table (table-with panel "Seller")
+        goods (.getColumn table "Goods")
+        metrics (.getFontMetrics table (.getFont table))]
+    (is (> (.getPreferredWidth goods)
+           (.stringWidth metrics "12 reinforced garment")))
+    (is (str/includes? (detail panel) "Fulfilled · awaiting buyer check"))
+    (is (str/includes? (detail panel) "Ready for collection: 10"))
+    (is (str/includes? (detail panel) "Known to buyer as ready: 2"))))
+
+(deftest task-header-is-pinned-when-there-are-no-orders
+  (let [base (town/initial-town)
+        db (atom base)
+        {:keys [panel refresh]} (plans/panel db :alice nil)
+        scroll (.getTopComponent panel)
+        table (table-with panel "Task")
+        header (.getTableHeader table)]
+    (is (= header (.getView (.getColumnHeader scroll))))
+    (reset! db (d/db-with base [(agreement order)]))
+    (refresh)
+    (is (= (.getParent table) (.getParent header)))
+    (is (zero? (.getComponentZOrder (.getParent table) header)))
+    (reset! db base)
+    (refresh)
+    (is (= header (.getView (.getColumnHeader scroll))))))

@@ -22,6 +22,37 @@
 
 (defn- at-time [db ms] (d/db-with db [{:town/id :town, :town/time-ms ms}]))
 
+(deftest planned-orders
+  (let [order (fn [buyer seller accepted deadline status collected final?]
+                (cond-> {:advance/order {:buyer buyer,
+                                         :seller seller,
+                                         :good :cloth,
+                                         :quantity 4,
+                                         :coins 20,
+                                         :deadline-ms deadline,
+                                         :accepted-ms accepted,
+                                         :status status,
+                                         :fulfilled 2,
+                                         :collected collected,
+                                         :seen collected,
+                                         :paid 10,
+                                         :final? final?}}
+                  (= status :active) (assoc :advance/due deadline)
+                  (not final?) (assoc :advance/waiting buyer)))
+        db (d/db-with (town/initial-town)
+                      [(order :edith :alice 20 100 :active 0 false)
+                       (order :joan :hugh 10 200 :active 0 false)
+                       (order :alice :will 5 80 :active 1 false)
+                       (order :hugh :edith 6 60 :expired 0 false)
+                       (order :alice :edith 7 70 :expired 2 true)])
+        household (town/planned-orders db :alice nil)
+        personal (town/planned-orders db :alice :alice)]
+    (is (= [:hugh :alice] (mapv :seller (:fulfil household))))
+    (is (= [:hugh :alice] (mapv :buyer (:placed household))))
+    (is (= [0 10] (mapv :reserved (:placed household))))
+    (is (= [:edith] (mapv :buyer (:fulfil personal))))
+    (is (= [:will] (mapv :seller (:placed personal))))))
+
 (deftest market-summary-rolls-over-and-includes-new-trades-for-all-goods
   (let [day-ms (* 24 60 60 1000)
         second-day-ms (* 18 60 60 1000)

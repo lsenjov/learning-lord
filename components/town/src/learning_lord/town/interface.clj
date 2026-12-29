@@ -1,5 +1,6 @@
 (ns learning-lord.town.interface
-  (:require [learning-lord.town.advance :as advance]
+  (:require [datascript.core :as d]
+            [learning-lord.town.advance :as advance]
             [learning-lord.town.commitments :as commitments]
             [learning-lord.town.knowledge :as knowledge]
             [learning-lord.town.skills :as skills]
@@ -58,6 +59,21 @@
     (for [o (advance/orders town)
           :when (or (people (:buyer o)) (people (:seller o)))]
       (assoc o :reserved (advance/reserved o)))))
+
+(defn planned-orders
+  [town household-id citizen-id]
+  (let [people
+          (if citizen-id
+            #{citizen-id}
+            (into #{} (map :citizen/id) (household/members town household-id)))
+        orders (fn [index role by]
+                 (->> (d/datoms town :aevt index)
+                      (map #(advance/order town (:e %)))
+                      (filter #(people (role %)))
+                      (sort-by (juxt by :id))
+                      (mapv #(assoc % :reserved (advance/reserved %)))))]
+    {:fulfil (orders :advance/due :seller :accepted-ms),
+     :placed (orders :advance/waiting :buyer :deadline-ms)}))
 
 (def market-goods inspection/market-goods)
 (def refresh-market inspection/refresh-market)

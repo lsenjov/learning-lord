@@ -1,10 +1,11 @@
 (ns learning-lord.desktop.plans
   (:require [clojure.string :as str]
             [learning-lord.desktop.conversations :as conversations]
+            [learning-lord.desktop.inspection :as inspection]
             [learning-lord.desktop.theme :as theme]
             [learning-lord.town.interface :as town])
-  (:import (java.awt Dimension Insets)
-           (javax.swing JTextArea JSplitPane)))
+  (:import (java.awt BorderLayout Dimension Insets)
+           (javax.swing Box JPanel JTextArea JSplitPane)))
 
 (defn- label
   [x]
@@ -33,10 +34,122 @@
             (when (:lesson plan) [(str "Lesson: " (:lesson plan))])
             (when conversation [(conversations/detail-content conversation)]))))
 
+(defn- goods
+  [{:keys [good quantity]}]
+  (str quantity " " (str/replace (name good) "-" " ")))
+
+(defn- order-detail
+  [{:keys [buyer seller fulfilled collected seen coins paid reserved chest
+           deadline-ms status final? unreachable?],
+    :as order}]
+  (str/join
+    "\n"
+    [(str (label buyer) " ordered " (goods order) " from " (label seller))
+     (str (label status)
+          (cond unreachable? " · collection point unreachable"
+                (and (not= :active status) (not final?))
+                  " · awaiting buyer check"
+                (and final? (> fulfilled collected)) " · awaiting collection"))
+     (str "Due " (inspection/clock-text deadline-ms)) ""
+     (str fulfilled " fulfilled, " collected " collected")
+     (str "Ready for collection: " (- fulfilled collected))
+     (str "Known to buyer as ready: " (- seen collected))
+     (str "Collection point: " (label chest))
+     (str "Agreed price: " coins " coins")
+     (str paid " coins paid, " reserved " reserved")]))
+
+(defn- order-row
+  [fulfil? citizen
+   {:keys [buyer seller fulfilled collected quantity deadline-ms], :as o}]
+  (concat (when-not citizen [(label (if fulfil? seller buyer))])
+          [(label (if fulfil? buyer seller)) (goods o)
+           (str (if fulfil? fulfilled collected) "/" quantity)
+           (str "Day " (town/calendar-day deadline-ms))]))
+
+(defn- task-row
+  [today plan]
+  (let [date (town/calendar-day (:created-ms plan))]
+    [(if (= today date) "Today" (str "Day " date)) (:title plan)
+     (label (:citizen plan)) (label (:status plan))]))
+
+(defn- section
+  [heading columns]
+  (let [table (theme/table columns)
+        header (.getTableHeader table)
+        box (Box/createVerticalBox)]
+    (.setFont table (theme/font 13))
+    (.setRowHeight table 30)
+    (.setFont header (.deriveFont (.getFont header) (float 13)))
+    (when heading (.add box (doto (theme/label heading) (.setAlignmentX 0.0))))
+    (doseq [component [header table]]
+      (.setAlignmentX component 0.0)
+      (.add box component))
+    {:table table, :box box}))
+
+(defn- size-order-columns!
+  [table]
+  (let [header (.getTableHeader table)
+        titles (.getFontMetrics header (.getFont header))
+        cells (.getFontMetrics table (.getFont table))]
+    (doseq [column (enumeration-seq (.getColumns (.getColumnModel table)))
+            :let [i (.getModelIndex column)
+                  width (reduce max
+                          (.stringWidth titles (.getColumnName table i))
+                          (for [r (range (.getRowCount table))]
+                            (.stringWidth cells (.getValueAt table r i))))]]
+      (.setPreferredWidth column (+ 8 width)))))
+
+(defn- selection
+  [sections data]
+  (some (fn [[group {:keys [table]}]]
+          (when-let [item (get (data group) (.getSelectedRow table))]
+            [group item]))
+        sections))
+
+(defn- update-sections!
+  [sections scroll heading citizen data [group item]]
+  (let [orders? (or (seq (:fulfil data)) (seq (:placed data)))
+        index (.indexOf (mapv :id (get data group)) (:id item))
+        target (if (neg? index)
+                 (some #(when (seq (data %)) %) (keys sections))
+                 group)]
+    (when (not= (.isVisible heading) (boolean orders?))
+      (let [{:keys [table box]} (:tasks sections)
+            header (.getTableHeader table)]
+        (.setVisible heading (boolean orders?))
+        (.setColumnHeaderView scroll (when-not orders? header))
+        (when orders? (.setComponentZOrder box header 0))))
+    (doseq [[k {:keys [box table]}] sections
+            :let [items (data k)
+                  row (if (= k :tasks)
+                        (partial task-row (:today data))
+                        (partial order-row (= k :fulfil) citizen))]]
+      (.setVisible box
+                   (boolean (or (seq items) (and (= k :tasks) (not orders?)))))
+      (theme/rows! table (map row items))
+      (when (and (seq items) (not= k :tasks)) (size-order-columns! table)))
+    (when target
+      (.setRowSelectionInterval (get-in sections [target :table])
+                                (max index 0)
+                                (max index 0)))))
+
 (defn panel
   [current-town household citizen]
-  (let [table (theme/table ["When" "Task" "Citizen" "Status"])
-        scroll (theme/scroll table)
+  (let [columns (fn [cols] (if citizen cols (cons "Citizen" cols)))
+        sections
+          (array-map
+            :fulfil (section "Orders to fulfil"
+                             (columns ["Buyer" "Goods" "Fulfilled" "Due"]))
+            :placed (section "Orders placed"
+                             (columns ["Seller" "Goods" "Collected" "Due"]))
+            :tasks (section nil ["When" "Task" "Citizen" "Status"]))
+        heading (doto (theme/label "Advance orders")
+                  (.setForeground theme/russet)
+                  (.setAlignmentX 0.0))
+        stack (Box/createVerticalBox)
+        scroll (theme/scroll (doto (JPanel. (BorderLayout.))
+                               (.setBackground theme/paper)
+                               (.add stack BorderLayout/NORTH)))
         detail (doto (JTextArea.)
                  (.setEditable false)
                  (.setLineWrap true)
@@ -47,48 +160,54 @@
                  (.setForeground theme/ink))
         detail-scroll (theme/scroll detail)
         split (JSplitPane. JSplitPane/VERTICAL_SPLIT scroll detail-scroll)
-        rows (volatile! [])
-        day (volatile! nil)
+        rows (volatile! {})
         render (fn []
-                 (let [plan (get @rows (.getSelectedRow table))
-                       text (if plan
-                              (detail-text plan
-                                           (town/conversation @current-town
-                                                              (:conversation
-                                                                plan)))
-                              "")]
+                 (let [[group item] (selection sections @rows)
+                       text (cond (nil? item) ""
+                                  (= group :tasks) (detail-text
+                                                     item
+                                                     (town/conversation
+                                                       @current-town
+                                                       (:conversation item)))
+                                  :else (order-detail item))]
                    (when (not= (.getText detail) text)
                      (.setText detail text)
                      (.setCaretPosition detail 0))))
         refresh (fn []
                   (let [db @current-town
-                        plans (if citizen
-                                (town/citizen-plans db citizen)
-                                (town/plans db household))
-                        today (town/calendar-day (town/time-ms db))]
-                    (when (or (not= @day today) (not= plans @rows))
-                      (let [selected (:id (get @rows (.getSelectedRow table)))]
-                        (vreset! day today)
-                        (vreset! rows plans)
-                        (theme/rows!
-                          table
-                          (for [p plans
-                                :let [date (town/calendar-day (:created-ms p))]]
-                            [(if (= today date) "Today" (str "Day " date))
-                             (:title p) (label (:citizen p))
-                             (label (:status p))]))
-                        (when (seq plans)
-                          (let [i (max 0 (.indexOf (mapv :id plans) selected))]
-                            (.setRowSelectionInterval table i i)))))
-                    (render)))
-        listener (reify
-                   javax.swing.event.ListSelectionListener
-                     (valueChanged [_ e]
-                       (when-not (.getValueIsAdjusting e) (render))))]
-    (.setFont table (theme/font 13))
-    (.setRowHeight table 30)
-    (.setPreferredSize scroll (Dimension. 348 180))
+                        today (town/calendar-day (town/time-ms db))
+                        data (assoc (town/planned-orders db household citizen)
+                               :today today
+                               :tasks (if citizen
+                                        (town/citizen-plans db citizen)
+                                        (town/plans db household)))]
+                    (when (not= data @rows)
+                      (let [selected (selection sections @rows)]
+                        (vreset! rows data)
+                        (update-sections! sections
+                                          scroll
+                                          heading
+                                          citizen
+                                          data
+                                          selected))
+                      (.revalidate stack)
+                      (.repaint stack))
+                    (render)))]
+    (.add stack heading)
+    (doseq [[group {:keys [box table]}] sections]
+      (.setAlignmentX box 0.0)
+      (.add stack box)
+      (.addListSelectionListener (.getSelectionModel table)
+                                 (reify
+                                   javax.swing.event.ListSelectionListener
+                                     (valueChanged [_ e]
+                                       (when-not (.getValueIsAdjusting e)
+                                         (when (>= (.getSelectedRow table) 0)
+                                           (doseq [[other view] sections
+                                                   :when (not= group other)]
+                                             (.clearSelection (:table view))))
+                                         (render))))))
+    (.setPreferredSize scroll (Dimension. 348 210))
     (.setPreferredSize detail-scroll (Dimension. 348 250))
-    (.addListSelectionListener (.getSelectionModel table) listener)
     (refresh)
     {:panel split, :refresh refresh}))
