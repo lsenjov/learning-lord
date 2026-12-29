@@ -2,6 +2,7 @@
   (:require [clojure.string :as str]
             [datascript.core :as d]
             [learning-lord.town.calendar :as calendar]
+            [learning-lord.town.advance :as advance]
             [learning-lord.town.construction :as construction]
             [learning-lord.town.economy :as economy]
             [learning-lord.town.food :as food]
@@ -87,7 +88,10 @@
   (let [citizen (:question/citizen q)
         good (:question/good q)
         {:keys [purpose commission]} (peek (:question/causes q))
-        stock (delay (household/planning-stock town citizen))]
+        stock (delay (update (household/planning-stock town citizen)
+                             good
+                             (fnil + 0)
+                             (advance/expected town citizen good)))]
     (cond commission
             (let [project (construction/assigned-order town citizen)]
               (when (= commission (:object project))

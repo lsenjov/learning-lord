@@ -1,7 +1,10 @@
 (ns learning-lord.town.conversation
   "Only active conversations have state. Completed turns stand alone so
   later changes to personal memories cannot rewrite a conversation."
-  (:require [learning-lord.town.planning :as planning]
+  (:require [learning-lord.town.advance :as advance]
+            [learning-lord.town.advance-quote :as quote]
+            [learning-lord.town.pricing :as pricing]
+            [learning-lord.town.planning :as planning]
             [learning-lord.town.commitments :as plans]
             [learning-lord.town.knowledge :as knowledge]
             [clojure.string :as str]
@@ -224,6 +227,140 @@
           :when (<= (abs (- (second (:v b)) (second (:v a)))) window)]
       [(:e a) (:e b)])))
 
+(defn- request
+  [town buyer seller good quantity maximum time]
+  (when (and (integer? quantity)
+             (pos? quantity)
+             (advance/eligible? good)
+             (not= (:citizen/household buyer) (:citizen/household seller))
+             (availability/seller-knows-good? seller good)
+             (pos? (household/known-balance town buyer)))
+    {:kind :advance-request,
+     :speaker (:citizen/id buyer),
+     :recipient (:citizen/id seller),
+     :good good,
+     :quantity quantity,
+     :maximum maximum,
+     :occurred-ms time,
+     :text (str "I still need "
+                quantity
+                " "
+                (speech/goods good quantity)
+                ". Can you set that aside for me as you make it?")}))
+
+(defn- agreement-talk
+  [town {:keys [speaker recipient good quantity maximum]} time]
+  (let [seller (d/entity town [:citizen/id recipient])
+        buyer (d/entity town [:citizen/id speaker])
+        selling (* quantity (trade/expected-price seller :sell good))
+        buying (* quantity (trade/expected-price buyer :buy good))
+        limit (long (min (household/known-balance town buyer)
+                         (or maximum buying)))]
+    (when-let [{:keys [minimum], :as terms}
+                 (quote/estimate town seller good quantity time)]
+      (merge terms
+             {:buyer speaker,
+              :seller recipient,
+              :good good,
+              :quantity quantity,
+              :turns [],
+              :sell-baseline selling,
+              :buy-baseline buying,
+              :maximum limit,
+              :ask (pricing/starting-ask selling minimum 0),
+              :bid (pricing/starting-bid buying limit)}))))
+
+(defn- bargain
+  [{:keys [buyer seller good quantity duration-ms turns], :as terms}]
+  (let [i (count turns)
+        {:keys [coins action], :as response} (trade/negotiation-turn terms i)
+        price (or coins (:coins (peek turns)))
+        days (/ duration-ms calendar/day-ms)]
+    {:kind :advance-price,
+     :speaker (if (even? i) seller buyer),
+     :good good,
+     :action action,
+     :coins price,
+     :terms (update terms :turns conj response),
+     :text (case action
+             :offer (str
+                      "I can have "
+                      quantity
+                      " "
+                      (speech/goods good quantity)
+                      " ready within "
+                      (if (= days 1) "a day" (format "%.2f days" (double days)))
+                      " for "
+                      coins
+                      " coins.")
+             :counteroffer (str "How about " coins " coins?")
+             :accept (str "Agreed, " price " coins.")
+             :reject "I can't agree to that price.")}))
+
+(defn- order-reply
+  [town turn time]
+  (case (:kind turn)
+    :stock-answer (when (zero? (:available turn))
+                    (request town
+                             (d/entity town [:citizen/id (:recipient turn)])
+                             (d/entity town [:citizen/id (:speaker turn)])
+                             (:good turn)
+                             (:wanted turn)
+                             nil
+                             time))
+    :advance-request (if-let [terms (agreement-talk town turn time)]
+                       (bargain terms)
+                       {:kind :advance-declined,
+                        :speaker (:recipient turn),
+                        :good (:good turn),
+                        :text "I can't promise that much in time."})
+    :advance-price (when (#{:offer :counteroffer} (:action turn))
+                     (bargain (:terms turn)))
+    nil))
+
+(defn- continue-trades
+  [town time urgent?]
+  (reduce (fn [db {:keys [e v]}]
+            (let [db (d/db-with db [[:db/retract e :citizen/advance-request]])
+                  buyer (d/entity db e)
+                  seller (d/entity db [:citizen/id (:seller v)])
+                  pair [buyer seller]]
+              (if-let [topic (when (and (every? available? pair)
+                                        (not-any? #(urgent? db % time) pair)
+                                        (not-any? (negotiating db)
+                                                  (map :citizen/id pair))
+                                        (trade/in-talking-range?
+                                          (household/room-geometry db)
+                                          (:citizen/position buyer)
+                                          (:citizen/position seller)))
+                               (request db
+                                        buyer
+                                        seller
+                                        (:good v)
+                                        (:quantity v)
+                                        (:maximum v)
+                                        time))]
+                (start db pair time :encounter topic true)
+                db)))
+    town
+    (d/datoms town :aevt :citizen/advance-request)))
+
+(defn- progress-report
+  [town pair time]
+  (some (fn [[buyer vendor]]
+          (some (fn [{:keys [seller good id seen final?]}]
+                  (when (and (not final?) (= seller (:citizen/id vendor)))
+                    (let [{:keys [status fulfilled]} (advance/order town id)]
+                      (when (or (not= status :active) (< seen fulfilled))
+                        {:kind :order-update,
+                         :speaker seller,
+                         :good good,
+                         :order id,
+                         :occurred-ms time,
+                         :relevant? true}))))
+                (advance/pending town buyer)))
+        [pair (reverse pair)]))
+
 (defn- opportunities
   [town time urgent?]
   (let [busy (delay (negotiating town))
@@ -253,7 +390,8 @@
                                             @room
                                             (:citizen/position a)
                                             (:citizen/position b)))
-                                 (or (planning/encounter town citizens time)
+                                 (or (progress-report town citizens time)
+                                     (planning/encounter town citizens time)
                                      (questions/topic citizens time)))]
                   (let [fresh? (< (- time (:occurred-ms topic)) calendar/day-ms)
                         interesting? (:relevant? topic)
@@ -334,8 +472,8 @@
                 :memory/type :enquiry
                 :memory/role :seller
                 :memory/partner speaker)
-        (not (availability/on-sale? town listener good)) (assoc :memory/outcome
-                                                           :out-of-stock))
+        (not (availability/on-sale? town listener good time))
+          (assoc :memory/outcome :out-of-stock))
       (assoc memory
         :memory/type :stock-answer
         :memory/originator speaker
@@ -344,7 +482,15 @@
 (defn- recheck
   [town {:keys [kind speaker originator interaction answer-to], :as pending}
    time]
-  (cond (= kind :question) (or (supply-question town pending time) pending)
+  (cond (= kind :order-update)
+          (let [{:keys [fulfilled collected good status]}
+                  (advance/order town (:order pending))]
+            (assoc pending
+              :text (str "I've set aside " (- fulfilled collected)
+                         " " (speech/goods good (- fulfilled collected))
+                         " for you." (when (= status :expired)
+                                       " Time ran out for the rest."))))
+        (= kind :question) (or (supply-question town pending time) pending)
         (= kind :stock-answer) (stock-answer town pending time)
         (and (= kind :restock) (= speaker originator))
           (let [seller (d/entity town [:citizen/id speaker])]
@@ -361,6 +507,30 @@
   (let [id (:db/id record)
         state (:conversation/state record)
         pending (recheck town (:pending state) time)
+        accepting? (and (= :advance-price (:kind pending))
+                        (= :accept (:action pending)))
+        settled (if accepting?
+                  (let [{:keys [seller good quantity chest duration-ms],
+                         :as terms}
+                          (:terms pending)
+                        vendor (d/entity town [:citizen/id seller])
+                        current (quote/estimate town vendor good quantity time)]
+                    (if (and (= chest (:chest current))
+                             (<= (:duration-ms current) duration-ms)
+                             (<= (:minimum current) (:coins pending)))
+                      (advance/accept town
+                                      (assoc terms
+                                        :coins (:coins pending)
+                                        :deadline-ms (+ time duration-ms))
+                                      time)
+                      town))
+                  town)
+        pending (if (and accepting? (identical? town settled))
+                  (assoc pending
+                    :action :reject
+                    :text "I can't complete this order.")
+                  pending)
+        town settled
         utterance
           (speech/utterance pending time (peek (:conversation/turns record)))
         reports (if (and (#{:question :stock-answer} (:kind utterance))
@@ -375,12 +545,13 @@
                            (:promise :production-plan)
                              (:conversation/participants record)
                            (mapv #(names (:memory/citizen %)) reports)))
-        turns (conj (:conversation/turns record) turn)
+        turns (conj (:conversation/turns record) (dissoc turn :terms :maximum))
         town (d/db-with town
                         (conj reports [:db/add id :conversation/turns turns]))
         town (availability/hear town reports)
         town
           (case (:kind turn)
+            :order-update (advance/observe town (:order turn) time)
             :outcome (planning/hear town turn id time)
             :promise
               (plans/accept town citizens (:speaker turn) (:spec turn) id time)
@@ -397,7 +568,8 @@
         people (mapv #(d/entity town (:db/id %)) citizens)
         breakfast? (= :breakfast (:conversation/kind record))
         reply (when-not ending
-                (or (cond (= :request (:kind turn)) (planning/promise-turn turn)
+                (or (order-reply town turn time)
+                    (cond (= :request (:kind turn)) (planning/promise-turn turn)
                           (#{:promise :outcome} (:kind turn))
                             (or (if breakfast?
                                   (planning/topic town people time)
@@ -488,7 +660,8 @@
 
 (defn advance
   [town active time urgent?]
-  (let [town (progress-active town active time urgent?)]
+  (let [town (progress-active town active time urgent?)
+        town (continue-trades town time urgent?)]
     (if (and (zero? (mod time opportunity-ms))
              (or (seq (d/datoms town :aevt :memory/interaction))
                  (seq (d/datoms town :aevt :question/active-for))

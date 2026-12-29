@@ -656,7 +656,7 @@
                                           true)))
               (d/datoms town :aevt :citizen/action)))))
 
-(defn- workstation-job
+(defn workstation-job
   ([town citizen good activity]
    (workstation-job town citizen good activity true))
   ([town citizen good activity available?]
@@ -1002,9 +1002,11 @@
                                     (fnil + 0)
                                     n)]])
             vendor (d/entity db (:db/id seller))]
-        (if (and (pos? n)
-                 (pos? (:available
-                         (availability/sale-stock db vendor good :choose nil))))
+        (if (and
+              (pos? n)
+              (pos?
+                (:available
+                  (availability/sale-stock db vendor good :choose at false))))
           (long (Math/ceil (double at)))
           (recur db next-carry more))))))
 

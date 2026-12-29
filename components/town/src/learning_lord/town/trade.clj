@@ -1,5 +1,6 @@
 (ns learning-lord.town.trade
-  (:require [learning-lord.town.flock :as flock]
+  (:require [learning-lord.town.advance :as advance]
+            [learning-lord.town.flock :as flock]
             [learning-lord.town.availability :as availability]
             [learning-lord.town.comfort :as comfort]
             [learning-lord.town.decision :as decision]
@@ -689,7 +690,7 @@
                      ;; A stall can sell out while the seller still has
                      ;; stock for direct sales.
                      (if (and (:market? entry)
-                              (availability/on-sale? db-after vendor good))
+                              (availability/on-sale? db-after vendor good time))
                        (market/closing-time time)
                        (when estimate (estimate db-after vendor good time)))))
         db (if expected
@@ -699,7 +700,18 @@
              db-after)
         account (when purchase (d/entity db purchase))
         db (if account (availability/record db account) db)
-        tx (when account (questions/purchase account))]
+        remaining (- (:wanted action 0)
+                     (if (= :accepted (:outcome entry)) (:quantity action) 0))
+        tx (cond-> (vec (when account (questions/purchase account)))
+             (and (not (:market? action))
+                  (pos? remaining)
+                  (advance/eligible? (:good action))
+                  (or (:sold-out? entry) (= :out-of-stock (:outcome entry))))
+               (conj [:db/add (:db/id buyer) :citizen/advance-request
+                      {:seller (:citizen/id seller),
+                       :good (:good action),
+                       :quantity remaining,
+                       :maximum (:advance-limit action)}]))]
     (if (seq tx) (d/db-with db tx) db)))
 
 (defn- introduce
@@ -746,6 +758,9 @@
                  :contact-ms time
                  :sell-unit sell-unit
                  :buy-unit buy-unit)
+        action (if (and (< stock wanted) (advance/eligible? good))
+                 (assoc action :advance-limit (ceiling-fn (- wanted stock)))
+                 action)
         scarce? (< (stock-hours good stock) 4)
         share (tax/revenue-share town seller)
         rate (if (pos? offered) (discount town seller source good time) 0)
@@ -854,7 +869,7 @@
              (and acceptable? (not negative?))
              (or final? negative?))))
 
-(defn- negotiation-turn
+(defn negotiation-turn
   [{:keys [turns minimum maximum sell-baseline buy-baseline ask bid]} index]
   (let [quote (:coins (peek turns))
         seller-counter

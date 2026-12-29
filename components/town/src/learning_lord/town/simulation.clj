@@ -566,6 +566,9 @@
           [(:activity delivery) delivery]))
       (if (:citizen/household citizen)
         (or
+          (when-let [task (when-not (or (urgent? town citizen time) provision?)
+                            (advance/collection town citizen time))]
+            [(:activity task) task])
           (market-choice town citizen time)
           (when provision?
             (if-let [job (farm-job town citizen time true)]

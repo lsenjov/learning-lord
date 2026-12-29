@@ -1,5 +1,6 @@
 (ns learning-lord.town.supply
   (:require [datascript.core :as d]
+            [learning-lord.town.advance :as advance]
             [learning-lord.town.calendar :as calendar]
             [learning-lord.town.farming :as farming]
             [learning-lord.town.household :as household]
@@ -51,6 +52,11 @@
                 +
                 (:citizen/inventory citizen {})
                 (household/known-storage-total town citizen :chest/inventory))
+        anticipated (reduce
+                      (fn [s o]
+                        (update s (:good o) (fnil + 0) (advance/anticipated o)))
+                      stock
+                      (advance/pending town citizen))
         incoming (concat (deliveries members time)
                          (passive-output town citizen)
                          (farming/expected-harvests town members time))]
@@ -66,7 +72,7 @@
                         (update-in [:incoming (:db/id member) good]
                                    (fnil + 0)
                                    kept)))))
-      {:expected stock, :tomorrow stock, :carry {}}
+      {:expected anticipated, :tomorrow anticipated, :carry {}}
       (sort-by first
                (filter #(<= (first %) (+ time (* 4 calendar/day-ms)))
                  incoming)))))

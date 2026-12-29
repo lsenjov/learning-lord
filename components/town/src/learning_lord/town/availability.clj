@@ -158,19 +158,22 @@
    (sale-stock* town seller good source time (when market? time) true)))
 
 (defn on-sale?
-  [town seller good]
-  ;; News describes ordinary direct offers. Only stalls and discounts
-  ;; exclude commitments.
-  (and (supplier-profession good)
-       (seller-knows-good? seller good)
-       (pos? (:available (sale-stock town seller good :choose nil)))))
+  ([town seller good]
+   (on-sale? town
+             seller
+             good
+             (:town/time-ms (d/entity town [:town/id :town]) 0)))
+  ([town seller good time]
+   (and (supplier-profession good)
+        (seller-knows-good? seller good)
+        (pos? (:available (sale-stock town seller good :choose time false))))))
 
 (defn current-restocks
   [citizen time]
   (let [db (d/entity-db citizen)]
     (when (:memory/restock-for (d/schema db))
       (filter #(and (<= (:memory/occurred-ms %) time)
-                    (on-sale? db citizen (:memory/good %)))
+                    (on-sale? db citizen (:memory/good %) time))
         (:memory/_restock-for citizen)))))
 
 (defn- restock-tx
@@ -182,8 +185,8 @@
                       (:memory/_restock-for seller))]
     (mapcat (fn [[good n]]
               (when (and (pos? n)
-                         (on-sale? after seller good)
-                         (not (and prior (on-sale? before prior good))))
+                         (on-sale? after seller good time)
+                         (not (and prior (on-sale? before prior good time))))
                 (let [event (str "restock-" id "-" good)]
                   (cond-> [{:db/id event,
                             :memory/type :restock,
@@ -314,6 +317,16 @@
   (let [asked-on (:asked-on (:citizen/trade-memory citizen))]
     (and (not= (get asked-on [seller good]) (calendar/calendar-day time))
          (or (not wait-until) (<= wait-until time)))))
+
+(defn sourcing-delay
+  [citizen seller good time]
+  (let [wait (get-in (beliefs citizen time) [good seller :wait-until] time)
+        asked (get-in citizen [:citizen/trade-memory :asked-on [seller good]])
+        tomorrow (if (= asked (calendar/calendar-day time))
+                   (- calendar/day-ms
+                      (mod (calendar/civil-time-ms time) calendar/day-ms))
+                   0)]
+    (max tomorrow (- wait time))))
 
 (defn eligible?
   [citizen seller good time visible?]

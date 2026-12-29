@@ -3,6 +3,9 @@
             [datascript.core :as d]
             [learning-lord.town.advance :as advance]
             [learning-lord.town.availability :as availability]
+            [learning-lord.town.conversation :as conversation]
+            [learning-lord.town.supply :as supply]
+            [learning-lord.town.trade :as trade]
             [learning-lord.town.calendar :as calendar]
             [learning-lord.town.household :as home]
             [learning-lord.town.simulation :as sim]
@@ -228,3 +231,113 @@
                                                 :thread
                                                 :choose
                                                 nil))))))
+
+(defn- approach
+  [db]
+  (let [seller (resident db :alice)]
+    (d/db-with db
+               [{:citizen/id :edith,
+                 :citizen/position (:citizen/position seller),
+                 :citizen/activity :shopping}
+                {:citizen/id :alice,
+                 :citizen/activity :idle,
+                 :citizen/inventory {:thread 36}}])))
+
+(defn- finish-talk
+  [db start]
+  (loop [db (conversation/advance db [] start (constantly false))
+         left 10]
+    (let [active (conversation/active db)]
+      (if (and (seq active) (pos? left))
+        (recur (conversation/advance db
+                                     active
+                                     (:due-ms (:v (first active)))
+                                     (constantly false))
+               (dec left))
+        db))))
+
+(defn- ask
+  [db n]
+  (let [action {:kind :trade,
+                :good :cloth,
+                :wanted n,
+                :seller :alice,
+                :activity :shopping}
+        db (d/db-with db [{:citizen/id :edith, :citizen/action action}])]
+    (loop [db db
+           t 0]
+      (let [buyer (resident db :edith)
+            task (:citizen/action buyer)]
+        (if (and (= :trade (:kind task)) (< t 200000))
+          (let [[db until]
+                  (trade/step db buyer task t 200000 (constantly 5000))]
+            (recur db until))
+          (finish-talk db t))))))
+
+(deftest a-stockout-can-become-a-negotiated-order
+  (let [db (approach (sim/initial-town))
+        agreed (ask db 12)
+        o (order agreed)]
+    (is (= [:edith :alice :cloth 12 :active]
+           ((juxt :buyer :seller :good :quantity :status) o)))
+    (is (= 12 (advance/expected agreed (resident agreed :edith) :cloth)))
+    (is (= (- (household-coins db :edith) (:coins o 0))
+           (household-coins agreed :edith)))
+    (is (<= 86400000 (- (:deadline-ms o 0) (:accepted-ms o 0)) (* 7 86400000)))
+    (is (= 12
+           (get-in (supply/forecast agreed (resident agreed :edith) 0)
+                   [:tomorrow :cloth])))
+    (is (nil? (get-in (resident agreed :edith) [:citizen/inventory :cloth])))))
+
+(deftest an-immediate-sale-leaves-only-the-shortfall-for-negotiation
+  (let [db (-> (sim/initial-town)
+               approach
+               (d/db-with [{:place/id :alice-chest,
+                            :chest/inventory {:cloth 2}}]))
+        agreed (ask db 12)]
+    (is (= 10 (:quantity (order agreed))))
+    (is (= 2 (get-in (resident agreed :edith) [:citizen/action :quantity])))
+    (is (= 12
+           (get-in (supply/forecast agreed (resident agreed :edith) 0)
+                   [:tomorrow :cloth])))))
+
+(deftest an-unreachable-check-allows-replacement-without-destroying-ownership
+  (let [paid (-> (sim/initial-town)
+                 (advance/accept terms 0)
+                 (at-chest :alice {:citizen/inventory {:cloth 12}})
+                 (fulfil {}))
+        buyer (resident paid :edith)
+        task (advance/collection paid buyer 86400000)
+        blocked (d/db-with paid [[:db/retractEntity (:db/id (chest paid))]])
+        [checked _] (advance/visit blocked
+                                   (resident blocked :edith)
+                                   task
+                                   86400000
+                                   86400001
+                                   nil)]
+    (is (= :check-order (:kind task)))
+    (is (= 12 (advance/expected paid buyer :cloth)))
+    (is (zero? (advance/expected checked (resident checked :edith) :cloth)))
+    (is (= [12 0 181] ((juxt :fulfilled :collected :paid) (order checked))))))
+
+(deftest acceptance-checks-room-across-housemates
+  (let [db (advance/accept (sim/initial-town)
+                           (assoc terms
+                             :good :planks
+                             :quantity 6)
+                           0)
+        second-order (assoc terms
+                       :good :planks
+                       :quantity 6
+                       :buyer :robert
+                       :seller :hugh)]
+    (is (= 1 (count (advance/orders db))))
+    (is (identical? db (advance/accept db second-order 0)))))
+
+(deftest reserving-existing-stock-does-not-need-more-space
+  (let [store {:place/id :chest,
+               :place/kind :chest,
+               :chest/inventory {:cloth 2, :flax 99760}}
+        prior [{:chest :chest, :good :cloth, :quantity 1, :fulfilled 0}]]
+    (is (advance/room-for? store prior :cloth 1))
+    (is (not (advance/room-for? store prior :cloth 2)))))

@@ -7,6 +7,7 @@
             [learning-lord.town.goods :as goods]
             [learning-lord.town.food :as food]
             [learning-lord.town.household :as home]
+            [learning-lord.town.navigation :as navigation]
             [learning-lord.town.production :as production]
             [learning-lord.town.report :as report]
             [learning-lord.town.tax :as tax]))
@@ -57,6 +58,21 @@
        (some #(get (production/recipes %) :tradable? true)
              (production/methods-by-good good))))
 
+(defn room-for?
+  [store orders good quantity]
+  (let [committed (reduce
+                    (fn [totals o]
+                      (if (= (:chest o) (:place/id store))
+                        (update totals (:good o) (fnil + 0) (outstanding o))
+                        totals))
+                    {good quantity}
+                    orders)
+        ;; Stock already in this chest changes ownership without taking
+        ;; more space.
+        required (merge-with max (:chest/inventory store {}) committed)]
+    (<= (+ (goods/weight required) (:chest/reserved-grams store 0))
+        (goods/capacity (:place/kind store)))))
+
 (defn accept
   [town {:keys [buyer seller quantity good coins deadline-ms chest], :as terms}
    time]
@@ -73,6 +89,12 @@
                (= :sheep-pen (:place/kind store))
                (home/storage? (:place/kind store)))
              (and (integer? quantity) (pos? quantity))
+             (or (= :sheep good)
+                 (room-for? store
+                            (map #(order town (:e %))
+                              (d/datoms town :aevt :advance/due))
+                            good
+                            quantity))
              (and (integer? coins) (pos? coins))
              (<= coins (:household/coins purse 0))
              (integer? deadline-ms)
@@ -331,3 +353,29 @@
             (let [db (observe (clear) id time)]
               [(pickup db buyer fixture (order db id)) time])
           :else (move-towards town buyer approach time end))))
+
+(defn collection
+  [town buyer time]
+  (some (fn [{:keys [id good seen collected checked-ms accepted-ms deadline-ms
+                     position final? unreachable?]}]
+          (let [due? (and (not final?) (>= time deadline-ms))
+                near? (and position
+                           (< (navigation/distance position
+                                                   (:citizen/position buyer))
+                              12))
+                retry? (or (not unreachable?)
+                           (>= (- time checked-ms) calendar/day-ms))
+                check? (and near?
+                            (not final?)
+                            (>= (- time (or checked-ms accepted-ms)) 3600000))]
+            (when
+              (and retry?
+                   (or due? (> seen collected) check? (and unreachable? near?)))
+              (if (or due? (pos? (goods/pack-space buyer good)))
+                {:kind :check-order,
+                 :activity :collecting,
+                 :order id,
+                 :good good,
+                 :position position}
+                (home/unload-food town buyer)))))
+        (sort-by (juxt :deadline-ms :id) (pending town buyer))))

@@ -238,3 +238,19 @@
                             [{:citizen/id :robert, :citizen/inventory stock}])
             q (first (questions/active (citizen town :robert)))]
         (is (= expected (needs/shortfall town q 1000)))))))
+
+(deftest a-shortfall-is-requested-only-after-the-stock-answer
+  (let [answered (-> (ready 0)
+                     start
+                     (progress 190000)
+                     (progress 200000))
+        requested (progress answered 210000)
+        interrupted (progress (d/db-with answered
+                                         [{:citizen/id :agnes,
+                                           :citizen/activity :walking}])
+                              205000)]
+    (is (= 2 (count (:turns (record answered)))))
+    (is (= :thomas (:speaker (last (:turns (record requested))))))
+    (is (re-find #"12 planks" (:text (last (:turns (record requested))))))
+    (is (= 2 (count (:turns (record interrupted)))))
+    (is (empty? (d/datoms requested :aevt :advance/order)))))
