@@ -90,6 +90,48 @@
         (.doClick toggle 0)
         (is (= 1 (.getRowCount book) (.getRowCount turns)))))))
 
+(deftest selecting-advance-sale-shows-agreement-and-clears-it-for-trades
+  (let [ordinary {:time-ms 100,
+                  :good :flax,
+                  :quantity 200,
+                  :coins 30,
+                  :outcome :accepted,
+                  :turns
+                    [{:side :buyer, :action :offer, :time-ms 80, :coins 30}]}
+        advance (assoc ordinary
+                  :time-ms 110
+                  :turns []
+                  :agreement {:id 7,
+                              :quantity 1000,
+                              :coins 140,
+                              :deadline-ms 86400000,
+                              :accepted-ms 50})]
+    (with-redefs [town/ledger (constantly [ordinary advance])]
+      (let [panel (ledger/panel :snapshot)
+            widgets (tree-seq #(instance? java.awt.Container %)
+                              #(.getComponents %)
+                              panel)
+            [book details] (filter #(instance? javax.swing.JTable %) widgets)
+            selection (.getSelectionModel book)]
+        (is (= 2 (.getRowCount book)))
+        (is (= ["200 Flax" "0.15 coins" "30 coins" "Advance sale"]
+               (mapv #(.getValueAt book 0 %) [1 2 3 4])))
+        (is (= 2 (.getColumnCount details)))
+        (is (= 3 (.getRowCount details)))
+        (.setSelectionInterval selection 1 1)
+        (is (= 1 (.getRowCount details)))
+        (is (= "Time" (.getColumnName details 0)))
+        (.setSelectionInterval selection 0 0)
+        (is (= "Agreement detail" (.getColumnName details 0)))
+        (is (= [["Agreed quantity" "1000"] ["Agreed total" "140 coins"]
+                ["Deadline" "Day 2 06:00:00"]]
+               (mapv (fn [row] [(.getValueAt details row 0)
+                                (.getValueAt details row 1)])
+                 (range (.getRowCount details)))))
+        (.setSelectionInterval selection 1 1)
+        (is (= 5 (.getColumnCount details)))
+        (is (= "Offer" (.getValueAt details 0 2)))))))
+
 (deftest estimates-are-part-of-the-sellers-reply
   (is (= [["Day 1 06:00:00" "Seller" "Restock estimate" nil "Day 2 06:00:00"]]
          (turn-rows {:time-ms 0, :turns [], :restock-ms 86400000}))))

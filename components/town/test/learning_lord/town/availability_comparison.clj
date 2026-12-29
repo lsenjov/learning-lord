@@ -38,7 +38,7 @@
 
 (defn- summary
   [db day needs continuing meal-delays stalled-days output]
-  (let [ledger (trade/ledger db)
+  (let [ledger (remove :agreement (trade/ledger db))
         start (* (dec day) calendar/day-ms)
         within? #(<= start % (dec (+ start calendar/day-ms)))
         day-ledger (filter #(within? (:time-ms %)) ledger)

@@ -8,6 +8,7 @@
             [learning-lord.town.trade :as trade]
             [learning-lord.town.calendar :as calendar]
             [learning-lord.town.household :as home]
+            [learning-lord.town.inspection :as inspection]
             [learning-lord.town.simulation :as sim]
             [learning-lord.town.tax :as tax]))
 
@@ -64,6 +65,50 @@
                              (d/entity settled [:citizen/id :edith])
                              :cloth)))))
 
+(deftest market-records-each-advance-sale-at-settlement
+  (let [accepted (advance/accept (sim/initial-town) terms 0)
+        id (:id (order accepted))
+        partial (advance/settle accepted id 5 100)
+        market (inspection/refresh-market partial nil)
+        day-two (* 18 3600000)
+        finished (-> partial
+                     (advance/settle id 3 day-two)
+                     (advance/settle id 99 (inc day-two))
+                     (d/db-with [{:town/id :town,
+                                  :town/time-ms (inc day-two)}]))
+        updated (inspection/refresh-market finished market)
+        sales (trade/ledger finished)
+        buyer #(d/entity % [:citizen/id :edith])]
+    (is (empty? (trade/ledger accepted)))
+    (is (= [[100 5 75] [day-two 3 45] [(inc day-two) 4 61]]
+           (mapv (juxt :time-ms :quantity :coins) sales)))
+    (is (every? #(= [:accepted :edith :alice :cloth]
+                    ((juxt :outcome :buyer :seller :good) %))
+                sales))
+    (is (every? #(= {:id id,
+                     :accepted-ms 0,
+                     :quantity 12,
+                     :coins 181,
+                     :deadline-ms 86400000}
+                    (:agreement %))
+                sales))
+    (is (= (advance/pending accepted (buyer accepted))
+           (advance/pending finished (buyer finished))))
+    (is (= [[5 75 15 15 15 {}] [7 106 106/7 15 61/4 {}]]
+           (mapv (juxt :units :coins :average :low :high :failures)
+             (inspection/market-days updated :cloth))))
+    (is (= (reverse sales) (get-in updated [:recent :cloth])))
+    (is (= updated (inspection/refresh-market finished updated)))))
+
+(deftest zero-coin-instalments-still-count-the-units-sold
+  (let [accepted (advance/accept (sim/initial-town) (assoc terms :coins 1) 0)
+        id (:id (order accepted))
+        settled (-> accepted
+                    (advance/settle id 1 100)
+                    (advance/settle id 11 200))]
+    (is (= [[1 0] [11 1]]
+           (mapv (juxt :quantity :coins) (trade/ledger settled))))))
+
 (deftest expiry-refunds-the-unpaid-balance-but-keeps-buyer-memory
   (let [db (sim/initial-town)
         accepted (advance/accept db terms 0)
@@ -101,6 +146,7 @@
         seller-household (:citizen/household (d/entity db
                                                        [:citizen/id :alice]))]
     (is (= [:fulfilled 12 181] ((juxt :status :fulfilled :paid) settled-order)))
+    (is (= [[12 181]] (mapv (juxt :quantity :coins) (trade/ledger settled))))
     (is (= (- (household-coins db buyer-household) 181)
            (household-coins settled buyer-household)))
     (is (= (+ (household-coins db seller-household) 136)
@@ -170,6 +216,7 @@
     (is (= 4 (:collected (order first-load))))
     (is (= 480 (:chest/reserved-grams (chest first-load))))
     (is (= 8 (:collected (order last-load))))
+    (is (= [[8 120]] (mapv (juxt :quantity :coins) (trade/ledger last-load))))
     (is (empty? (advance/pending last-load (resident last-load :edith))))
     (is (zero? (:chest/reserved-grams (chest last-load))))
     (is (= 120

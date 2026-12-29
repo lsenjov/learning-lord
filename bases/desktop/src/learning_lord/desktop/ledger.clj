@@ -32,12 +32,12 @@
   (str (theme/amount quantity) " " (title good)))
 
 (defn- entry-row
-  [{:keys [time-ms good quantity coins outcome buyer seller]}]
+  [{:keys [time-ms good quantity coins outcome buyer seller agreement]}]
   [(inspection/clock-text time-ms) (lot-text {:good good, :quantity quantity})
    (when (and (= :accepted outcome) (pos? quantity))
      (str (theme/amount (/ coins quantity)) " coins"))
    (when (= :accepted outcome) (str (theme/amount coins) " coins"))
-   (get outcome-labels outcome (title outcome))
+   (if agreement "Advance sale" (get outcome-labels outcome (title outcome)))
    (some-> buyer
            title)
    (some-> seller
@@ -54,6 +54,22 @@
                       "Restock estimate" nil
                       (inspection/clock-text restock-ms)])))
 
+(def ^:private negotiation-columns ["Time" "Side" "Action" "Offer" "Terms"])
+
+(defn- show-details!
+  [heading table {:keys [agreement], :as entry}]
+  (let [columns (if agreement ["Agreement detail" "Value"] negotiation-columns)]
+    (.setText heading (if agreement "Agreement" "Negotiation"))
+    (when (not= (.getColumnCount table) (count columns))
+      (.setColumnIdentifiers (.getModel table) (to-array columns)))
+    (theme/rows!
+      table
+      (if agreement
+        [["Agreed quantity" (theme/amount (:quantity agreement))]
+         ["Agreed total" (str (theme/amount (:coins agreement)) " coins")]
+         ["Deadline" (inspection/clock-text (:deadline-ms agreement))]]
+        (turn-rows entry)))))
+
 (defn- newest-first [db] (vec (sort-by :time-ms > (reverse (town/ledger db)))))
 
 (defn- visible-entries
@@ -66,7 +82,8 @@
   (let [entries (newest-first db)
         visible (volatile! (visible-entries entries false))
         table (theme/table columns)
-        turn-table (theme/table ["Time" "Side" "Action" "Offer" "Terms"])
+        turn-table (theme/table negotiation-columns)
+        detail-heading (theme/label "Negotiation")
         failed-box (JCheckBox. "Show failed haggles")
         filter-row (doto (JPanel. (FlowLayout. FlowLayout/LEFT 0 0))
                      (.setOpaque false)
@@ -74,7 +91,7 @@
         turns-scroll (theme/scroll turn-table)
         turns-panel (doto (JPanel. (BorderLayout. 0 6))
                       (.setOpaque false)
-                      (.add (theme/label "Negotiation") BorderLayout/NORTH)
+                      (.add detail-heading BorderLayout/NORTH)
                       (.add turns-scroll BorderLayout/CENTER))
         body (doto (JPanel. (BorderLayout. 0 8))
                (.setOpaque false)
@@ -90,17 +107,15 @@
         refresh (fn []
                   (let [rows (mapv entry-row @visible)]
                     (theme/rows! table rows)
-                    (theme/rows! turn-table [])
                     (when (seq rows) (.setRowSelectionInterval table 0 0))))
         selection-listener (reify
                              ListSelectionListener
                                (valueChanged [_ event]
                                  (when-not (.getValueIsAdjusting event)
-                                   (let [index (.getSelectedRow table)
-                                         entry (get @visible index)]
-                                     (theme/rows!
-                                       turn-table
-                                       (if entry (turn-rows entry) []))))))]
+                                   (show-details!
+                                     detail-heading
+                                     turn-table
+                                     (get @visible (.getSelectedRow table))))))]
     (.setPreferredSize turns-scroll (Dimension. 680 148))
     (doseq [[i width] (map-indexed vector [164 141 132 124 240 106 106])
             :let [col (.getColumn (.getColumnModel table) i)]]
@@ -129,9 +144,8 @@
     (.setForeground failed-box theme/ink)
     (.setBackground failed-box theme/paper)
     (.setFont failed-box (theme/font 15))
-    (let [heading (.getComponent turns-panel 0)]
-      (.setForeground heading theme/ink)
-      (.setFont heading (theme/font 17)))
+    (.setForeground detail-heading theme/ink)
+    (.setFont detail-heading (theme/font 17))
     (.addItemListener failed-box
                       (reify
                         ItemListener

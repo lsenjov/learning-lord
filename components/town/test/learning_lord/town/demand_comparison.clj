@@ -46,7 +46,7 @@
 
 (defn- summary
   [db houses counts]
-  (let [entries (trade/ledger db)
+  (let [entries (remove :agreement (trade/ledger db))
         deals (filter #(= :accepted (:outcome %)) entries)]
     {:day (/ (sim/time-ms db) calendar/day-ms),
      :observations counts,

@@ -157,6 +157,9 @@
                              :citizen/position (:position action)}])
         [home _] (trade/collect arrived (person arrived :robin) action 4 5 nil)]
     (is (= 80 (:paid (first (advance/orders paid)))))
+    (is (= [[:sheep 1 80]]
+           (mapv (juxt :good :quantity :coins) (trade/ledger paid))))
+    (is (= (trade/ledger paid) (trade/ledger home)))
     (is (= 3 (get-in (flock/pen-for paid :hilda) [:flock/state :sheep])))
     (is (false? (flock/ready? (flock/pen-for paid :hilda) 2 :sheep)))
     (is (:leading? action))

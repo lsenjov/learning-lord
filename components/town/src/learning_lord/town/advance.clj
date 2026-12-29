@@ -128,6 +128,18 @@
 
 (defn portion [{:keys [coins quantity]} n] (quot (*' coins n) quantity))
 
+(defn- sale
+  [order quantity coins time]
+  {:buyer (:buyer order),
+   :seller (:seller order),
+   :good (:good order),
+   :quantity quantity,
+   :coins coins,
+   :time-ms time,
+   :outcome :accepted,
+   :agreement (select-keys order
+                           [:id :quantity :coins :accepted-ms :deadline-ms])})
+
 (defn settle
   "Settle newly allocated units. Cumulative rounding keeps the final price exact."
   [town id amount time]
@@ -146,7 +158,8 @@
         (-> db
             (d/db-with [(report/payment (home/purse db vendor)
                                         {:sales gross,
-                                         :revenue-tax (- net gross)})])
+                                         :revenue-tax (- net gross)})
+                        {:trade/entry (sale o (- n fulfilled) gross time)}])
             (home/record-payment vendor net)
             (revise (cond-> (assoc o
                               :fulfilled n
