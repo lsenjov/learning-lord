@@ -1,5 +1,6 @@
 (ns learning-lord.town.simulation
   (:require
+    [learning-lord.town.advance :as advance]
     [learning-lord.town.repairs :as repairs]
     [learning-lord.town.decision :as decision]
     [learning-lord.town.tools :as tools]
@@ -2117,7 +2118,7 @@
                      (concat (filter active citizens) (remove active citizens)))
                    citizens)
         active (conversation/active town)
-        end (company/deadline town start end)
+        end (advance/deadline town (company/deadline town start end))
         end (conversation/deadline town active start end false next-decision)
         [snapshot stop] (household/with-movement-room-geometry
                           town
@@ -2128,6 +2129,7 @@
         served (cond-> (instruction/finish (serve-breakfasts snapshot stop)
                                            stop)
                  (not midnight?) (start-draws stop))
+        served (advance/expire served stop)
         served (availability/restocks town served stop)
         town (if (and (> stop start) (not midnight?))
                (conversation/advance served active stop urgent?)
@@ -2270,18 +2272,19 @@
       (reduce (fn [limit citizen]
                 (let [until (waiting-until town start citizen)]
                   (if (<= until start) (reduced start) (min limit until))))
-        (conversation/deadline town
-                               (conversation/active town)
-                               start
-                               (instruction/deadline
-                                 town
-                                 start
-                                 (company/deadline
-                                   town
-                                   start
-                                   (min midnight (+ start quiet-window-ms))))
-                               true
-                               next-decision)
+        (conversation/deadline
+          town
+          (conversation/active town)
+          start
+          (instruction/deadline
+            town
+            start
+            (company/deadline
+              town
+              start
+              (advance/deadline town (min midnight (+ start quiet-window-ms)))))
+          true
+          next-decision)
         (entities town :citizen/id)))))
 
 (defn- advance-residents
@@ -2289,6 +2292,7 @@
   (let [citizens (mapv :db/id (entities town :citizen/id))]
     (loop [town (-> town
                     memory/with-schema
+                    (advance/expire start)
                     world/with-workstations
                     (household/migrate-furniture-grid citizens)
                     (migrate-citizens citizens start)
