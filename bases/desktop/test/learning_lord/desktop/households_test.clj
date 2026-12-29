@@ -105,6 +105,47 @@
     (is (some #{"Goods sold"} text))
     (is (>= (count (filter #{"-"} text)) 34))))
 
+(deftest advance-agreements-show-live-order-and-payment-details
+  (let [order {:buyer :alice,
+               :seller :edith,
+               :good :cloth,
+               :quantity 8,
+               :fulfilled 5,
+               :collected 2,
+               :coins 800,
+               :paid 500,
+               :accepted-ms 0,
+               :deadline-ms 86400000,
+               :status :active}
+        db (d/db-with (town/initial-town) [{:advance/order order}])
+        id (:e (first (d/datoms db :aevt :advance/order)))
+        updated (d/db-with db
+                           [{:db/id id,
+                             :advance/order (assoc order
+                                              :status :expired
+                                              :collected 5)}])]
+    (doseq [selection [{:household :alice, :name :alice} {:household :alice}
+                       {:household :edith}]
+            :let [current (atom db)
+                  {:keys [panel refresh]}
+                    (households/record current selection identity)
+                  text (set (labels panel))]]
+      (is (contains? text "Advance agreements"))
+      (is (contains? text "Alice ordered 8 cloth from Edith"))
+      (is (contains? text "5 fulfilled, 2 collected"))
+      (is (contains? text "500 coins paid, 300 reserved"))
+      (is (contains? text "Active · due Day 2 06:00:00"))
+      (reset! current updated)
+      (refresh)
+      (let [text (set (labels panel))]
+        (is (contains? text "Expired · due Day 2 06:00:00"))
+        (is (contains? text "5 fulfilled, 5 collected"))
+        (is (contains? text "500 coins paid, 0 reserved"))))
+    (let [view (households/record (atom db)
+                                  {:household :alice, :name :hugh}
+                                  identity)]
+      (is (not (some #{"Advance agreements"} (labels (:panel view))))))))
+
 (deftest citizen-information-refreshes-live-motivation
   (let [db (town/initial-town)
         current (atom (d/db-with db

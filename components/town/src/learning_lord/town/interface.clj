@@ -1,5 +1,6 @@
 (ns learning-lord.town.interface
-  (:require [learning-lord.town.commitments :as commitments]
+  (:require [learning-lord.town.advance :as advance]
+            [learning-lord.town.commitments :as commitments]
             [learning-lord.town.knowledge :as knowledge]
             [learning-lord.town.skills :as skills]
             [learning-lord.town.tax :as tax]
@@ -50,6 +51,14 @@
 (def remembered-sources memory/remembered-sources)
 (def finish-learning learning/finish-all)
 (def ledger trade/ledger)
+
+(defn advance-orders
+  [town ids]
+  (let [people (set ids)]
+    (for [o (advance/orders town)
+          :when (or (people (:buyer o)) (people (:seller o)))]
+      (assoc o :reserved (advance/reserved o)))))
+
 (def market-goods inspection/market-goods)
 (def refresh-market inspection/refresh-market)
 (def market-days inspection/market-days)
