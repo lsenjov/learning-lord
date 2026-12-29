@@ -40,7 +40,7 @@
 
 (defn- order-detail
   [{:keys [buyer seller fulfilled collected seen coins paid reserved chest
-           deadline-ms status final? unreachable?],
+           deadline-ms ended-ms status final? unreachable?],
     :as order}]
   (str/join
     "\n"
@@ -50,7 +50,9 @@
                 (and (not= :active status) (not final?))
                   " · awaiting buyer check"
                 (and final? (> fulfilled collected)) " · awaiting collection"))
-     (str "Due " (inspection/clock-text deadline-ms)) ""
+     (str "Due "
+          (inspection/clock-text deadline-ms)
+          (when ended-ms (str "\nEnded " (inspection/clock-text ended-ms)))) ""
      (str fulfilled " fulfilled, " collected " collected")
      (str "Ready for collection: " (- fulfilled collected))
      (str "Known to buyer as ready: " (- seen collected))
@@ -66,6 +68,11 @@
            (str (if fulfil? fulfilled collected) "/" quantity)
            (str "Day " (town/calendar-day deadline-ms))]))
 
+(defn- history-row
+  [{:keys [buyer seller fulfilled quantity status], :as order}]
+  [(label buyer) (label seller) (goods order) (str fulfilled "/" quantity)
+   (label status)])
+
 (defn- task-row
   [today plan]
   (let [date (town/calendar-day (:created-ms plan))]
@@ -76,15 +83,16 @@
   [heading columns]
   (let [table (theme/table columns)
         header (.getTableHeader table)
-        box (Box/createVerticalBox)]
+        box (Box/createVerticalBox)
+        title (doto (theme/label heading) (.setAlignmentX 0.0))]
     (.setFont table (theme/font 13))
     (.setRowHeight table 30)
     (.setFont header (.deriveFont (.getFont header) (float 13)))
-    (when heading (.add box (doto (theme/label heading) (.setAlignmentX 0.0))))
+    (.add box title)
     (doseq [component [header table]]
       (.setAlignmentX component 0.0)
       (.add box component))
-    {:table table, :box box}))
+    {:table table, :box box, :title title}))
 
 (defn- size-order-columns!
   [table]
@@ -108,30 +116,35 @@
 
 (defn- update-sections!
   [sections scroll heading citizen data [group item]]
-  (let [orders? (or (seq (:fulfil data)) (seq (:placed data)))
-        index (.indexOf (mapv :id (get data group)) (:id item))
-        target (if (neg? index)
-                 (some #(when (seq (data %)) %) (keys sections))
-                 group)]
-    (when (not= (.isVisible heading) (boolean orders?))
-      (let [{:keys [table box]} (:tasks sections)
-            header (.getTableHeader table)]
-        (.setVisible heading (boolean orders?))
-        (.setColumnHeaderView scroll (when-not orders? header))
-        (when orders? (.setComponentZOrder box header 0))))
+  (let [open? (or (seq (:fulfil data)) (seq (:placed data)))
+        orders? (boolean (or open? (seq (:history data))))
+        {:keys [table box title]} (:tasks sections)
+        header (.getTableHeader table)
+        target (some (fn [k]
+                       (let [i (.indexOf (mapv :id (get data k)) (:id item))]
+                         (when (>= i 0) [k i])))
+                     (if (#{:placed :fulfil} group) [group :history] [group]))
+        [selected index]
+          (or target (some #(when (seq (data %)) [% 0]) (keys sections)))]
+    (.setVisible heading (boolean open?))
+    (.setVisible title orders?)
+    (when (not= orders? (= box (.getParent header)))
+      (.setColumnHeaderView scroll (when-not orders? header))
+      (when orders? (.setComponentZOrder box header 1)))
     (doseq [[k {:keys [box table]}] sections
             :let [items (data k)
-                  row (if (= k :tasks)
-                        (partial task-row (:today data))
+                  row (case k
+                        :tasks (partial task-row (:today data))
+                        :history history-row
                         (partial order-row (= k :fulfil) citizen))]]
       (.setVisible box
                    (boolean (or (seq items) (and (= k :tasks) (not orders?)))))
       (theme/rows! table (map row items))
       (when (and (seq items) (not= k :tasks)) (size-order-columns! table)))
-    (when target
-      (.setRowSelectionInterval (get-in sections [target :table])
-                                (max index 0)
-                                (max index 0)))))
+    (when selected
+      (.setRowSelectionInterval (get-in sections [selected :table])
+                                index
+                                index))))
 
 (defn panel
   [current-town household citizen]
@@ -142,7 +155,9 @@
                              (columns ["Buyer" "Goods" "Fulfilled" "Due"]))
             :placed (section "Orders placed"
                              (columns ["Seller" "Goods" "Collected" "Due"]))
-            :tasks (section nil ["When" "Task" "Citizen" "Status"]))
+            :tasks (section "Other plans" ["When" "Task" "Citizen" "Status"])
+            :history (section "Order history"
+                              ["Buyer" "Seller" "Goods" "Fulfilled" "Outcome"]))
         heading (doto (theme/label "Advance orders")
                   (.setForeground theme/russet)
                   (.setAlignmentX 0.0))

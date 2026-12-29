@@ -53,6 +53,40 @@
     (is (= [:edith] (mapv :buyer (:fulfil personal))))
     (is (= [:will] (mapv :seller (:placed personal))))))
 
+(deftest planned-order-history
+  (let [order (fn [buyer seller ended-ms fulfilled collected final?]
+                (cond-> {:advance/order
+                           {:buyer buyer,
+                            :seller seller,
+                            :good :cloth,
+                            :quantity 4,
+                            :coins 20,
+                            :deadline-ms 100,
+                            :accepted-ms 10,
+                            :ended-ms ended-ms,
+                            :status (if (= 4 fulfilled) :fulfilled :expired),
+                            :fulfilled fulfilled,
+                            :collected collected,
+                            :seen (if final? fulfilled 0),
+                            :paid (* 5 fulfilled),
+                            :final? final?}}
+                  (or (not final?) (< collected fulfilled))
+                    (assoc :advance/waiting buyer)))
+        db (d/db-with
+             (town/initial-town)
+             [(order :alice :edith 30 4 4 true) (order :hugh :joan 40 2 2 true)
+              (order :alice :will 50 0 0 true)
+              (order :edith :alice 50 1 0 false)
+              (order :alice :edith 55 2 1 true) (order :joan :alice 60 4 1 true)
+              (order :alice :will 70 0 0 false)])
+        history (:history (town/planned-orders db :alice :alice))]
+    (is (= [60 50 50 30] (mapv :ended-ms history)))
+    (is (= [0 0 0 0] (mapv :reserved history)))
+    (is (= [[:joan :alice] [:alice :will] [:edith :alice] [:alice :edith]]
+           (mapv (juxt :buyer :seller) history)))
+    (is (= [60 50 50 40 30]
+           (mapv :ended-ms (:history (town/planned-orders db :alice nil)))))))
+
 (deftest market-summary-rolls-over-and-includes-new-trades-for-all-goods
   (let [day-ms (* 24 60 60 1000)
         second-day-ms (* 18 60 60 1000)

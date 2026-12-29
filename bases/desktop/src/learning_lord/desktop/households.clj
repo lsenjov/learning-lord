@@ -47,23 +47,6 @@
       (sort-by key items))
     ["None"]))
 
-(defn- agreement-lines
-  [db residents]
-  (let [orders (town/advance-orders db residents)]
-    (when (seq orders)
-      (mapcat (fn [{:keys [buyer seller good quantity fulfilled collected paid
-                           reserved deadline-ms status]}]
-                [(str (title buyer)
-                      " ordered " quantity
-                      " " (str/replace (name good) "-" " ")
-                      " from " (title seller))
-                 (str fulfilled " fulfilled, " collected " collected")
-                 (str paid " coins paid, " reserved " reserved")
-                 (str (title status)
-                      " · due "
-                      (inspection/clock-text deadline-ms))])
-        (reverse (sort-by (juxt :accepted-ms :id) orders))))))
-
 (defn- durable-item-lines
   [items]
   (if (seq items)
@@ -172,15 +155,13 @@
        " coins"))
 
 (defn- shared-view
-  [house home agreements]
+  [house home]
   (let [{:keys [coins inventory items bowls water-ml needs needs-bed? bed-site
                 order bed-order economy flock processing candles lit-until-ms]}
           house]
     (stack
       (line (str coins " shared coins"))
       (economy-view economy)
-      (when (seq agreements) (heading "Advance agreements"))
-      (when (seq agreements) (lines agreements))
       (when needs-bed?
         (line (if bed-site "Needs another bed" "No room for another bed")))
       (lines (map #(str "Needs a " (name %)) (remove #{:bed} needs)))
@@ -232,7 +213,7 @@
                    (str (title kind) "  " n))))))))
 
 (defn- person-lines
-  [db person time agreements]
+  [db person time]
   (let [{:keys [profession inventory needs breakfast sleep-outcome
                 floor-sleep-nights traits motivation benefits resources meals]}
           (town/inspect-citizen db (:name person))
@@ -280,8 +261,6 @@
                    " at " (inspection/clock-text time-ms)))
             (when (seq meals)
               [(str "Recent meals: " (str/join ", " (map title meals)))])
-            (when (seq agreements) ["Advance agreements"])
-            agreements
             (cons "Carried goods" (inventory-lines inventory)))))
 
 (defn- badge
@@ -369,16 +348,15 @@
                            BorderLayout/CENTER))
                    (apply stack buttons)
                    tabs),
-     :update!
-       (fn [{:keys [house home members details agreements]}]
-         (doseq [[button resident] (map vector buttons members)]
-           (.setText button (member resident)))
-         (.removeAll body)
-         (.add body
-               (if person (lines details) (shared-view house home agreements))
-               BorderLayout/CENTER)
-         (.revalidate body)
-         (.repaint body)),
+     :update! (fn [{:keys [house home members details]}]
+                (doseq [[button resident] (map vector buttons members)]
+                  (.setText button (member resident)))
+                (.removeAll body)
+                (.add body
+                      (if person (lines details) (shared-view house home))
+                      BorderLayout/CENTER)
+                (.revalidate body)
+                (.repaint body)),
      :refresh! #(if (= (.getSelectedComponent tabs) (:panel plans-view))
                   ((:refresh plans-view))
                   (case (.getSelectedIndex tabs)
@@ -401,16 +379,12 @@
     (cond person {:arms arms,
                   :id id,
                   :person person,
-                  :details (vec (person-lines db
-                                              person
-                                              (town/time-ms db)
-                                              (agreement-lines db [citizen])))}
+                  :details (vec (person-lines db person (town/time-ms db)))}
           id (let [house (:household
                            (town/inspect-citizen db (:name (first members))))]
                {:arms arms,
                 :id id,
                 :members members,
-                :agreements (agreement-lines db (map :name members)),
                 :house (assoc (or house
                                   {:coins
                                      (get (town/household-balances db) id 0)})

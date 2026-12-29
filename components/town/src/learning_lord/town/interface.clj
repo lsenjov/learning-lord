@@ -71,9 +71,18 @@
                       (map #(advance/order town (:e %)))
                       (filter #(people (role %)))
                       (sort-by (juxt by :id))
-                      (mapv #(assoc % :reserved (advance/reserved %)))))]
+                      (mapv #(assoc % :reserved (advance/reserved %)))))
+        placed (orders :advance/waiting :buyer :deadline-ms)
+        waiting (into #{} (map :id) placed)
+        history (->> (advance-orders town people)
+                     (filter #(and (:ended-ms %)
+                                   (or (people (:seller %))
+                                       (not (waiting (:id %))))))
+                     (sort-by (juxt (comp - :ended-ms) :id))
+                     vec)]
     {:fulfil (orders :advance/due :seller :accepted-ms),
-     :placed (orders :advance/waiting :buyer :deadline-ms)}))
+     :placed placed,
+     :history history}))
 
 (def market-goods inspection/market-goods)
 (def refresh-market inspection/refresh-market)

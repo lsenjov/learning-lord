@@ -148,7 +148,11 @@
         seller (plans/panel db :edith :edith)
         purchases (table-with (:panel buyer) "Seller")
         sales (table-with (:panel seller) "Buyer")
-        expired (assoc order :status :expired)
+        buyer-history (table-with (:panel buyer) "Outcome")
+        seller-history (table-with (:panel seller) "Outcome")
+        expired (assoc order
+                  :status :expired
+                  :ended-ms 86400000)
         checked (assoc expired
                   :final? true
                   :seen 8)]
@@ -159,19 +163,24 @@
     ((:refresh seller))
     ((:refresh buyer))
     (is (zero? (.getRowCount sales)))
+    (is (= ["Hugh" "Edith" "12 cloth" "8/12" "Expired"] (row seller-history)))
+    (is (str/includes? (detail (:panel seller)) "Ended Day 2 06:00:00"))
+    (is (zero? (.getRowCount buyer-history)))
     (is (str/includes? (detail (:panel buyer))
                        "Expired · awaiting buyer check"))
     (is (str/includes? (detail (:panel buyer)) "80 coins paid, 0 reserved"))
     (swap! db d/db-with [[:db/add id :advance/order checked]])
     ((:refresh buyer))
     (is (str/includes? (detail (:panel buyer)) "Expired · awaiting collection"))
+    (is (zero? (.getRowCount buyer-history)))
     (swap! db d/db-with
       [[:db/add id :advance/order (assoc checked :collected 8)]
        [:db/retract id :advance/waiting]])
     ((:refresh buyer))
     (is (zero? (.getRowCount purchases)))
-    (is (= "" (detail (:panel buyer))))
-    (is (= 1 (count (town/advance-orders @db [:hugh]))))))
+    (is (= (row seller-history) (row buyer-history)))
+    (is (str/includes? (detail (:panel buyer)) "8 fulfilled, 8 collected"))
+    (is (str/includes? (detail (:panel buyer)) "Ended Day 2 06:00:00"))))
 
 (deftest fulfilled-orders-awaiting-a-check-show-the-full-goods-name
   (let [ready (assoc order
@@ -202,7 +211,54 @@
     (reset! db (d/db-with base [(agreement order)]))
     (refresh)
     (is (= (.getParent table) (.getParent header)))
-    (is (zero? (.getComponentZOrder (.getParent table) header)))
+    (is (< (.getComponentZOrder (.getParent table) header)
+           (.getComponentZOrder (.getParent table) table)))
     (reset! db base)
     (refresh)
     (is (= header (.getView (.getColumnHeader scroll))))))
+
+(deftest household-history-follows-other-plans-and-keeps-the-selected-order
+  (let [task {:id 1,
+              :title "Repair loom",
+              :citizen :alice,
+              :created-ms 0,
+              :status :accepted}
+        finished (assoc order
+                   :status :fulfilled
+                   :ended-ms 3600000
+                   :fulfilled 12
+                   :paid 120)
+        db (atom (d/db-with (town/initial-town) [(agreement order)]))
+        id (:e (first (d/datoms @db :aevt :advance/order)))]
+    (with-redefs [town/plans (fn [_ _] [task])]
+      (let [{:keys [panel refresh]} (plans/panel db :alice nil)
+            tasks (table-with panel "Task")
+            history (table-with panel "Outcome")
+            task-box (.getParent tasks)
+            history-box (.getParent history)
+            stack (.getParent task-box)]
+        (is (not (.isVisible history-box)))
+        (swap! db d/db-with
+          [[:db/retract id :advance/due] [:db/add id :advance/order finished]])
+        (refresh)
+        (is (zero? (.getRowCount history)))
+        (swap! db d/db-with
+          [[:db/retract id :advance/waiting]
+           [:db/add id :advance/order
+            (assoc finished
+              :final? true
+              :seen 12
+              :collected 12)]])
+        (refresh)
+        (is (.isVisible history-box))
+        (is (< (.getComponentZOrder stack task-box)
+               (.getComponentZOrder stack history-box)))
+        (is (= ["Hugh" "Edith" "12 cloth" "12/12" "Fulfilled"] (row history)))
+        (is (= 0 (.getSelectedRow history)))
+        (is (str/includes? (detail panel) "Ended Day 1 07:00:00"))
+        (is (str/includes? (detail panel) "120 coins paid, 0 reserved"))
+        (.setRowSelectionInterval tasks 0 0)
+        (is (str/includes? (detail panel) "Repair loom"))
+        (.setRowSelectionInterval history 0 0)
+        (is (str/includes? (detail panel)
+                           "Hugh ordered 12 cloth from Edith"))))))
