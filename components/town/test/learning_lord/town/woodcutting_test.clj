@@ -102,12 +102,14 @@
 (deftest remembered-sales-set-the-plank-target
   (let [full (town/advance
                (with-planks (demand/sale (stocked) :agnes :planks 32) 32)
-               1000)]
+               30000)]
     (is (= 1 (inventory full :logs)))
     (is (= :idle (:citizen/activity (agnes full))))
     (doseq [quantity [30 31]]
-      (let [waiting (town/advance (with-planks full quantity) 298999)
-            working (town/advance waiting 1)
+      (let [until (:citizen/idle-until-ms (agnes full))
+            waiting (town/advance (with-planks full quantity)
+                                  (- until (town/time-ms full) 1))
+            working (town/advance waiting 20000)
             after (town/advance working 960000)]
         (is (= :idle (:citizen/activity (agnes waiting))))
         (is (= :sawing-planks (:citizen/activity (agnes working))))
@@ -251,3 +253,21 @@
     (is (= :firewood (:citizen/deposit (agnes working))))
     (is (= {:roots 100000}
            (:chest/inventory (d/entity working [:place/id :agnes-chest]))))))
+
+(deftest splitting-needs-room-for-the-firewood-and-bark
+  (let [db (d/db-with (ready)
+                      [{:citizen/id :agnes,
+                        :citizen/knowledge
+                          (dissoc (knowledge/initial :woodcutter) :planks),
+                        :citizen/inventory {:roots 600, :wool 4000}}
+                       {:place/id :agnes-chest,
+                        :chest/inventory {:logs 1, :roots 4200}}])
+        held (d/db-with db
+                        [{:citizen/id :agnes,
+                          :citizen/inventory {:roots 600, :wool 4000, :logs 1}}
+                         {:place/id :agnes-chest,
+                          :chest/inventory {:roots 4200}}])]
+    (doseq [b [db held]]
+      (let [job (economy/decision b (agnes b) 0 false)]
+        (is (= :wool (:store job)))
+        (is (= 1 (:logs (:keep job))))))))

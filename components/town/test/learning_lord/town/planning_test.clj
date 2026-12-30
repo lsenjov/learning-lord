@@ -119,7 +119,7 @@
                                                          :potatoes
                                                          100)))))))
 
-(deftest a-full-pack-rules-out-harvesting-and-foraging
+(deftest a-full-pack-only-rules-out-harvesting-when-unloading-is-impossible
   (let [db (d/db-with (dry-home)
                       [{:household/id :alice, :household/water-ml 3000}
                        {:citizen/id :alice,
@@ -132,7 +132,11 @@
                                                         :water 0,
                                                         :at 0,
                                                         :weeded? true}}}}])]
-    (is (= :hugh (:owner (planning/topic db (pair db) 0))))))
+    (is (= :alice (:owner (planning/topic db (pair db) 0))))
+    (let [full (d/db-with db
+                          [{:place/id :alice-chest,
+                            :chest/inventory {:flax 100000}}])]
+      (is (= :hugh (:owner (planning/topic full (pair full) 0)))))))
 
 (defn- supplied-home
   []

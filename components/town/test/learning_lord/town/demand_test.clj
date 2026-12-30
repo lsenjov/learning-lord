@@ -211,7 +211,7 @@
                           :citizen/inventory {:clay 24840}}])
         collect #(:action
                    (#'economy/craft-plan % (person % :robert) :clothing-block))]
-    (is (nil? (collect db)))
+    (is (= :clay (:store (collect db))))
     (is (#{:cloth :thread} (:fetch (collect fits))))))
 
 (deftest paid-inputs-stop-another-household-purchase

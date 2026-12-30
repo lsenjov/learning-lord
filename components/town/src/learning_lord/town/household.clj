@@ -1001,19 +1001,25 @@
                (zero? (food/kcal-per-unit good)))
       good)))
 
+(defn- spare-food
+  [citizen extra retained]
+  (when (>= extra 1)
+    (filter #(and (> (get (:citizen/inventory citizen) % 0) (get retained % 0))
+                  (<= (food/kcal-per-unit %) extra))
+      food/edible)))
+
+(defn- can-deposit-food?
+  [citizen chest extra retained]
+  (some #(pos? (storage-space chest %)) (spare-food citizen extra retained)))
+
 (defn- transfer-plan
   [citizen chest]
   (let [good (pending-good citizen)
         home? (= (:fixture/home chest) (:citizen/home citizen))
         extra (- (pack-kcal citizen) food/meal-kcal)]
     (cond (and home? good (pos? (storage-space chest good))) [:store good]
-          (and home?
-               (>= extra 1)
-               (some #(and (pos? (get (:citizen/inventory citizen) % 0))
-                           (<= (food/kcal-per-unit %) extra)
-                           (pos? (storage-space chest %)))
-                     food/edible))
-            [:deposit extra]
+          (and home? (can-deposit-food? citizen chest extra {})) [:deposit
+                                                                  extra]
           (and (neg? extra)
                (some #(and (pos? (get (:chest/inventory chest) % 0))
                            (pos? (goods/pack-space citizen %)))
@@ -1037,14 +1043,60 @@
                 (cond-> action (= direction :store) (assoc :store good))))))
         (known-stores town citizen)))
 
+(defn- spare-kcal
+  [citizen retained]
+  (reduce-kv (fn [extra good n]
+               (- extra
+                  (* (food/kcal-per-unit good)
+                     (min n (get (:citizen/inventory citizen) good 0)))))
+             (- (pack-kcal citizen) food/meal-kcal)
+             retained))
+
 (defn- spare-food? [citizen] (>= (- (pack-kcal citizen) food/meal-kcal) 1))
 
+(defn- storable-surplus
+  [citizen retained]
+  (sort-by #(vector (not= (:citizen/deposit citizen) %) %)
+           (for [[good n] (:citizen/inventory citizen)
+                 :when (and (> n (get retained good 0))
+                            (not= good :sheep)
+                            (zero? (food/kcal-per-unit good)))]
+             good)))
+
+(defn stow
+  [town citizen retained]
+  (when (managed? town citizen)
+    (some (fn [good]
+            (some (fn [store]
+                    (when (and (= (:fixture/home store) (:citizen/home citizen))
+                               (pos? (storage-space store good)))
+                      (some-> (stock-action town citizen store)
+                              (assoc :store
+                                good :keep
+                                retained))))
+                  (known-stores town citizen)))
+          (storable-surplus citizen retained))))
+
+(defn unload
+  ([town citizen] (unload town citizen {}))
+  ([town citizen retained]
+   (or (stow town citizen retained)
+       (when (and (managed? town citizen) (spare-food? citizen))
+         (let [extra (spare-kcal citizen retained)]
+           (some (fn [store]
+                   (when (and (= (:fixture/home store) (:citizen/home citizen))
+                              (can-deposit-food? citizen store extra retained))
+                     (some-> (stock-action town citizen store)
+                             (assoc :keep retained))))
+                 (known-stores town citizen)))))))
+
 (defn missing-storage?
-  [town citizen]
-  (let [good (pending-good citizen)]
-    (and (managed? town citizen)
-         (or good (spare-food? citizen))
-         (not (home-transfer town citizen (nil? good))))))
+  ([town citizen] (missing-storage? town citizen {}))
+  ([town citizen retained]
+   (and (managed? town citizen)
+        (or (seq (storable-surplus citizen retained))
+            (seq (spare-food citizen (spare-kcal citizen retained) retained)))
+        (not (unload town citizen retained)))))
 
 (defn unload-food
   [town citizen]
@@ -1072,44 +1124,66 @@
                    (known-public-fixtures town citizen storage?))))))))
 
 (defn- move-food
-  [source target direction kcal-needed space]
-  (reduce (fn [[[stock costs :as source] [target-stock target-costs :as target]
-                remaining space] good]
-            (let [kcal (food/kcal-per-unit good)
-                  weight (goods/grams good 1)
-                  quantity (min (quot space weight)
-                                (get stock good 0)
-                                (max 0
-                                     (if (= :withdraw direction)
-                                       (long (Math/ceil (double (/ remaining
-                                                                   kcal))))
-                                       (quot remaining kcal))))]
-              (if (pos? quantity)
-                (let [[stock costs moved-cost]
-                        (goods/remove-stock stock costs good quantity)]
-                  [[stock costs]
-                   (goods/add-stock target-stock
-                                    target-costs
-                                    good
-                                    quantity
-                                    moved-cost) (- remaining (* quantity kcal))
-                   (- space (* weight quantity))])
-                [source target remaining space])))
-    [source target kcal-needed space]
-    food/edible))
+  ([source target direction kcal-needed space]
+   (move-food source target direction kcal-needed space {}))
+  ([source target direction kcal-needed space keep]
+   (reduce (fn [[[stock costs :as source] [target-stock target-costs :as target]
+                 remaining space] good]
+             (let [kcal (food/kcal-per-unit good)
+                   weight (goods/grams good 1)
+                   quantity
+                     (min (quot space weight)
+                          (max
+                            0
+                            (- (get stock good 0)
+                               (if (= :deposit direction) (get keep good 0) 0)))
+                          (max 0
+                               (if (= :withdraw direction)
+                                 (long (Math/ceil (double (/ remaining kcal))))
+                                 (quot remaining kcal))))]
+               (if (pos? quantity)
+                 (let [[stock costs moved-cost]
+                         (goods/remove-stock stock costs good quantity)]
+                   [[stock costs]
+                    (goods/add-stock target-stock
+                                     target-costs
+                                     good
+                                     quantity
+                                     moved-cost) (- remaining (* quantity kcal))
+                    (- space (* weight quantity))])
+                 [source target remaining space])))
+     [source target kcal-needed space]
+     food/edible)))
 
-(defn pack-after-unloading
+(defn unloading-plan
   [town citizen]
-  (if-let [action (unload-food town citizen)]
-    (let [store (some #(when (= (:place/id %) (:chest action)) %)
-                      (known-stores town citizen))
-          [[pack]] (move-food [(:citizen/inventory citizen) {}]
-                              [{} {}]
-                              :deposit
-                              (- (pack-kcal citizen) food/meal-kcal)
-                              (storage-space store :roots))]
-      pack)
-    (:citizen/inventory citizen {})))
+  (let [goods (storable-surplus citizen {})]
+    (reduce (fn [[pack stops :as plan] store]
+              (if-let [action (when (= (:fixture/home store)
+                                       (:citizen/home citizen))
+                                (stock-action town citizen store))]
+                (let [[stock space] (reduce (fn [[stock space] good]
+                                              (let [grams (goods/grams good)
+                                                    n (min (get stock good 0)
+                                                           (quot space grams))]
+                                                [(update stock good - n)
+                                                 (- space (* grams n))]))
+                                      [pack (storage-space store :roots)]
+                                      goods)
+                      remaining (ffirst (move-food [stock {}]
+                                                   [{} {}]
+                                                   :deposit
+                                                   (- (food/carried-kcal stock)
+                                                      food/meal-kcal)
+                                                   space))]
+                  (if (= pack remaining)
+                    plan
+                    [remaining (conj stops (:position action))]))
+                plan))
+      [(:citizen/inventory citizen {}) []]
+      (when (managed? town citizen) (known-stores town citizen)))))
+
+(defn pack-after-unloading [town citizen] (first (unloading-plan town citizen)))
 
 (defn food-space-after-unloading
   [town citizen]
@@ -1148,7 +1222,7 @@
              :citizen/byproducts (vec (rest (:citizen/byproducts citizen)))})))
 
 (defn transfer
-  [town citizen {:keys [chest position fetch deliver quantity]}]
+  [town citizen {:keys [chest position fetch deliver quantity store keep]}]
   (let [fixture (d/entity town [:place/id chest])
         clear [:db/retract (:db/id citizen) :citizen/action]
         [direction amount]
@@ -1158,9 +1232,11 @@
                            (access-points (room-geometry town) fixture))
                      (usable? citizen {:owner (:place/owner fixture)}))
             (cond fetch [:fetch fetch]
-                  deliver (when (= (:fixture/home fixture)
-                                   (:citizen/home citizen))
-                            [:store deliver])
+                  (or deliver store) (when (= (:fixture/home fixture)
+                                              (:citizen/home citizen))
+                                       [:store (or deliver store)])
+                  keep (when (= (:fixture/home fixture) (:citizen/home citizen))
+                         [:deposit (spare-kcal citizen keep)])
                   :else (transfer-plan citizen fixture)))]
     (if direction
       (let [pack [(:citizen/inventory citizen {}) (:citizen/costs citizen {})]
@@ -1172,7 +1248,8 @@
                 (let [available (if deliver
                                   (requirement/deliverable amount
                                                            (first source))
-                                  (get (first source) amount 0))
+                                  (- (get (first source) amount 0)
+                                     (if take? 0 (get keep amount 0))))
                       n (min available
                              (if take?
                                (min quantity (goods/pack-space citizen amount))
@@ -1187,7 +1264,8 @@
                            amount
                            (if take?
                              (goods/pack-space citizen :roots)
-                             (storage-space fixture :roots))))
+                             (storage-space fixture :roots))
+                           keep))
             [[pack pack-costs] [store store-costs]]
               (if take? [target source] [source target])
             clear-deposit?

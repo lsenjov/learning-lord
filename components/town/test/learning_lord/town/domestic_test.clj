@@ -122,6 +122,7 @@
                         :citizen/inventory {:thread 6, :cloth 5},
                         :citizen/costs {:thread 12, :cloth 50}}])
         plan (choose db {:clothing-block 10})]
+    (is (= :garment (get-in plan [:step :recipe])))
     (is (= 72 (:cost plan)))
     (is (= 6 (:hours plan)))
     (is (= 1 (get-in plan [:step :quantity])))))

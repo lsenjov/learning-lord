@@ -70,7 +70,9 @@
     (is (= :alice-loom
            (:workstation (:citizen/action (citizen chosen :alice)))))
     (is (= 6 (:thread (:citizen/inventory (citizen lost-access :alice)))))
-    (is (= 6 (:thread (:citizen/inventory (citizen after :alice)))))
+    (is (= 6
+           (:thread (:chest/inventory (d/entity after
+                                                [:place/id :alice-chest])))))
     (is (zero? (:cloth (:citizen/inventory (citizen after :alice)) 0)))))
 
 (deftest weaving-commits-thread-at-the-loom-and-delivers-cloth-after-work

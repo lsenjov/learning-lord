@@ -7,6 +7,7 @@
             [learning-lord.town.farming :as farming]
             [learning-lord.town.equipment :as equipment]
             [learning-lord.town.knowledge :as knowledge]
+            [learning-lord.town.household :as household]
             [learning-lord.town.skills :as skills]
             [learning-lord.town.settlement :as settlement]
             [learning-lord.town.tax :as tax]))
@@ -168,29 +169,37 @@
         smelter (d/entity db [:citizen/id :elinor])
         mine (get-in (d/entity db [:citizen/id :james])
                      [:citizen/discovered-places :north-mine])
-        iron-at (fn [ore clay]
-                  (estimate
-                    (d/db-with
-                      db
-                      [{:citizen/id :elinor,
-                        :citizen/knowledge (assoc (:citizen/knowledge smelter)
-                                             :ore {:state :known}),
-                        :citizen/inventory {:charcoal 3, :clay clay},
-                        :citizen/discovered-places
-                          (assoc (:citizen/discovered-places smelter)
-                            :north-mine mine),
-                        :citizen/resource-memory
-                          (if ore {:north-mine {:stock ore, :yield 4000}} {}),
-                        :citizen/demand-sales-started {:ore 0,
-                                                       :small-smelt 0}}])
-                    :elinor
-                    :iron))]
+        iron-at (fn [ore clay & [chest]]
+                  (let [home (d/db-with db
+                                        [{:place/id :elinor-chest,
+                                          :chest/inventory (or chest {})}])]
+                    (estimate
+                      (d/db-with
+                        home
+                        [{:citizen/id :elinor,
+                          :citizen/home-memory
+                            (household/home-memory
+                              home
+                              (d/entity home [:citizen/id :elinor])),
+                          :citizen/knowledge (assoc (:citizen/knowledge smelter)
+                                               :ore {:state :known}),
+                          :citizen/inventory {:charcoal 3, :clay clay},
+                          :citizen/discovered-places
+                            (assoc (:citizen/discovered-places smelter)
+                              :north-mine mine),
+                          :citizen/resource-memory
+                            (if ore {:north-mine {:stock ore, :yield 4000}} {}),
+                          :citizen/demand-sales-started {:ore 0,
+                                                         :small-smelt 0}}])
+                      :elinor
+                      :iron)))]
     (is (nil? (estimate dry :matilda :bread)))
     (is (= 4500000 (estimate wet :matilda :bread)))
     (is (nil? (iron-at nil 0)))
     (is (nil? (iron-at 4000 0)))
-    (is (nil? (iron-at 8000 22000)))
-    (is (nil? (iron-at 8000 16000)))
+    (is (nil? (iron-at 8000 22000 {:roots 100000})))
+    (is (nil? (iron-at 8000 16000 {:roots 100000})))
+    (is (= (* 14 3600000) (iron-at 8000 22000)))
     (is (= (* 14 3600000) (iron-at 8000 0)))))
 
 (deftest water-collection-counts-only-actual-loads

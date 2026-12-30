@@ -390,5 +390,5 @@
                  :order id,
                  :good good,
                  :position position}
-                (home/unload-food town buyer)))))
+                (home/unload town buyer)))))
         (sort-by (juxt :deadline-ms :id) (pending town buyer))))

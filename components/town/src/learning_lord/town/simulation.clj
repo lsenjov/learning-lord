@@ -367,7 +367,7 @@
   [town citizen position]
   (when (knowledge/known? citizen :forage)
     (if (< (goods/pack-space citizen :roots) (goods/weight food/harvest))
-      (when-let [target (household/unload-food town citizen)]
+      (when-let [target (household/unload town citizen)]
         [(:activity target) target])
       (when-let [target (exploration/forage-target town citizen position)]
         [:seeking-food target]))))
@@ -407,7 +407,7 @@
                             [(farming/crop-to-sow citizen) :potatoes :onions
                              :flax]))
                    (last score)))]
-      (let [unload (delay (household/unload-food town citizen))
+      (let [unload (delay (household/unload town citizen))
             fits? (fn [crop]
                     (<= (farming/yields crop) (goods/pack-space citizen crop)))
             citizen
@@ -544,11 +544,15 @@
                          time
                          (economy/production-context town citizen time))]
           [(:activity job) job]))
-      (when-let [target (household/stock-target
-                          town
-                          citizen
-                          (>= time (supply/energy-deadline town citizen)))]
-        [(:activity target) target])
+      ;; At home, choose the next job before putting away its ingredients.
+      (when (or (< (food/carried-kcal (:citizen/inventory citizen))
+                   food/meal-kcal)
+                (not (household/at-home? town citizen)))
+        (when-let [target (household/stock-target
+                            town
+                            citizen
+                            (>= time (supply/energy-deadline town citizen)))]
+          [(:activity target) target]))
       (when thirsty?
         (when-let [target (exploration/target town citizen position)]
           [:seeking-water target]))
@@ -617,17 +621,47 @@
           (forage-decision town citizen position)))
       (fallback))))
 
+(defn- keep-for-work
+  [town citizen time
+   {:keys [kind good recipe production-target deliver quantity keep]}]
+  (let [batch (or recipe (when (= :craft kind) good) production-target)
+        project (when (knowledge/known? citizen :carpentry)
+                  (construction/assigned-order town citizen))]
+    (merge-with max
+                keep
+                (when (and (not batch)
+                           (not (provisioning? town citizen time))
+                           (seq (:citizen/inventory citizen)))
+                  (economy/workshop-inputs town citizen time))
+                (when project (construction/required-materials town project))
+                (:inputs (production/recipes batch))
+                (cond deliver {deliver quantity}
+                      (= kind :fulfil)
+                        {good (get (:citizen/inventory citizen) good 0)}
+                      (#{:dress :install-ware} kind) {good 1}))))
+
 (defn- work-choice
   [town citizen time]
-  (let [[activity target problems :as result] (decision town citizen time)
-        trip (when (and (or (= :trade (:kind target))
+  (let [[activity target problems :as result]
+          (decision/reuse town citizen time decision)
+        store
+          (when (and (not (#{:household-stock :fulfil} (:kind target)))
+                     (household/at-home? town citizen))
+            (let [put-away (if (< time (:citizen/preparing-until citizen 0))
+                             household/stow
+                             household/unload)]
+              (put-away town citizen (keep-for-work town citizen time target))))
+        trip (when (and (not store)
+                        (or (= :trade (:kind target))
                             (some #(= :supplier (:type %)) problems))
                         (free-for-market? town citizen time))
                (market/shopping-trip town
                                      citizen
                                      time
                                      (when (= :trade (:kind target)) target)))]
-    (if trip [(:activity trip) trip problems] result)))
+    (cond store [(:activity store) store]
+          trip [(:activity trip) trip problems]
+          :else result)))
 
 (defn- interrupt-outing?
   [town citizen time]
@@ -1299,7 +1333,15 @@
   (if (and (:citizen/household citizen)
            (= :households (:town/scenario (d/entity town [:town/id :town]))))
     (let [kind (cond (>= time (thirst-time citizen time)) :well
-                     (household/missing-storage? town citizen) :chest
+                     (household/missing-storage?
+                       town
+                       citizen
+                       (keep-for-work
+                         town
+                         citizen
+                         time
+                         (second (decision/reuse town citizen time decision))))
+                       :chest
                      :else (economy/missing-workstation town citizen time))]
       (if kind
         (household/record-shortage town

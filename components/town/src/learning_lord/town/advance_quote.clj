@@ -21,15 +21,18 @@
 
 (defn- source-hours
   [town seller input quantity time]
-  (let [load (goods/pack-space {:citizen/inventory
-                                  (home/pack-after-unloading town seller)}
-                               input)
+  (let [[pack stops] (home/unloading-plan town seller)
+        load (goods/pack-space {:citizen/inventory pack} input)
         trips (when (pos? load) (ceiling (/ quantity load)))
         from (:citizen/position seller)
-        unload (when (< (goods/pack-space seller input) (min quantity load))
-                 (:position (home/unload-food town seller)))
-        destination (or unload (home/home-point town seller))
-        layout (home/room-geometry town)]
+        route (when (< (goods/pack-space seller input) (min quantity load))
+                stops)
+        destination (or (peek route) (home/home-point town seller))
+        layout (home/room-geometry town)
+        unloading (reduce +
+                    (map #(navigation/path-distance layout %1 %2)
+                      (cons from route)
+                      route))]
     (first
       (sort
         (for [[id {:keys [position]}] (get-in seller
@@ -42,11 +45,11 @@
                                                 input
                                                 time))
               :let [delay (availability/sourcing-delay seller id input time)
-                    first-leg
-                      (if unload
-                        (+ (navigation/path-distance layout from unload)
-                           (navigation/path-distance layout unload position))
-                        (navigation/path-distance layout from position))
+                    first-leg (+ unloading
+                                 (navigation/path-distance layout
+                                                           (or (peek route)
+                                                               from)
+                                                           position))
                     returning
                       (navigation/path-distance layout position destination)
                     distance (+ first-leg (* (dec (* 2 trips)) returning))]

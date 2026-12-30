@@ -137,7 +137,9 @@
       (let [advanced (town/advance result 20000)
             tailor (person advanced :edith)
             action (:citizen/action tailor)]
-        (is (< (:berries (:citizen/inventory tailor)) 19872))
+        (is (zero? (household/storage-space (d/entity advanced
+                                                      [:place/id :edith-chest])
+                                            :berries)))
         (is (= :garment (:good action)))
         (is (:complete-ms action))))))
 
@@ -216,3 +218,66 @@
     (is (household/missing-storage? db edith))
     (is (nil? (household/stock-target db edith false)))
     (is (= :edith-chest (:chest (household/stock-target db edith true))))))
+
+(deftest general-unloading-keeps-job-inputs
+  (let [db (d/db-with (town/initial-town)
+                      [{:citizen/id :alice,
+                        :citizen/inventory {:firewood 11, :flour 350},
+                        :citizen/costs {:firewood 110}}])
+        alice (person db :alice)
+        action (household/unload db alice {:flour 350})]
+    (is (= :firewood (:store action)))
+    (is (= {:flour 350} (:keep action)))
+    (is (nil? (:commission action)))
+    (is (nil? (household/stow db alice {:firewood 11, :flour 350})))))
+
+(deftest unloading-rechecks-keep-and-storage-capacity-at-arrival
+  (let [db (d/db-with (town/initial-town)
+                      [{:citizen/id :alice,
+                        :citizen/inventory {:firewood 11},
+                        :citizen/costs {:firewood 110}}])
+        alice (person db :alice)
+        action (household/unload db alice {:firewood 5})
+        ready (d/db-with db
+                         [{:citizen/id :alice,
+                           :citizen/position (:position action),
+                           :citizen/inventory {:firewood 3}}
+                          {:place/id :alice-chest,
+                           :chest/inventory {:roots 99900}}])
+        result (household/transfer ready (person ready :alice) action)
+        after (person result :alice)
+        chest (d/entity result [:place/id :alice-chest])]
+    (is (= 3 (:firewood (:citizen/inventory after))))
+    (is (= 99900 (:roots (:chest/inventory chest))))
+    (is (nil? (household/unload result after {:firewood 3})))
+    (is (not (household/missing-storage? result after {:firewood 3})))
+    (is (household/missing-storage? result after {}))))
+
+(deftest projected-unloading-stores-the-pending-output-first
+  (let [db (d/db-with (town/initial-town)
+                      [{:citizen/id :agnes,
+                        :citizen/deposit :planks,
+                        :citizen/inventory {:planks 2, :bark 1000}}
+                       {:place/id :agnes-chest,
+                        :chest/inventory {:roots 81700}}])
+        agnes (person db :agnes)
+        action (household/unload db agnes)
+        pack (household/pack-after-unloading db agnes)]
+    (is (= :planks (:store action)))
+    (is (zero? (:planks pack 0)))
+    (is (= 700 (:bark pack)))))
+
+(deftest projected-unloading-includes-each-storage-stop
+  (let [db (d/db-with (town/initial-town)
+                      [{:citizen/id :agnes,
+                        :citizen/inventory {:charcoal 4, :flax 23000}}
+                       {:place/id :agnes-chest, :chest/inventory {:roots 98000}}
+                       {:place/id :second-chest,
+                        :place/kind :chest,
+                        :place/owner :agnes,
+                        :fixture/home :agnes-home,
+                        :place/position [573.5 961.5],
+                        :chest/inventory {:roots 93000}}])
+        [pack stops] (household/unloading-plan db (person db :agnes))]
+    (is (= 2 (count stops)))
+    (is (= 1 (goods/fits pack :pack :planks)))))

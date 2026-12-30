@@ -388,7 +388,10 @@
               load-capacity (goods/pack-space carpenter good)
               fetch-quantity (min available load-capacity)]
           (cond
-            (zero? load-capacity) (household/unload-food town carpenter)
+            (zero? load-capacity) (household/unload
+                                    town
+                                    carpenter
+                                    (required-materials town project))
             (pos? fetch-quantity)
               (some-> (household/fetch town carpenter good fetch-quantity)
                       (assoc :commission object))

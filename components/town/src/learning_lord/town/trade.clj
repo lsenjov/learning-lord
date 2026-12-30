@@ -317,7 +317,7 @@
                        sources)))]
       (when target
         (if (zero? (goods/pack-space citizen good))
-          (homes/unload-food town citizen)
+          (homes/unload town citizen)
           (merge (cond-> target
                    (= :out-of-stock (get @reports (:seller target)))
                      (assoc :warned? true))

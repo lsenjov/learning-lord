@@ -40,7 +40,10 @@
                                            quantity)]
         (let [hours (* n (production/good-hours citizen good))
               plans (reduce (fn [options [input size]]
-                              (mapcat #(choices context % input (* n size))
+                              (mapcat #(choices (assoc context :recipe good)
+                                                %
+                                                input
+                                                (* n size))
                                 options))
                       [(assoc state :carry carry)]
                       (sort inputs))]
@@ -59,17 +62,18 @@
                                   (trade/expected-price citizen :buy good)))))))
 
 (defn- buy
-  [{:keys [offer citizen coins]} state good n]
+  [{:keys [offer citizen coins recipe]} state good n]
   (when-let [action (when (< (:cash state) coins) (offer good n))]
     (let [bill (purchase-cost citizen action good n)]
       (when (<= (+ (:cash state) bill) coins)
         (-> state
             (update :cash + bill)
             (update :cost + bill)
-            (update
-              :step
-              #(or %
-                   {:kind :buy, :good good, :quantity n, :action action})))))))
+            (update :step
+                    #(or %
+                         (cond->
+                           {:kind :buy, :good good, :quantity n, :action action}
+                           recipe (assoc :recipe recipe)))))))))
 
 (defn- partial-purchases
   [{:keys [forecast], :as context} state good missing]
