@@ -36,6 +36,7 @@
     [learning-lord.town.learning :as learning]
     [learning-lord.town.memory :as memory]
     [learning-lord.town.market :as market]
+    [learning-lord.town.market-volumes :as volumes]
     [learning-lord.town.navigation :as navigation]
     [learning-lord.town.farming :as farming]
     [learning-lord.town.goods :as goods]
@@ -2181,7 +2182,8 @@
                              (workload/finish-day stop)
                              (growth/finish-day stop)
                              (tax/finish-day (dec (calendar-day stop)))
-                             (report/finish-day stop)))]
+                             (report/finish-day stop)
+                             (volumes/finish-day stop)))]
     (if midnight?
       ;; Offer new conversations only once the next drawer is known.
       (let [[settled _] (advance-slice town citizens stop stop)]

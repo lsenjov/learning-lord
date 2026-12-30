@@ -28,7 +28,9 @@
 
 (def ^:private range-color (Color. 48 92 101))
 (def ^:private average-color (Color. 151 57 32))
-(def ^:private volume-color (Color. 101 123 72))
+(def ^:private available-color (Color. 101 123 72))
+(def ^:private sold-color range-color)
+(def ^:private unfulfilled-color average-color)
 (def ^:private plot-left 84)
 (def ^:private plot-right 18)
 
@@ -78,22 +80,48 @@
                 (recur (dec index) (- left 8)))
             (recur (dec index) next-left)))))))
 
+(defn- draw-bar-segment
+  [^Graphics2D g x width top bottom value color]
+  (when (< top bottom)
+    (let [height (- bottom top)
+          metrics (.getFontMetrics g)
+          text (str value)
+          w (.stringWidth metrics text)]
+      (.setColor g color)
+      (.fillRect g (- x (quot width 2)) top width height)
+      (when (and (<= (+ 4 w) width) (<= (+ 2 (.getHeight metrics)) height))
+        (.setColor g Color/WHITE)
+        (.drawString g
+                     text
+                     (- x (quot w 2))
+                     (+ top
+                        (quot (- height (.getHeight metrics)) 2)
+                        (.getAscent metrics)))))))
+
 (defn- draw-market
   [^Graphics2D g days width height]
   (when (seq days)
     (let [slot (slot-width width days)
           x-end (- width plot-right)
           price-top 54
-          price-base (int (* height 0.56))
-          units-top (+ price-base 34)
+          price-base (int (* height 0.52))
+          units-top (+ price-base 39)
           units-base (- height 28)
           lows (keep :low days)
           min-price (when (seq lows) (reduce min lows))
           max-price (when min-price (reduce max (keep :high days)))
-          max-units (reduce max 0 (map :units days))
+          max-available (reduce max 0 (keep :available days))
+          max-below (reduce max 0 (map #(+ (:units %) (:unfulfilled % 0)) days))
+          units-y (partial y-position
+                           units-top
+                           units-base
+                           (- max-below)
+                           max-available)
+          zero-y (units-y 0)
           cap (int (min 6 (max 1 (* slot 0.25))))
           dot-radius (int (min 3 (max 1 (* slot 0.20))))
-          bar-width (int (max 1 (* slot 0.45)))]
+          bar-width (int (max 1 (* slot 0.58)))
+          label-height (.getHeight (.getFontMetrics g))]
       (.setRenderingHint g
                          RenderingHints/KEY_ANTIALIASING
                          RenderingHints/VALUE_ANTIALIAS_ON)
@@ -103,8 +131,12 @@
       (.drawString g "Min to max" plot-left 40)
       (.setColor g average-color)
       (.drawString g "Weighted average" (+ plot-left 105) 40)
-      (.setColor g theme/ink)
-      (.drawString g "Units sold" plot-left (- units-top 12))
+      (.setColor g available-color)
+      (.drawString g "Available" plot-left (- units-top 12))
+      (.setColor g sold-color)
+      (.drawString g "Sold" (+ plot-left 78) (- units-top 12))
+      (.setColor g unfulfilled-color)
+      (.drawString g "Unfulfilled" (+ plot-left 120) (- units-top 12))
       (when min-price
         (if (= min-price max-price)
           (draw-grid-line
@@ -118,9 +150,13 @@
               (draw-grid-line g x-end price-base min-price))))
       (.setColor g theme/rule)
       (.drawLine g plot-left units-top plot-left units-base)
-      (draw-grid-line g x-end units-base 0)
-      (when (pos? max-units) (draw-grid-line g x-end units-top max-units))
-      (doseq [[index {:keys [low high average units]}] (map-indexed vector days)
+      (when (and (pos? max-available) (>= (- zero-y units-top) label-height))
+        (draw-grid-line g x-end units-top max-available))
+      (when (and (pos? max-below) (>= (- units-base zero-y) label-height))
+        (draw-grid-line g x-end units-base max-below))
+      (draw-grid-line g x-end zero-y 0)
+      (doseq [[index {:keys [low high average units available unfulfilled]}]
+                (map-indexed vector days)
               :let [x (int (slot-center slot index))]]
         (when average
           (let [price-y
@@ -139,15 +175,18 @@
                        (- y-avg dot-radius)
                        dot-size
                        dot-size)))
-        (when (pos? units)
-          (let [y (y-position units-top units-base 0 max-units units)]
-            (.setColor g volume-color)
-            (.fillRect g
-                       (- x (quot bar-width 2))
-                       y
-                       bar-width
-                       (- units-base y)))))
+        (let [bar (partial draw-bar-segment g x bar-width)
+              sold-y (units-y (- units))]
+          (when available
+            (bar (units-y available) zero-y available available-color))
+          (bar zero-y sold-y units sold-color)
+          (when unfulfilled
+            (bar sold-y
+                 (units-y (- (+ units unfulfilled)))
+                 unfulfilled
+                 unfulfilled-color))))
       (.setColor g theme/ink)
+      (.drawLine g plot-left zero-y x-end zero-y)
       (draw-day-labels g days width slot units-base))))
 
 (defn- market-chart
@@ -165,11 +204,14 @@
                (let [index (int (Math/floor (/ (- (.getX event) plot-left)
                                                (slot-width (.getWidth this)
                                                            @days))))
-                     {:keys [day low high average units]} (get @days index)]
+                     {:keys [day low high average units available unfulfilled]}
+                       (get @days index)]
                  (when day
                    (str (day-label day (= index (dec (count @days))))
-                        " | Units sold: "
+                        (when available (str " | Available: " available))
+                        " | Sold: "
                         units
+                        (when unfulfilled (str " | Unfulfilled: " unfulfilled))
                         (if average
                           (str " | Min: "
                                (theme/amount low)
@@ -230,12 +272,14 @@
      :days days,
      :units units,
      :failed failed,
-     :average (when (pos? units) (/ (reduce + (map :coins days)) units))}))
+     :average (when (pos? units) (/ (reduce + (map :coins days)) units)),
+     :available (:available (peek days)),
+     :unfulfilled (:unfulfilled (peek days))}))
 
 (defn- overview-row
-  [{:keys [good days units average failed]}]
-  [(label good) days (when average (theme/amount average)) units
-   (reduce + 0 (vals failed))])
+  [{:keys [good days units average available unfulfilled failed]}]
+  [(label good) days (when average (theme/amount average)) units available
+   unfulfilled (reduce + 0 (vals failed))])
 
 (defn- sale-row
   [{:keys [time-ms quantity coins buyer seller]}]
@@ -287,7 +331,8 @@
         rows (volatile! [])
         period (volatile! 7)
         prior (volatile! nil)
-        table (theme/table ["Good" "Price trend" "Avg. price" "Units" "Failed"])
+        table (theme/table ["Good" "Price trend" "Avg. price" "Sold" "Available"
+                            "Unfulfilled" "Failed"])
         detail (market-detail (volatile! []))
         controls (doto (JPanel. (FlowLayout. FlowLayout/LEFT 4 0))
                    (.setOpaque false))
@@ -299,7 +344,7 @@
         centre (doto (JPanel. (BorderLayout. 10 0))
                  (.setOpaque false)
                  (.add (doto (theme/scroll table)
-                         (.setPreferredSize (Dimension. 511 340)))
+                         (.setPreferredSize (Dimension. 691 340)))
                        BorderLayout/WEST)
                  (.add (:panel detail) BorderLayout/CENTER))
         panel (doto (JPanel. (BorderLayout. 0 8))
@@ -313,7 +358,8 @@
         refresh
           (fn []
             (let [market (vswap! summary #(town/refresh-market @current-town %))
-                  key [@period (:last-eid market) (:today market)]]
+                  key [@period (:last-eid market) (:today market)
+                       (:current market)]]
               (when (not= key @prior)
                 (let [index (max 0 (.getSelectedRow table))]
                   (vreset! prior key)
@@ -328,9 +374,9 @@
         (.add group button)
         (.add controls button)))
     (.add controls (theme/label "+ today"))
-    (.setMinWidth (.getColumn (.getColumnModel table) 1) 94)
+    (.setMinWidth (.getColumn (.getColumnModel table) 1) 80)
     (.setCellRenderer (.getColumn (.getColumnModel table) 1) (spark-renderer))
-    (doseq [[i w] (map-indexed vector [125 115 111 83 68])]
+    (doseq [[i w] (map-indexed vector [149 110 105 65 93 101 65])]
       (.setPreferredWidth (.getColumn (.getColumnModel table) i) w))
     (.addListSelectionListener (.getSelectionModel table)
                                (reify

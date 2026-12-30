@@ -4,6 +4,7 @@
             [datascript.core :as d]
             [learning-lord.town.files :as files]
             [learning-lord.town.learning :as learning]
+            [learning-lord.town.market-volumes :as volumes]
             [learning-lord.town.pricing :as pricing]
             [learning-lord.town.simulation :as sim])
   (:import (java.nio.file Files StandardCopyOption)
@@ -51,28 +52,34 @@
                                                           %))))))))
       {:last-eid last-eid,
        :today today,
+       :current (volumes/snapshot town (sim/time-ms town)),
+       :history (:town/market-days (d/entity town [:town/id :town])),
        :recent recent,
        :totals (select-keys totals days)}
       entries)))
 
 (defn- summaries
-  [totals good days]
+  [{:keys [totals today current history]} good days]
   (mapv (fn [day]
           (let [{:keys [units coins], :as summary}
-                  (get-in totals [day good] empty-day)]
+                  (get-in totals [day good] empty-day)
+                snapshot (if (= day today) current (get history day))]
             (cond-> (assoc summary :day day)
+              snapshot (assoc :available
+                         (get-in snapshot [:available good] 0) :unfulfilled
+                         (get-in snapshot [:unfulfilled good] 0))
               (pos? units) (assoc :average (/ coins units)))))
     days))
 
 (defn market-days
   "Return up to 90 daily summaries, oldest first, including today."
-  [{:keys [today totals]} good]
-  (summaries totals good (market-window today)))
+  [{:keys [today], :as market} good]
+  (summaries market good (market-window today)))
 
 (defn completed-days
   "Return the most recent completed days, oldest first."
-  [{:keys [today totals]} good length]
-  (summaries totals good (range (max 1 (- today (min length 90))) today)))
+  [{:keys [today], :as market} good length]
+  (summaries market good (range (max 1 (- today (min length 90))) today)))
 
 (defn dump-town!
   "Write one current database snapshot as plain EDN and return its path."

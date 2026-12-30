@@ -119,6 +119,12 @@
         buyer-household (:citizen/household (d/entity db [:citizen/id :edith]))]
     (is (= (advance/pending accepted (d/entity accepted [:citizen/id :edith]))
            (advance/pending expired (d/entity expired [:citizen/id :edith]))))
+    (is (= [[0 12] [5 7] [5 0]]
+           (mapv (fn [snapshot]
+                   (let [market (inspection/refresh-market snapshot nil)]
+                     ((juxt :units :unfulfilled)
+                       (peek (inspection/market-days market :cloth)))))
+             [accepted partial expired])))
     (is (= [:expired 5 75] ((juxt :status :fulfilled :paid) expired-order)))
     (is (= (- (household-coins db buyer-household) 75)
            (household-coins expired buyer-household)))

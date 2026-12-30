@@ -42,7 +42,7 @@
         widgets
           (tree-seq #(instance? java.awt.Container %) #(.getComponents %) panel)
         table (first (filter #(and (instance? javax.swing.JTable %)
-                                   (= 5 (.getColumnCount %)))
+                                   (= 7 (.getColumnCount %)))
                        widgets))
         index (.indexOf town/market-goods :flax)]
     (.setRowSelectionInterval table index index)
@@ -50,7 +50,19 @@
     (refresh)
     (is (= index (.getSelectedRow table)))
     (is (= 1000 (.getValueAt table index 3)))
-    (is (= "0.008" (.getValueAt table index 2)))))
+    (is (= "0.008" (.getValueAt table index 2)))
+    (vswap! db
+            d/db-with
+            [{:citizen/id :joan, :citizen/inventory {:flax 200}}
+             {:advance/due 86400000,
+              :advance/order {:good :flax,
+                              :seller :joan,
+                              :quantity 50,
+                              :fulfilled 20,
+                              :status :active}}])
+    (refresh)
+    (is (= index (.getSelectedRow table)))
+    (is (= [1000 170 30] (mapv #(.getValueAt table index %) [3 4 5])))))
 
 (deftest narrow-spark-shows-missing-sales
   (let [image (java.awt.image.BufferedImage.
@@ -67,4 +79,38 @@
          (is (not (zero? (.getRGB image 0 15))))
          (is (zero? (.getRGB image 1 15)))
          (is (not (zero? (.getRGB image 3 15))))
+         (finally (.dispose g)))))
+
+(deftest market-chart-reports-measured-zeros-and-unknown-history
+  (let [days (volatile! [{:day 4, :units 0, :available 0, :unfulfilled 0}])
+        chart (#'inspection/market-chart days)
+        _ (.setSize chart 392 300)
+        hover (fn []
+                (.getToolTipText chart
+                                 (java.awt.event.MouseEvent.
+                                   chart
+                                   java.awt.event.MouseEvent/MOUSE_MOVED
+                                   0 0
+                                   230 120
+                                   0 false)))]
+    (is (= "Day 4 (today) | Available: 0 | Sold: 0 | Unfulfilled: 0 | No sales"
+           (hover)))
+    (vreset! days [{:day 4, :units 2, :low 1, :high 1, :average 1}])
+    (is (.startsWith (hover) "Day 4 (today) | Sold: 2 | Min: 1"))))
+
+(deftest volume-bars-share-a-baseline-and-scale
+  (let [image (java.awt.image.BufferedImage.
+                502
+                400
+                java.awt.image.BufferedImage/TYPE_INT_ARGB)
+        g (.createGraphics image)
+        days [{:day 1, :units 10}
+              {:day 2, :units 4, :unfulfilled 6, :available 20}]
+        color (fn [x y] (.getRGB image x y))]
+    (try (#'inspection/draw-market g days 502 400)
+         (is (= (.getRGB @#'inspection/available-color) (color 350 266)))
+         (is (= (color 150 340)
+                (color 350 340)
+                (.getRGB @#'inspection/sold-color)))
+         (is (= (.getRGB @#'inspection/unfulfilled-color) (color 350 359)))
          (finally (.dispose g)))))

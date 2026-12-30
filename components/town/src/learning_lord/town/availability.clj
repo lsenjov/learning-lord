@@ -46,6 +46,12 @@
                  (concat (d/datoms town :aevt :household/order)
                          (d/datoms town :aevt :household/bed-order))))))
 
+(defn food-limit
+  [inventory stored-kcal member-count kcal]
+  (let [held (+ (food/carried-kcal inventory) stored-kcal)
+        reserve (* stock-floor-kcal member-count)]
+    (max 0 (quot (- held reserve) kcal))))
+
 (defn- stored-stock
   [town seller stores good source time market-time]
   (let [store (if (= source :choose)
@@ -55,14 +61,13 @@
         kcal (food/kcal-per-unit good)
         reserved? (and market-time (committed? town seller good market-time))
         limit (when (pos? kcal)
-                (let [held (+ (food/carried-kcal (:citizen/inventory seller {}))
-                              (transduce (map (comp food/carried-kcal
-                                                    :chest/inventory))
-                                         +
-                                         stores))
-                      reserve (* stock-floor-kcal
-                                 (homes/member-count town seller))]
-                  (max 0 (quot (- held reserve) kcal))))
+                (food-limit (:citizen/inventory seller {})
+                            (transduce (map (comp food/carried-kcal
+                                                  :chest/inventory))
+                                       +
+                                       stores)
+                            (homes/member-count town seller)
+                            kcal))
         n (if reserved? 0 (min (get stock good 0) (or limit Long/MAX_VALUE)))
         total
           (min (or limit Long/MAX_VALUE)
