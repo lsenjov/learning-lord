@@ -10,6 +10,7 @@
             [learning-lord.town.treasury :as treasury]
             [learning-lord.town.settlement :as settlement]
             [learning-lord.town.household :as household]
+            [learning-lord.town.industry :as industry]
             [learning-lord.town.inspection :as inspection]
             [learning-lord.town.learning :as learning]
             [learning-lord.town.memory :as memory]
@@ -24,6 +25,8 @@
 (def skills skills/inspect)
 (def dimensions simulation/dimensions)
 (def places simulation/places)
+(def stations industry/stations)
+(def label industry/label)
 (def room-layout household/room-layout)
 (def room-layouts household/room-layouts)
 (def add-bed household/add-bed)

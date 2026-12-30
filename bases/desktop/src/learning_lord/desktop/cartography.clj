@@ -1,7 +1,6 @@
 (ns learning-lord.desktop.cartography
   "The survey uses 100 drawing units per metre inside each architectural plan."
-  (:require [learning-lord.town.industry :as industry]
-            [learning-lord.desktop.camera :as camera]
+  (:require [learning-lord.desktop.camera :as camera]
             [learning-lord.desktop.heraldry :as heraldry]
             [clojure.java.io :as io]
             [learning-lord.town.interface :as town])
@@ -342,7 +341,7 @@
                           (int (+ y (* size 0.1))) (int (- y (* size 0.35)))
                           (int (+ y size)) (int (+ y (* size 0.5)))])
               6))
-      (when (industry/stations kind)
+      (when (town/stations kind)
         (.setColor g (Color. 168 125 78))
         (let [r (max 3 (int (* 0.75 scale)))]
           (.fillRect g (int (- x r)) (int (- y r)) (* 2 r) (* 2 r))
@@ -354,7 +353,7 @@
                      (int (+ x r))
                      (int (+ y r))))))
     (when (and (>= scale 1)
-               (or (and (>= scale 6) (industry/stations kind))
+               (or (and (>= scale 6) (town/stations kind))
                    (#{:market-square :forest :well :sawbench :kiln :clay-deposit
                       :fishing-spot :mine :quarry}
                     kind)))
@@ -368,7 +367,7 @@
                     :fishing-spot "Fishing spot"
                     :mine "Mine"
                     :quarry "Quarry"
-                    (industry/label kind))]
+                    (town/label kind))]
         (.setFont g (Font. Font/SERIF Font/ITALIC 16))
         (.setColor g ink)
         (.drawString
