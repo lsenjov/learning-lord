@@ -45,28 +45,30 @@
         (keep (fn [[good recipe]] (when (= :farmer (:profession recipe)) good)))
         production/recipes))
 
-;; Value work and bids across batches. Pricing just the next retained batch
-;; would stop production whenever the next single item is owed as socage.
+(defn- sale-prices
+  [town citizen goods]
+  (let [net (tax/revenue-share town citizen)
+        sales (get-in citizen [:citizen/trade-memory :prices :sell])]
+    (into {}
+          (for [good goods
+                :let [price (trade/expected-price citizen :sell good)
+                      {:keys [clearance? coins quantity]} (get sales good)]]
+            ;; Do not count on earning more than the last clearance sale.
+            [good
+             (* net (if clearance? (min price (/ coins quantity)) price))]))))
+
+;; Socage applies to new output. It was already paid on held ingredients.
 (defn- proceeds
   ([town citizen] (proceeds town citizen (keys pricing/starting-prices)))
   ([town citizen goods]
-   (let [net (tax/revenue-share town citizen)
-         socage (tax/effective town citizen :socage)
-         ;; A change in input prices can raise a remembered asking price.
-         ;; Do not count on earning more than the last clearance sale.
-         sales (get-in citizen [:citizen/trade-memory :prices :sell])
-         gross (reduce-kv (fn [prices good {:keys [clearance? coins quantity]}]
-                            (if (and clearance? (contains? prices good))
-                              (update prices good min (/ coins quantity))
-                              prices))
-                          (prices citizen :sell goods)
-                          sales)]
-     (if (and (= 1 net) (zero? (:rate socage)))
-       gross
-       (into {}
-             (map (fn [[good price]]
-                    [good (* price net (tax/output-share socage good))]))
-             gross)))))
+   (let [sales (sale-prices town citizen goods)
+         socage (tax/effective town citizen :socage)]
+     (if (zero? (:rate socage))
+       sales
+       (reduce-kv (fn [net good price]
+                    (assoc net good (* price (tax/output-share socage good))))
+                  {}
+                  sales)))))
 
 (defn- now [town] (:town/time-ms (d/entity town [:town/id :town]) 0))
 
@@ -182,8 +184,16 @@
 
 (defn- compute-production-context
   [town citizen time]
-  (assoc (demand/context town citizen time)
-    :ingredients (plans/announced-inputs citizen time)))
+  (let [context (demand/context town citizen time)
+        members (household/member-count town citizen)
+        resale (for [[good {:keys [sales]}] (:sales context)
+                     :when (and (pos? sales)
+                                (availability/seller-knows-good? citizen good))]
+                 good)]
+    (assoc context
+      :resale (sale-prices town citizen resale)
+      :sale-floor-kcal (* members availability/stock-floor-kcal)
+      :ingredients (plans/announced-inputs citizen time))))
 
 (defn production-context
   [town citizen time]
@@ -366,8 +376,10 @@
          (household/unload town citizen (:inputs (production/recipes good)))}
       {:inputs (:inputs (production/recipes good)),
        :action (if (seq needed)
-                 (some (fn [[input n]] (household/fetch town citizen input n))
-                       needed)
+                 (some-> (some (fn [[input n]]
+                                 (household/fetch town citizen input n))
+                               needed)
+                         (assoc :recipe good))
                  (craft-action town citizen good))})))
 
 (defn- domestic-step
@@ -626,9 +638,11 @@
                          (update best :inputs #(merge-with max % inputs))
                          best)]
               (if action
-                (let [choice (cond-> (assoc action :score (scores target))
-                               (#{:craft :trade} (:kind action))
-                                 (assoc :production-target target))]
+                (let [choice (cond-> (assoc action
+                                       :score (scores target)
+                                       :production-target target)
+                               (= :household-stock (:kind action))
+                                 (assoc :recipe good))]
                   (cond (confirmed? choice) (reduced (assoc best
                                                        :action choice))
                         (:action best) best

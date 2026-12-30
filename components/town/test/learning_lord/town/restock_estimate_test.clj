@@ -64,12 +64,12 @@
             :joan
             :potatoes)))))
 
-(deftest higher-priority-inputs-are-unavailable-for-the-estimate
+(deftest expected-sales-leave-profitable-inputs-available-for-the-estimate
   (let [db (d/db-with (sim/initial-town)
                       [{:citizen/id :alice, :citizen/inventory {:thread 6}}])
-        reserved (demand/sale db :alice :thread 3)]
+        forecast (demand/sale db :alice :thread 3)]
     (is (pos? (estimate db :alice :cloth)))
-    (is (nil? (estimate reserved :alice :cloth)))))
+    (is (= (estimate db :alice :cloth) (estimate forecast :alice :cloth)))))
 
 (deftest cutting-a-log-counts-towards-the-next-planks
   (let [town (sim/initial-town)

@@ -100,7 +100,7 @@
     (is (= {:cloth 6, :thread 7} (apply merge-with + (map :missing work))))
     (is (empty? (plan {:garment 1})))))
 
-(deftest commitments-and-sales-reserve-inputs-before-speculation
+(deftest commitments-reserve-inputs-but-sales-forecasts-do-not
   (let [stock {:thread 6}
         context {:needs {:thread 6}, :committed #{:thread}}]
     (is (zero? (:thread (production/input-stock context :cloth stock))))
@@ -108,7 +108,7 @@
            (production/input-stock (assoc context :materials #{:thread})
                                    :cloth
                                    stock)))
-    (is (= 4
+    (is (= 6
            (:thread (production/input-stock {:sales {:thread {:sales 2}}}
                                             :cloth
                                             stock))))
@@ -528,7 +528,7 @@
         c (person db :alice)
         ctx (#'economy/production-context db c 0)]
     (is (nil? (get-in ctx [:ingredients :cloth])))
-    (is (zero? (:thread (production/input-stock ctx :cloth (:tomorrow ctx)))))
+    (is (= 100 (:thread (production/input-stock ctx :cloth (:tomorrow ctx)))))
     (is (= :thread (:good (economy/decision db c 0 false))))))
 
 (deftest lower-priority-work-protects-ingredients-for-a-housemates-orders
@@ -556,7 +556,7 @@
                    :citizen/inventory {:thread 11, :clothing-block 6}}]))
         ctx (#'economy/production-context db (person db :alice) 0)]
     (is (nil? (get-in ctx [:ingredients :thread])))
-    (is (= 6 (:thread (production/input-stock ctx :cloth (:tomorrow ctx)))))))
+    (is (= 11 (:thread (production/input-stock ctx :cloth (:tomorrow ctx)))))))
 
 (deftest commercial-blocks-replace-the-trial-in-the-same-forecast
   (let [db (-> (town/initial-town)

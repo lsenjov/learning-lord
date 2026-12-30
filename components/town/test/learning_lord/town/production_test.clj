@@ -38,7 +38,10 @@
   (is (production/score {:advance {:thread 5}} :thread 0 0))
   (is (nil? (production/score {:sales {:thread {:sales 5}}} :thread 0 0)))
   (is (= 2
-         (:thread (production/input-stock {:advance {:thread 4}}
+         (:thread
+           (production/input-stock {:advance {:thread 4}} :cloth {:thread 6}))))
+  (is (= 6
+         (:thread (production/input-stock {:sales {:thread {:sales 4}}}
                                           :cloth
                                           {:thread 6})))))
 
@@ -105,3 +108,64 @@
            (second plan)))
     (is (= 20 (pricing/bid-limit :flax 50 plan buy-prices sell-prices 1000)))
     (is (= 65 (pricing/bid-limit :flax 200 plan buy-prices sell-prices 1000)))))
+
+(deftest resale-opportunity-cost-replaces-only-displaced-held-input
+  (let [buy-prices {:flax 1/5}
+        sell-prices {:thread 14}
+        context {:sales {:flax {:sales 50}}, :resale {:flax 1/2}}
+        plan (production/material-plan :weaver
+                                       {:flax 100}
+                                       {:flax 10}
+                                       buy-prices
+                                       sell-prices
+                                       :thread
+                                       (fn [carry _ n] [carry n])
+                                       context)]
+    (is (= 30 (:flax (:owned-costs (first plan)))))
+    (is (= 20 (pricing/bid-limit :flax 100 plan buy-prices sell-prices 1000)))
+    (is
+      (=
+        [{} {} 20]
+        (production/commit-inputs {:flax 200} {:flax 20} buy-prices :thread)))))
+
+(deftest a-trial-must-price-the-inputs-it-would-need-to-buy
+  (let [stock {:thread 6}
+        prices {:thread 15, :cloth 50}
+        context {:ingredients {:thread {2 6}}}
+        rate #(production/hourly-return :weaver
+                                        :cloth
+                                        stock
+                                        {:thread 6}
+                                        prices
+                                        prices
+                                        0
+                                        %)]
+    (is (= 10 (rate context)))
+    (is (= 94 (rate (assoc context :sales {:cloth {:sales 1}}))))))
+
+(deftest alternative-recipes-inherit-the-priority-of-their-output
+  (let [stock {:charcoal 1, :flour 1400}
+        context {:needs {:bread 8}, :advance {:charcoal 1}}]
+    (is (= stock (production/input-stock context :bread-with-charcoal stock)))
+    (is (zero? (production/hourly-return nil
+                                         :bread-with-charcoal
+                                         stock
+                                         {:charcoal 0}
+                                         {:charcoal 50}
+                                         {}
+                                         0
+                                         context)))))
+
+(deftest two-ingredients-share-the-households-saleable-food
+  (let [context {:sale-floor-kcal 4800,
+                 :sales {:potatoes {:sales 3000}, :onions {:sales 7500}},
+                 :resale {:potatoes 4/5, :onions 2/5}}]
+    (is (= -600
+           (production/hourly-return nil
+                                     :vegetable-stew
+                                     {:potatoes 3000, :onions 7500}
+                                     {:potatoes 0, :onions 0}
+                                     {}
+                                     {}
+                                     0
+                                     context)))))

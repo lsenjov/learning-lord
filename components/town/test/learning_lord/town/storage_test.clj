@@ -48,8 +48,12 @@
         db (town/set-policy db [:profession :farmer] :revenue {:rate 10})
         paid (loop [db db
                     time 0
-                    action
-                      {:kind :trade, :seller :joan, :good :flax, :wanted 1200}]
+                    action {:kind :trade,
+                            :seller :joan,
+                            :good :flax,
+                            :wanted 1200,
+                            :recipe :thread,
+                            :production-target :cloth}]
                (if (= :trade (:kind action))
                  (let [[db time] (trade/step db
                                              (person db :alice)
@@ -70,7 +74,8 @@
                               t
                               300000
                               simulation/move-towards)]
-    (is (= :collect (:kind action)))
+    (is (= [:collect :thread :cloth]
+           ((juxt :kind :recipe :production-target) action)))
     (let [purchase (:citizen/collection-memory buyer)
           after (person done :alice)
           memory (d/entity done (:db/id purchase))]

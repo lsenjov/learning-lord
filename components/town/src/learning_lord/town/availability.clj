@@ -52,6 +52,21 @@
         reserve (* stock-floor-kcal member-count)]
     (max 0 (quot (- held reserve) kcal))))
 
+(defn active-inputs
+  [seller]
+  (let [action (:citizen/action seller)
+        {:keys [kind good recipe complete-ms collecting keep production-target]}
+          (if (= :market (:kind action)) (:order action) action)
+        batch (or recipe (when (= kind :craft) good))
+        started? (and (= :craft kind) (or complete-ms collecting))
+        next-inputs (when (and production-target (not= batch production-target))
+                      (:inputs (production/recipes production-target)))]
+    ;; The next step may need more of the same input as the current one.
+    (merge-with +
+                (or (when-not started? (:inputs (production/recipes batch)))
+                    keep)
+                next-inputs)))
+
 (defn- stored-stock
   [town seller stores good source time market-time]
   (let [store (if (= source :choose)
@@ -75,8 +90,10 @@
                   (reduce + (map #(get (:chest/inventory %) good 0) stores))))
         ingredients (when (:citizen/production-plans seller)
                       (commitments/announced-inputs seller time))
+        working (get (active-inputs seller) good 0)
         outstanding (+ (advance/promised town seller good)
-                       (get-in ingredients [good 3/2] 0))
+                       (get-in ingredients [good 3/2] 0)
+                       working)
         promised
           (if (pos? outstanding)
             (let [stock (reduce #(merge-with + %1 (:chest/inventory %2))
@@ -110,7 +127,12 @@
         {:stock (:citizen/inventory seller {}),
          :costs (:citizen/costs seller {}),
          :total total,
-         :available (min total (get (:citizen/inventory seller {}) good 0))}))))
+         ;; Settlement can still be tied to the pack after chest stock
+         ;; changes.
+         :available (min total
+                         (max 0
+                              (- (get (:citizen/inventory seller {}) good 0)
+                                 working)))}))))
 
 (defn- sale-stock*
   [town seller good source time market-time actual?]

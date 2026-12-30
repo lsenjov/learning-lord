@@ -51,6 +51,12 @@
                                                             member-count
                                                             kcal)
                                    (+ shared carried))
+                           limit (max 0
+                                      (- limit
+                                         (get (availability/active-inputs
+                                                seller)
+                                              good
+                                              0)))
                            pack (min limit carried)]]
                  [pack (min shared (- limit pack))])]
     (+ (reduce + (map first offers)) (reduce max 0 (map second offers)))))

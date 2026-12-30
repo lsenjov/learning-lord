@@ -165,24 +165,6 @@
     (goods/stock-cost inventory costs good quantity)
     (* quantity (get buy-prices good 0))))
 
-(defn- input-cost
-  [inventory costs buy-prices good quantity]
-  (let [held (min quantity (get inventory good 0))]
-    (+ (owned-cost inventory costs buy-prices good held)
-       (* (- quantity held) (get buy-prices good 0)))))
-
-(defn hourly-return
-  [citizen good inventory costs buy-prices sell-prices extra-hours]
-  (let [{:keys [inputs quantity]} (recipes good)
-        input-value
-          (reduce-kv (fn [total input amount]
-                       (+ total
-                          (input-cost inventory costs buy-prices input amount)))
-                     0
-                     inputs)]
-    (/ (- (proceeds good sell-prices) input-value)
-       (+ (good-hours citizen good) extra-hours))))
-
 (defn own-target
   [{:keys [needs materials ingredients]} good]
   (let [inputs (get ingredients good)
@@ -207,6 +189,92 @@
                (not (contains? started good))
                (get-in sales [good :trial?] true))
             [3 0])))
+
+(defn- input-priority
+  [context target inventory]
+  (reduce min
+    3
+    (keep #(first (demand-priority context % (get inventory % 0)))
+          (keys (outputs target)))))
+
+(defn- reserved-input
+  [{:keys [needs materials ingredients advance]} good priority]
+  (+ (if (contains? materials good) 0 (get needs good 0))
+     (if (>= priority 3/2) (get advance good 0) 0)
+     (reduce-kv (fn [held purpose required]
+                  (if (< purpose priority) (+ held required) held))
+                0
+                (get ingredients good))))
+
+(defn- usable-input
+  [context priority good n]
+  (max 0
+       (- n
+          (long (Math/ceil (double (reserved-input context good priority)))))))
+
+(defn- input-costs
+  [{:keys [sales resale sale-floor-kcal], :as context} target inventory costs
+   buy-prices inputs]
+  (let [priority (input-priority context target inventory)
+        ;; Food inputs share one saleable surplus. Value the best sales
+        ;; first.
+        rate (fn [good]
+               (let [kcal (food/kcal-per-unit good)]
+                 (if (pos? kcal) (/ (get resale good 0) kcal) 0)))
+        limited? (and sale-floor-kcal
+                      (some #(and (contains? resale %)
+                                  (pos? (food/kcal-per-unit %)))
+                            (keys inputs)))
+        surplus (when limited?
+                  (max 0 (- (food/carried-kcal inventory) sale-floor-kcal)))
+        goods (cond->> (keys inputs) limited? (sort-by rate >))]
+    (first
+      (reduce
+        (fn [[values surplus] good]
+          (let [quantity (get inputs good)
+                available
+                  (usable-input context priority good (get inventory good 0))
+                held (min quantity available)
+                kcal (food/kcal-per-unit good)
+                saleable (if (and surplus (pos? kcal))
+                           (min available (quot surplus kcal))
+                           available)
+                expected
+                  (if (contains? resale good) (get-in sales [good :sales] 0) 0)
+                displaced (- (min expected saleable)
+                             (min expected (max 0 (- saleable held))))
+                value (+ (owned-cost inventory
+                                     costs
+                                     buy-prices
+                                     good
+                                     (- held displaced))
+                         (* displaced (get resale good 0))
+                         (* (- quantity held) (get buy-prices good 0)))]
+            [(assoc values good value)
+             (when surplus (- surplus (* kcal displaced)))]))
+        [{} surplus]
+        goods))))
+
+(defn hourly-return
+  ([citizen good inventory costs buy-prices sell-prices extra-hours]
+   (hourly-return citizen
+                  good
+                  inventory
+                  costs
+                  buy-prices
+                  sell-prices
+                  extra-hours
+                  {}))
+  ([citizen good inventory costs buy-prices sell-prices extra-hours context]
+   (let [values (input-costs context
+                             good
+                             inventory
+                             costs
+                             buy-prices
+                             (:inputs (recipes good)))
+         input-value (reduce + (vals values))]
+     (/ (- (proceeds good sell-prices) input-value)
+        (+ (good-hours citizen good) extra-hours)))))
 
 (defn score
   "Order by purpose, then coverage per coin earned per active hour."
@@ -246,7 +314,8 @@
                                         costs
                                         buy-prices
                                         sell-prices
-                                        extra))
+                                        extra
+                                        context))
                   candidate-scores
                     (keep (fn [target-output]
                             (some-> (score context
@@ -285,27 +354,13 @@
 
 (defn input-stock
   "Set aside higher-priority needs before allocating inputs to a recipe."
-  [{:keys [needs sales materials ingredients advance], :as context} target
-   inventory]
-  (let [priority
-          (or (first (demand-priority context target (get inventory target 0)))
-              3)]
-    (reduce-kv
-      (fn [stock good n]
-        (let [direct (+ (if (contains? materials good) 0 (get needs good 0))
-                        (if (>= priority 3/2) (get advance good 0) 0)
-                        (if (< priority 2) 0 (get-in sales [good :sales] 0)))
-              reserved (reduce-kv
-                         (fn [held purpose required]
-                           (if (< purpose priority) (+ held required) held))
-                         direct
-                         (get ingredients good {}))]
-          (if (pos? reserved)
-            (assoc stock
-              good (max 0 (- n (long (Math/ceil (double reserved))))))
-            stock)))
-      inventory
-      inventory)))
+  [context target inventory]
+  (let [priority (input-priority context target inventory)]
+    (reduce-kv (fn [stock good n]
+                 (let [usable (usable-input context priority good n)]
+                   (if (= n usable) stock (assoc stock good usable))))
+               inventory
+               inventory)))
 
 (defn next-job
   ([good inventory] (next-job (:profession (recipes good)) good inventory))
@@ -422,8 +477,14 @@
            (if (> hours 12)
              plan
              (let [owned (merge-with - (:inputs recipe) missing)
-                   [stock basis owned-costs]
+                   [stock basis actual-owned-costs]
                      (remove-inputs inventory costs buy-prices owned)
+                   owned-costs (input-costs context
+                                            target
+                                            inventory
+                                            costs
+                                            buy-prices
+                                            owned)
                    expected-purchases
                      (reduce-kv (fn [total input quantity]
                                   (+ total
@@ -438,16 +499,16 @@
                                 [carry {}]
                                 (outputs good))
                    [stock basis] (if (some pos? (vals retained))
-                                   (complete-batch stock
-                                                   basis
-                                                   buy-prices
-                                                   good
-                                                   (+ (reduce +
-                                                        (vals owned-costs))
-                                                      expected-purchases)
-                                                   retained
-                                                   worker
-                                                   minimum-hourly-return)
+                                   (complete-batch
+                                     stock
+                                     basis
+                                     buy-prices
+                                     good
+                                     (+ (reduce + (vals actual-owned-costs))
+                                        expected-purchases)
+                                     retained
+                                     worker
+                                     minimum-hourly-return)
                                    [stock basis])]
                (recur stock
                       carry
