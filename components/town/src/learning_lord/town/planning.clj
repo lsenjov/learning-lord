@@ -125,7 +125,7 @@
       (when (pos? needed)
         (let [requester? (= (:requester spec) (:citizen/id person))
               pack (:citizen/inventory person)
-              held (requirement/amount requirement pack)]
+              held (requirement/deliverable requirement pack)]
           (cond (and (pos? held)
                      (if (= mode :bid)
                        (and (not requester?) (>= held needed))
@@ -133,10 +133,11 @@
                            (zero? (goods/pack-space person goal)))))
                   (some (fn [item]
                           (when (pos? (get pack item 0))
-                            (when-let [delivery (household/delivery town
-                                                                    person
-                                                                    item
-                                                                    needed)]
+                            (when-let [delivery (household/delivery
+                                                  town
+                                                  person
+                                                  item
+                                                  (min held needed))]
                               {:action delivery})))
                         (if (= :clothing task) goods/garments [goal]))
                 (= :clothing task) (economy/clothing-choice town person time)

@@ -1169,7 +1169,11 @@
             [source target] (if take? [store pack] [pack store])
             [source target]
               (if (#{:store :fetch} direction)
-                (let [n (min (get (first source) amount 0)
+                (let [available (if deliver
+                                  (requirement/deliverable amount
+                                                           (first source))
+                                  (get (first source) amount 0))
+                      n (min available
                              (if take?
                                (min quantity (goods/pack-space citizen amount))
                                (cond-> (storage-space fixture amount)

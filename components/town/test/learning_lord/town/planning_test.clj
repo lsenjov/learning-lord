@@ -274,6 +274,55 @@
                                            :chest/inventory))))
     (is (nil? (:logs (:citizen/inventory (person moved :hugh)))))))
 
+(deftest a-material-errand-leaves-the-helpers-meal-in-the-pack
+  (let [db (d/db-with (supplied-home)
+                      [{:place/id :alice-chest,
+                        :chest/inventory {:potatoes 3250, :onions 11000}}
+                       {:citizen/id :hugh,
+                        :citizen/inventory {:potatoes 750},
+                        :citizen/trade-memory
+                          {:people {:will {:position [375.0 144.0],
+                                           :profession :farmer}},
+                           :quotes {[:will :potatoes] 1/100}}}])
+        spec {:goal :potatoes,
+              :task :material,
+              :requester :alice,
+              :target 5050,
+              :intent "bring home potatoes"}
+        db (plans/accept db
+                         (pair db)
+                         :hugh
+                         spec
+                         (:e (first (d/datoms db :aevt :conversation/start-ms)))
+                         0)
+        hugh (person db :hugh)
+        bid (#'planning/supply-choice db hugh spec 0 :bid)
+        job (planning/work db hugh 0)
+        extra (d/db-with db
+                         [{:citizen/id :hugh,
+                           :citizen/inventory {:potatoes 1000, :roots 200}}])
+        helper (person extra :hugh)
+        delivery (planning/work extra helper 0)]
+    (is (= 1800 (get-in bid [:action :wanted])))
+    (is (= [:trade :potatoes 1800] ((juxt :kind :good :wanted) job)))
+    (is (= 1800 (#'economy/domestic-order db hugh 0 job)))
+    (is (= [:potatoes 500] ((juxt :deliver :quantity) delivery)))
+    (is (= 1300 (#'economy/domestic-order extra helper 0 job)))))
+
+(deftest delivery-rechecks-the-meal-on-arrival
+  (let [db (supplied-home)
+        action (household/delivery db (person db :hugh) :potatoes 500)
+        here (d/db-with db
+                        [{:citizen/id :hugh,
+                          :citizen/position (:position action),
+                          :citizen/inventory {:potatoes 1000},
+                          :citizen/action action}])
+        after (household/transfer here (person here :hugh) action)]
+    (is (= 750 (get-in (person after :hugh) [:citizen/inventory :potatoes])))
+    (is (= 250
+           (get-in (d/entity after [:place/id :alice-chest])
+                   [:chest/inventory :potatoes])))))
+
 (defn- encounter
   [db]
   (some (fn [t]

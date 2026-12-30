@@ -367,7 +367,9 @@
     (domestic/plan town
                    citizen
                    target
-                   quantity
+                   (+ quantity
+                      (requirement/meal-reserve target
+                                                (:citizen/inventory citizen)))
                    #(craft-action town citizen %)
                    offer
                    context)))
