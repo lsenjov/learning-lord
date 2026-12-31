@@ -125,10 +125,10 @@
     (let [items (:household/items h)]
       (or (active-in items citizen :boots) (active-in items citizen :shoes)))))
 
-(defn wear
-  [town citizen good amount]
-  (if-let [{:keys [id remaining]} (active town citizen good)]
-    (let [p (stock (home town citizen))
+(defn wear-at
+  [town purse citizen good amount]
+  (if-let [{:keys [id remaining]} (active-at purse citizen good)]
+    (let [p (stock purse)
           left (max 0 (- remaining amount))
           p (if (and (zero? left)
                      (or (shared-goods good) (#{:blanket :net :rope} good)))
@@ -136,6 +136,10 @@
               (assoc-in p [:household/items id :remaining] left))]
       (d/db-with town [p]))
     town))
+
+(defn wear
+  [town citizen good amount]
+  (wear-at town (home town citizen) citizen good amount))
 
 (defn age-clothing
   [town time]

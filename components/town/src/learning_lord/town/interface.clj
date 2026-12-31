@@ -13,6 +13,7 @@
             [learning-lord.town.treasury :as treasury]
             [learning-lord.town.settlement :as settlement]
             [learning-lord.town.household :as household]
+            [learning-lord.town.hiring :as hiring]
             [learning-lord.town.industry :as industry]
             [learning-lord.town.inspection :as inspection]
             [learning-lord.town.learning :as learning]
@@ -22,6 +23,9 @@
             [learning-lord.town.simulation :as simulation]
             [learning-lord.town.trade :as trade]))
 
+(def staff hiring/staff)
+(def request-hire hiring/request)
+(def set-duties hiring/set-duties)
 (def plans commitments/plans)
 (def citizen-plans commitments/citizen-plans)
 (def knowledge knowledge/inspect)

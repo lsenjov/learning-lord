@@ -47,6 +47,7 @@
    :status (if end-ms :finished :ongoing),
    :subject (case kind
               :breakfast "Breakfast"
+              :hiring "Estate employment"
               :instruction (str (first (knowledge/catalogue (:good subject)))
                                 " lesson")
               (if (#{:request :outcome} (:kind subject))
@@ -58,6 +59,8 @@
                  :cancelled "The exchange was interrupted."
                  :departed "The caravan left."
                  :prohibited "The trade was prohibited."
+                 :unfunded "The estate could not pay. No shift was booked."
+                 :interrupted "The hiring conversation was interrupted."
                  :left "They moved out of earshot."
                  :urgent "Someone had a more pressing need."
                  :trading "A negotiation began."

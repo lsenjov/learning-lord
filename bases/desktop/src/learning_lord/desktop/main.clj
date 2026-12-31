@@ -5,6 +5,7 @@
             [learning-lord.desktop.households :as households]
             [learning-lord.desktop.inspection :as inspection]
             [learning-lord.desktop.playback :as playback]
+            [learning-lord.desktop.staff :as staff]
             [learning-lord.desktop.theme :as theme]
             [learning-lord.town.interface :as town])
   (:import (java.awt BorderLayout Dimension FlowLayout)
@@ -125,6 +126,29 @@
                 (.repaint map-panel))))
       (.add pages (theme/button "Treasury" #(domain/treasury! frame state)))
       (.add pages (theme/button "Estate" #(domain/estate! frame state)))
+      (.add pages
+            (theme/button "Estate staff"
+                          (fn []
+                            (show! "Estate staff"
+                                   (staff/panel
+                                     current
+                                     (fn [update-db]
+                                       (try (locking state
+                                              (swap! state update :db update-db)
+                                              (vreset! current (:db @state)))
+                                            (catch clojure.lang.ExceptionInfo ex
+                                              (JOptionPane/showMessageDialog
+                                                frame
+                                                (.getMessage ex)
+                                                "Estate staff"
+                                                JOptionPane/WARNING_MESSAGE))))
+                                     (fn [message]
+                                       (JOptionPane/showMessageDialog
+                                         frame
+                                         message
+                                         "Estate staff"
+                                         JOptionPane/WARNING_MESSAGE)))
+                                   false))))
       (.add pages (theme/button "Taxes" #(domain/taxes! frame state)))
       (.add pages
             (theme/button "Caravan trade"

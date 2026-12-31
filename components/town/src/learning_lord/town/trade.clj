@@ -1072,7 +1072,9 @@
                      (market/representative? town seller time))
         busy (when (or market? (:citizen/market seller) (:citizen/market buyer))
                (negotiating town))]
-    (if (and busy (or (busy (:citizen/id buyer)) (busy (:citizen/id seller))))
+    (if (or (= :hiring-talk (:kind (:citizen/action seller)))
+            (and busy
+                 (or (busy (:citizen/id buyer)) (busy (:citizen/id seller)))))
       [town end]
       [(offer (availability/ask town buyer seller (:good action) time)
               buyer
