@@ -21,12 +21,18 @@
         (pos? (food/kcal-per-unit good)) :food
         :else :purchase))
 
-(defn- quote-details [turn] (select-keys turn [:coins :time-ms :final?]))
+(defn- quote-details
+  [{:keys [coins tariff revenue-tax], :as turn}]
+  (cond-> (select-keys turn [:coins :time-ms :final?])
+    revenue-tax (assoc :net (- coins tariff revenue-tax))))
 
 (defn- common-details
   [{:keys [wanted offered contact-ms]}
-   {:keys [time-ms good turns quantity outcome coins]}]
-  (let [quotes (filter :coins turns)
+   {:keys [time-ms good turns quantity outcome coins seller tariff]}]
+  (let [importing? (= :caravan seller)
+        quotes (for [turn turns
+                     :when (:coins turn)]
+                 (if importing? (update turn :coins + (:tariff turn 0)) turn))
         asks (filter #(= :seller (:side %)) quotes)
         bid (last (filter #(= :buyer (:side %)) quotes))
         ;; An interrupted inquiry may end before any offer was made.
@@ -41,7 +47,7 @@
       wanted (assoc :memory/wanted wanted)
       (and answered? offered) (assoc :memory/offered offered)
       answered? (assoc :memory/negotiated quantity)
-      coins (assoc :memory/coins coins)
+      coins (assoc :memory/coins (if importing? (+ coins (or tariff 0)) coins))
       contact-ms (assoc :memory/negotiation-ms (- time-ms contact-ms))
       (seq asks) (assoc :memory/first-ask
                    (quote-details (first asks)) :memory/last-ask
@@ -75,7 +81,7 @@
                    (and started-ms contact-ms) (assoc :memory/travel-ms
                                                  (- contact-ms started-ms))
                    buy-unit (assoc :memory/expected-unit-price buy-unit)
-                   maximum (assoc :memory/maximum maximum)
+                   maximum (assoc :memory/maximum (:budget action maximum))
                    commission (assoc :memory/commission commission)
                    (seq products) (assoc :memory/planned-products products)
                    (and paid? (not chest)) (assoc :memory/collection-ms 0))]
@@ -84,6 +90,8 @@
       seller (conj (cond-> (account details seller :seller (:buyer entry))
                      sell-unit (assoc :memory/expected-unit-price sell-unit)
                      minimum (assoc :memory/minimum minimum)
+                     (:minimum-net action) (assoc :memory/minimum-net
+                                             (:minimum-net action))
                      (:clearance? entry) (assoc :memory/clearance? true)
                      ;; The seller cannot see the buyer's purse.
                      (= :unaffordable (:outcome entry)) (assoc :memory/outcome
@@ -93,20 +101,22 @@
 
 (defn- refusal-days
   [[_ days :as history]
-   {:memory/keys [outcome occurred-ms interaction clearance? minimum last-bid]}]
+   {:memory/keys [outcome occurred-ms interaction clearance? minimum minimum-net
+                  last-bid]}]
   ;; Newest first. Without a normal sale, the first refusal dates the
   ;; surplus.
-  (cond (or (= :out-of-stock outcome)
-            (and (= :accepted outcome) (:sold-out? (:trade/entry interaction))))
-          (reduced history)
-        (and (= :accepted outcome) (not clearance?)) (reduced [occurred-ms
-                                                               days])
-        (and (= :rejected outcome)
-             (:coins last-bid)
-             minimum
-             (< (:coins last-bid) minimum))
-          [occurred-ms (conj days (calendar/calendar-day occurred-ms))]
-        :else history))
+  (cond
+    (or (= :out-of-stock outcome)
+        (and (= :accepted outcome) (:sold-out? (:trade/entry interaction))))
+      (reduced history)
+    (and (= :accepted outcome) (not clearance?)) (reduced [occurred-ms days])
+    (and (= :rejected outcome)
+         (:coins last-bid)
+         minimum
+         (or (< (:coins last-bid) minimum)
+             (and minimum-net (:net last-bid) (< (:net last-bid) minimum-net))))
+      [occurred-ms (conj days (calendar/calendar-day occurred-ms))]
+    :else history))
 
 (defn clearance-discount
   "Discount supported by this seller's unsold stock history."

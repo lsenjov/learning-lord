@@ -1,11 +1,13 @@
 (ns learning-lord.town.market-trade-test
-  (:require [clojure.test :refer [deftest is]]
+  (:require [clojure.edn :as edn]
+            [clojure.test :refer [deftest is]]
             [datascript.core :as d]
             [learning-lord.town.calendar :as calendar]
             [learning-lord.town.caravan :as caravan]
             [learning-lord.town.household :as homes]
             [learning-lord.town.tax :as tax]
-            [learning-lord.town.trade :as trade]))
+            [learning-lord.town.trade :as trade]
+            [learning-lord.town.trade-experience :as experience]))
 
 (def square [576.0 550.0])
 (def market-time (* 2 3600000))
@@ -369,6 +371,150 @@
     (is (= 115 (:coins (caravan/active sold))))
     (is (= 1027 (:household/coins (d/entity sold [:household/id :seller]))))
     (is (= 8 (:town/treasury (d/entity sold [:town/id :town]))))))
+
+(defn- order-charcoal
+  [db quantity]
+  (let [buyer (d/entity db [:citizen/id :buyer])
+        order (trade/market-decision db buyer market-time :charcoal quantity)]
+    (d/db-with db [{:db/id (:db/id buyer), :citizen/action order}])))
+
+(defn- next-import-turn
+  [db]
+  (let [buyer (d/entity db [:citizen/id :buyer])
+        action (:citizen/action buyer)]
+    (first (trade/caravan-step db
+                               buyer
+                               action
+                               market-time
+                               (:next-turn action market-time)
+                               (constantly 100)))))
+
+(deftest import-duty-survives-reload-and-applies-to-the-next-purchase
+  (let [db (tax/set-policy (visiting-town 1) :domain :import-tariff {:rate 10})
+        buy #(negotiate (order-charcoal % 1) :buyer 100)
+        first-sale (buy db)
+        datoms (mapv (juxt :e :a :v :tx) (d/datoms first-sale :eavt))
+        restored (d/init-db (map #(apply d/datom %)
+                              (edn/read-string (pr-str datoms)))
+                            (d/schema first-sale))
+        second-sale (buy restored)
+        buyer (d/entity second-sale [:citizen/id :buyer])]
+    (is (= [[15 1] [15 2]]
+           (mapv (juxt :coins :tariff) (trade/ledger second-sale))))
+    (is (= 967
+           (:household/coins (d/entity second-sale [:household/id :buyer]))))
+    (is (= 33 (get-in buyer [:citizen/costs :charcoal])))
+    (is (= 17 (trade/remembered-price buyer :buy :charcoal)))
+    (is (= 3 (:town/treasury (d/entity second-sale [:town/id :town]))))))
+
+(deftest tariff-is-locked-and-the-same-offer-cannot-settle-twice
+  (let [db (-> (visiting-town 1)
+               (tax/set-policy :domain :import-tariff {:rate 10})
+               (order-charcoal 1)
+               next-import-turn
+               (tax/set-policy :domain :import-tariff {:rate 100})
+               next-import-turn)
+        buyer (d/entity db [:citizen/id :buyer])
+        action (:citizen/action buyer)
+        sold (negotiate db :buyer 100)
+        replayed (first (trade/caravan-step sold
+                                            buyer
+                                            action
+                                            market-time
+                                            (:next-turn action)
+                                            (constantly 100)))
+        again (negotiate (order-charcoal sold 1) :buyer 100)]
+    (is (= 1 (get-in action [:turns 0 :tariff])))
+    (is (= [1 15] (mapv :tariff (trade/ledger again))))
+    (is (identical? sold replayed))))
+
+(deftest tariffs-respect-budgets-and-failed-deals-collect-nothing
+  (let [db (tax/set-policy (visiting-town 1) :domain :import-tariff {:rate 10})
+        funds #(d/db-with %1 [{:household/id :buyer, :household/coins %2}])
+        sized (negotiate (order-charcoal (funds db 30) 2) :buyer 100)
+        started (next-import-turn (order-charcoal db 1))
+        buyer (d/entity started [:citizen/id :buyer])
+        cancelled (trade/cancel-inquiry started
+                                        buyer
+                                        (:citizen/action buyer)
+                                        market-time)
+        failed (negotiate (funds started 15) :buyer 100)
+        refusal (negotiate (order-charcoal db 1) :buyer 15)
+        costly (-> (visiting-town 25)
+                   (tax/set-policy :domain :export-tariff {:rate 10})
+                   (tax/set-policy :domain :revenue {:rate 25}))
+        unsold (negotiate (trade/request-export costly
+                                                (d/entity costly
+                                                          [:citizen/id :seller])
+                                                market-time)
+                          :seller
+                          nil)]
+    (is (= 1 (:quantity (peek (trade/ledger sized)))))
+    (is (= :unavailable-at-settlement (:outcome (peek (trade/ledger failed)))))
+    (is (= :rejected (:outcome (peek (trade/ledger refusal)))))
+    (is (= :rejected (:outcome (peek (trade/ledger unsold)))))
+    (doseq [after [cancelled failed refusal unsold]]
+      (let [root (d/entity after [:town/id :town])]
+        (is (zero? (:town/treasury root)))
+        (is (empty? (:town/tax-carry root)))
+        (is (= 150 (:coins (caravan/active after))))))))
+
+(deftest lower-export-price-can-net-more-after-rounding
+  (doseq [[cost rate carry duty] [[23 10 1/2 3] [26 1 13/20 0]]]
+    (let [db (-> (visiting-town cost)
+                 (tax/set-policy :domain :export-tariff {:rate rate})
+                 (tax/set-policy :domain :revenue {:rate 25})
+                 (d/db-with [{:citizen/id :seller,
+                              :citizen/trade-memory
+                                {:expected {:sell {:onions {:coins 34,
+                                                            :quantity 3000}}}}}
+                             {:town/id :town,
+                              :town/tax-carry {:seller {:export-tariff carry,
+                                                        :revenue 1/4}}}]))
+          sold (negotiate (trade/request-export db
+                                                (d/entity db
+                                                          [:citizen/id :seller])
+                                                market-time)
+                          :seller
+                          nil)
+          entry (peek (trade/ledger sold))]
+      (is (= [34 duty 8] ((juxt :coins :tariff :revenue-tax) entry)))
+      (is (= (+ 1000 cost)
+             (:household/coins (d/entity sold [:household/id :seller])))))))
+
+(deftest refused-exports-below-cost-count-toward-clearance
+  (let [db (-> (visiting-town 25)
+               (tax/set-policy :domain :export-tariff {:rate 25})
+               (tax/set-policy :domain :revenue {:rate 25}))
+        refused (negotiate (trade/request-export
+                             db
+                             (d/entity db [:citizen/id :seller])
+                             market-time)
+                           :seller
+                           nil)
+        seller (d/entity refused [:citizen/id :seller])
+        memory (first (:memory/_citizen seller))]
+    (is (= :rejected (:memory/outcome memory)))
+    (is (= 19 (get-in memory [:memory/last-bid :net])))
+    (is (= 25 (:memory/minimum-net memory)))
+    (is (= #{1} (second (#'experience/refusal-days [nil #{}] memory))))))
+
+(deftest export-duty-and-revenue-tax-are-separate-ledger-receipts
+  (let [db (-> (visiting-town 1)
+               (tax/set-policy :domain :export-tariff {:rate 25})
+               (tax/set-policy :domain :revenue {:rate 10}))
+        sold (negotiate (trade/request-export db
+                                              (d/entity db
+                                                        [:citizen/id :seller])
+                                              market-time)
+                        :seller
+                        nil)
+        entry (peek (trade/ledger sold))]
+    (is (= 35 (:coins entry)))
+    (is (= 8 (:tariff entry)))
+    (is (= 3 (:revenue-tax entry)))
+    (is (= 1024 (:household/coins (d/entity sold [:household/id :seller]))))
+    (is (= 11 (:town/treasury (d/entity sold [:town/id :town]))))))
 
 (deftest caravan-never-overcommits
   (let [db (visiting-town 1)

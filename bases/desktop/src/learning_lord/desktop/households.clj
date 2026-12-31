@@ -90,7 +90,7 @@
 
 (def ^:private economy-rows
   [["Coins"] ["Goods sold" :sales :coins] ["Commissions" :commissions :coins]
-   ["Revenue tax" :revenue-tax :coins]
+   ["Revenue tax" :revenue-tax :coins] ["Export tariff" :export-tariff :coins]
    ["Production materials" :materials :coins]
    ["Net production income" :production-income :coins] ["Food" :food :coins]
    ["Clothing" :clothing :coins] ["Tuition" :tuition :coins]

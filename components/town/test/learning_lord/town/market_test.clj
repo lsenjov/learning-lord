@@ -6,7 +6,9 @@
             [learning-lord.town.market :as market]
             [learning-lord.town.navigation :as navigation]
             [learning-lord.town.simulation :as sim]
-            [learning-lord.town.trade :as trade]))
+            [learning-lord.town.tax :as tax]
+            [learning-lord.town.trade :as trade]
+            [learning-lord.town.treasury :as treasury]))
 
 (def open 7200000)
 (def close 14400000)
@@ -391,9 +393,9 @@
     (is (= 1
            (get-in buyer [:citizen/trade-memory :market :attendance :trips])))))
 
-(deftest caravan-takes-the-export-away-at-closing
+(defn- caravan-visit
+  [initial]
   (let [start (- close 140000)
-        initial (sim/initial-town)
         db (-> initial
                (d/db-with (cons {:town/id :town, :town/time-ms start}
                                 (for [{:keys [e v]}
@@ -432,7 +434,13 @@
                            :close-ms close,
                            :order {:kind :trade, :good :charcoal, :wanted 1}}
                           time)
-        finished (sim/advance db 70000)
+        finished (sim/advance db 70000)]
+    (is (nil? (get-in (d/entity finished (:db/id chest))
+                      [:chest/inventory :onions])))
+    finished))
+
+(deftest caravan-takes-the-export-away-at-closing
+  (let [finished (caravan-visit (sim/initial-town))
         town (d/entity finished [:town/id :town])]
     (is (= [[:alice :caravan :onions 3000 35] [:caravan :edith :charcoal 1 15]]
            (mapv (juxt :seller :buyer :good :quantity :coins)
@@ -440,10 +448,26 @@
     (is (= {:coins 130, :cargo {:charcoal 5, :onions 3000}}
            (:closing (peek (:town/caravan-visits town)))))
     (is (nil? (:town/caravan town)))
-    (is (nil? (get-in (d/entity finished (:db/id chest))
-                      [:chest/inventory :onions])))
     (is (= 1 (get-in (person finished :edith) [:citizen/inventory :charcoal])))
     (is (empty? (d/datoms finished :aevt :citizen/collection-memory)))))
+
+(deftest tariffs-reconcile-at-departure
+  (let [initial (-> (sim/initial-town)
+                    (d/db-with [{:household/id homes/estate-id,
+                                 :household/coins 100}])
+                    (tax/set-policy :domain :import-tariff {:rate 10M})
+                    (tax/set-policy :domain :export-tariff {:rate 10M})
+                    (tax/set-policy :domain :revenue {:rate 25M}))
+        finished (caravan-visit initial)
+        change (fn [id]
+                 (- (get (sim/household-balances finished) id)
+                    (get (sim/household-balances initial) id)))]
+    (is (= 24 (change :alice)))
+    (is (= -16 (change :edith)))
+    (is (= 112 (:coins (treasury/balances finished))))
+    (is (= {:imports 1, :exports 3} (treasury/tariff-receipts finished)))
+    (is (= [[35 3 8] [15 1 nil]]
+           (mapv (juxt :coins :tariff :revenue-tax) (trade/ledger finished))))))
 
 (deftest a-shopper-waiting-before-opening-sees-the-arriving-caravan
   (let [start (- open 1000)

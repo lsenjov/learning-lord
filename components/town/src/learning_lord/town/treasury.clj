@@ -20,6 +20,18 @@
     (assoc (:town/warehouse (d/entity town [:town/id :town]) {})
       :coins (get account attr 0))))
 
+(defn tariff-receipts
+  [town]
+  (reduce (fn [totals {:keys [v]}]
+            (let [{:keys [outcome buyer seller tariff]} v]
+              (if (and (= :accepted outcome) tariff)
+                (cond (= seller :caravan) (update totals :imports + tariff)
+                      (= buyer :caravan) (update totals :exports + tariff)
+                      :else totals)
+                totals)))
+    {:imports 0, :exports 0}
+    (d/datoms town :aevt :trade/entry)))
+
 (defn- grant-stock
   [town purse good amount]
   (let [recipient (first (household/members town (:household/id purse)))]

@@ -56,7 +56,8 @@
                 construction wealth-tax production travel blocked idle],
          :as period}
           (merge empty-period totals)
-        income (+ sales commissions revenue-tax materials)
+        income
+          (+ sales commissions revenue-tax materials (:export-tariff period 0))
         productive (+ production travel)
         available (+ productive blocked idle)]
     (assoc period

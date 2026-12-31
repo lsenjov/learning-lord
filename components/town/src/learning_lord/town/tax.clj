@@ -13,7 +13,10 @@
 
 (defn set-policy
   [town scope kind rule]
-  (when-not (and (#{:wealth :revenue :socage} kind)
+  (when (and (#{:import-tariff :export-tariff} kind) (not= scope :domain))
+    (throw (ex-info "Tariffs are set at the domain level" {})))
+  (when-not (and (#{:wealth :revenue :socage :import-tariff :export-tariff}
+                  kind)
                  (or (= scope :domain)
                      (and (vector? scope)
                           (= 2 (count scope))
@@ -109,6 +112,18 @@
 (defn collect-revenue
   [town citizen gross]
   (collect town citizen :revenue nil gross (revenue-share town citizen)))
+
+(defn quote
+  [town citizen kind gross rate]
+  (let [carry (get-in (d/entity town [:town/id :town])
+                      [:town/tax-carry (owner citizen) kind]
+                      0)]
+    (first (split-tax gross (share {:rate rate}) carry))))
+
+(defn collect-tariff
+  [town citizen kind gross rate]
+  (let [[town net] (collect town citizen kind nil gross (share {:rate rate}))]
+    [town (- gross net)]))
 
 (defn collect-output
   [town citizen good quantity]

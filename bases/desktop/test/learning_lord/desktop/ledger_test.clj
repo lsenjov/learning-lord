@@ -59,6 +59,30 @@
     (is (= 2 (count rows)))
     (is (= "Final" (last (second rows))))))
 
+(deftest caravan-details-distinguish-quotes-from-settlement
+  (let [entry {:outcome :accepted, :seller :caravan, :coins 15N, :tariff 1}]
+    (is (= "Import - 15 + 1 tariff = 16 coins paid"
+           (#'ledger/detail-title entry)))
+    (is (= "Export - 35 - 3 tariff - 8 revenue tax = 24 coins received"
+           (#'ledger/detail-title
+            (assoc entry
+              :seller :alice
+              :buyer :caravan
+              :coins 35N
+              :tariff 3
+              :revenue-tax 8))))
+    (is (= "Negotiation"
+           (#'ledger/detail-title (assoc entry :outcome :rejected))))
+    (is (= "4 duty, 9 tax, 22 net"
+           (#'ledger/terms {:coins 35N, :tariff 4, :revenue-tax 9})))
+    (is (= "Final, 1 duty, 16 total"
+           (last (first (turn-rows {:turns [{:time-ms 0,
+                                             :side :seller,
+                                             :action :offer,
+                                             :coins 15N,
+                                             :final? true,
+                                             :tariff 1}]})))))))
+
 (deftest toggle-includes-failures-without-rereading-town
   (let [entry {:time-ms 90,
                :buyer :alice,

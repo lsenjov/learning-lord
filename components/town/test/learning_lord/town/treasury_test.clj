@@ -3,6 +3,21 @@
             [datascript.core :as d]
             [learning-lord.town.interface :as town]))
 
+(deftest tariff-receipt-totals-survive-grants
+  (let [db (d/db-with
+             (town/initial-town)
+             [{:town/id :town, :town/treasury 12}
+              {:trade/entry {:outcome :accepted, :seller :caravan, :tariff 1}}
+              {:trade/entry {:outcome :accepted, :buyer :caravan, :tariff 3}}
+              {:trade/entry {:outcome :rejected, :buyer :caravan, :tariff 5}}
+              {:trade/entry {:outcome :accepted, :seller :caravan}}
+              {:trade/entry {:outcome :accepted, :seller :joan}}])
+        given (town/give db :joan :coins 12)]
+    (is (= {:coins 0} (town/treasury given)))
+    (is (= {:imports 1, :exports 3}
+           (town/tariff-receipts db)
+           (town/tariff-receipts given)))))
+
 (deftest grants-are-atomic-and-respect-reserved-storage
   (let [db (d/db-with
              (town/initial-town)

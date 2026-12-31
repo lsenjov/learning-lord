@@ -130,6 +130,21 @@
     (is (= [4 3] [net-a net-b]))
     (is (= 1 (:town/treasury (d/entity town [:town/id :town]))))))
 
+(deftest caravan-tariffs-carry-by-household-and-direction
+  (let [town (make-town)
+        [town first-duty] (tax/collect-tariff town alice :import-tariff 15 10)
+        [exempt zero-duty] (tax/collect-tariff town alice :import-tariff 15 0)]
+    (is (= 1 first-duty))
+    (is (zero? zero-duty))
+    (is (identical? town exempt))
+    (is (= 2 (tax/quote town alice :import-tariff 15 10)))
+    (is (= 1 (tax/quote town alice :export-tariff 15 10)))
+    (is (= 1 (tax/quote town {:citizen/household :joan} :import-tariff 15 10)))
+    (is
+      (thrown?
+        clojure.lang.ExceptionInfo
+        (tax/set-policy town [:household :alice] :export-tariff {:rate 10})))))
+
 (deftest policy-removal-and-validation
   (let [town (tax/set-policy (make-town) :domain :revenue {:rate 10})
         town (tax/set-policy town :domain :revenue nil)]

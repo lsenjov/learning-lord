@@ -10,6 +10,14 @@
   [db owner amounts]
   (d/db-with db [(report/payment (d/entity db [:household/id owner]) amounts)]))
 
+(deftest export-duty-reduces-household-income-once
+  (let [db (-> (town/initial-town)
+               (record-coins :alice
+                             {:sales 35, :revenue-tax -8, :export-tariff -3})
+               (report/finish-day hour))
+        {:keys [yesterday rolling]} (town/household-economy db :alice)]
+    (is (= 24 (:production-income yesterday) (:cash-flow rolling)))))
+
 (defn- spend-time
   [db person from to activity]
   (report/record-time db

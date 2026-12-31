@@ -83,6 +83,7 @@
   [frame state]
   (let [db (:db @state)
         balances (town/treasury db)
+        {:keys [imports exports]} (town/tariff-receipts db)
         goods (vec (sort (keys balances)))
         owners (vec (sort (keys (town/household-balances db))))
         others (filterv #(not= town/estate-id %) owners)
@@ -94,7 +95,9 @@
         rows (concat
                (for [item goods]
                  [(str/capitalize (name item)) (theme/label (balances item))])
-               [["Household" recipient] ["Grant" good] ["Quantity" amount]])]
+               [["Import tariffs collected" (theme/label imports)]
+                ["Export tariffs collected" (theme/label exports)]
+                ["Household" recipient] ["Grant" good] ["Quantity" amount]])]
     (.addActionListener good
                         (reify
                           java.awt.event.ActionListener
@@ -121,10 +124,19 @@
     "Domain"
     (str/join " - " (map (comp str/capitalize name) scope))))
 
+(defn- display-name
+  [id]
+  (-> id
+      name
+      (str/replace "-" " ")
+      str/capitalize))
+
+(def ^:private tariffs #{:import-tariff :export-tariff})
+
 (defn- edit-policy!
   [frame state scope kind]
   (let [rule (town/policy (:db @state) scope kind)
-        rate (JTextField. (some-> (:rate rule)
+        rate (JTextField. (some-> (:rate rule (when (tariffs kind) 0))
                                   bigdec
                                   .toPlainString)
                           10)
@@ -140,7 +152,7 @@
                                       [(str/capitalize (name good)) box])))))
         options (to-array ["Apply" (if (= scope :domain) "Remove" "Inherit")
                            "Cancel"])
-        title (str (scope-title scope) " - " (name kind))]
+        title (str (scope-title scope) " - " (display-name kind))]
     (when (= kind :socage)
       (let [refresh #(doseq [[_ box] items]
                        (.setEnabled box (not (.isSelected all))))]
@@ -189,21 +201,22 @@
         scopes (vec (concat [:domain]
                             (map #(vector :profession %) town/professions)
                             (map #(vector :household %) owners)))
-        kinds [:socage :wealth :revenue]
+        kinds [:socage :wealth :revenue :import-tariff :export-tariff]
         scope (JComboBox. (to-array (map scope-title scopes)))
-        kind (choice kinds)]
+        kind (JComboBox. (to-array (map display-name kinds)))
+        selected #(kinds (.getSelectedIndex kind))]
+    (.addActionListener kind
+                        (reify
+                          ActionListener
+                            (actionPerformed [_ _]
+                              (let [tariff? (tariffs (selected))]
+                                (when tariff? (.setSelectedIndex scope 0))
+                                (.setEnabled scope (not tariff?))))))
     (when (confirm frame "Taxes" (form [["Applies to" scope] ["Tax" kind]]))
       (edit-policy! frame
                     state
                     (scopes (.getSelectedIndex scope))
-                    (kinds (.getSelectedIndex kind))))))
-
-(defn- display-name
-  [id]
-  (-> id
-      name
-      (str/replace "-" " ")
-      str/capitalize))
+                    (selected)))))
 
 (defn- quantities
   [materials]

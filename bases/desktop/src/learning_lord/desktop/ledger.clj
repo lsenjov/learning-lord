@@ -43,12 +43,23 @@
    (some-> seller
            title)])
 
+(defn- terms
+  [{:keys [coins tariff revenue-tax final?]}]
+  (cond tariff (str (when final? "Final, ")
+                    (if revenue-tax
+                      (format "%s duty, %s tax, %s net"
+                              tariff
+                              revenue-tax
+                              (- coins tariff revenue-tax))
+                      (format "%s duty, %s total" tariff (+ coins tariff))))
+        final? "Final"))
+
 (defn- turn-rows
   [{:keys [restock-ms turns], :as entry}]
-  (cond-> (mapv (fn [{:keys [time-ms side action coins final?]}]
+  (cond-> (mapv (fn [{:keys [time-ms side action coins], :as turn}]
                   [(inspection/clock-text time-ms) (title side) (title action)
                    (when coins (str (theme/amount coins) " coins"))
-                   (when final? "Final")])
+                   (terms turn)])
             turns)
     restock-ms (conj [(inspection/clock-text (:time-ms entry)) "Seller"
                       "Restock estimate" nil
@@ -56,12 +67,29 @@
 
 (def ^:private negotiation-columns ["Time" "Side" "Action" "Offer" "Terms"])
 
+(defn- detail-title
+  [{:keys [agreement outcome seller coins tariff revenue-tax]}]
+  (cond agreement "Agreement"
+        (not (and (= outcome :accepted) tariff)) "Negotiation"
+        (= seller :caravan) (format "Import - %s + %s tariff = %s coins paid"
+                                    coins
+                                    tariff
+                                    (+ coins tariff))
+        :else (format
+                "Export - %s - %s tariff - %s revenue tax = %s coins received"
+                coins
+                tariff
+                revenue-tax
+                (- coins tariff revenue-tax))))
+
 (defn- show-details!
   [heading table {:keys [agreement], :as entry}]
   (let [columns (if agreement ["Agreement detail" "Value"] negotiation-columns)]
-    (.setText heading (if agreement "Agreement" "Negotiation"))
+    (.setText heading (detail-title entry))
     (when (not= (.getColumnCount table) (count columns))
       (.setColumnIdentifiers (.getModel table) (to-array columns)))
+    (when-not agreement
+      (.setPreferredWidth (.getColumn (.getColumnModel table) 4) 220))
     (theme/rows!
       table
       (if agreement

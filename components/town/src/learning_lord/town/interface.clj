@@ -112,6 +112,7 @@
 (def max-members settlement/max-members)
 
 (def treasury treasury/balances)
+(def tariff-receipts treasury/tariff-receipts)
 (def give treasury/give)
 
 (def taxable-goods tax/taxable-goods)

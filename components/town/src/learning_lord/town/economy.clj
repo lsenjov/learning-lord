@@ -1746,7 +1746,8 @@
                  (and refresh?
                       (:maximum action)
                       (pos? quantity)
-                      (> (:maximum action) (or (ceiling quantity) 0)))))
+                      (> (:budget action (:maximum action))
+                         (or (ceiling quantity) 0)))))
       [(-> town
            (trade/cancel-inquiry citizen action time)
            (d/db-with [[:db/retract (:db/id citizen) :citizen/action]])) time]
@@ -1765,9 +1766,11 @@
                    town)]
         (trade/step town
                     citizen
-                    (cond-> action
-                      refresh? (assoc :plan plan)
-                      check? (assoc :wanted (min wanted required)))
+                    (if (and next-turn (trade/caravan-trade? action))
+                      action
+                      (cond-> action
+                        refresh? (assoc :plan plan)
+                        check? (assoc :wanted (min wanted required))))
                     time
                     end
                     ceiling
