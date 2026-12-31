@@ -1,4 +1,12 @@
-# Development REPL
+# Learning Lord
+
+A game about managing a town of citizens, who learn from what's around them.
+
+## Rules
+
+Citizens should only make decisions based on what they can directly observe and what is in their memories. No magic knowledge.
+
+## Development REPL
 
 Reuse the project's nREPL at `127.0.0.1:7000` to evaluate code in the running Swing JVM. If you need a REPL and no session is running, start one with `bin/dev.sh`. Leave any session you connected to running.
 
