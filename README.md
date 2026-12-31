@@ -8,6 +8,8 @@ Select **Land** and drag a rectangle to grant land to an existing household or s
 
 Use **Taxes** to set socage, wealth and revenue rates independently. Household rules take priority over profession rules, then domain rules. Use **Inherit** to remove an override or apply 0% to exempt a group. Socage sends a share of all or selected harvests, gathered goods and crafted goods to the warehouse. Wealth tax takes a share of available household coins every 14 calendar days. Revenue tax comes out of sales and commissions at the rate in force when they finish. Changing the rate leaves existing quotes in place. Fractional amounts accumulate per household until a whole unit is due. Open **Treasury** to inspect collections or give coins and goods to a household.
 
+A wagon beside Market Square marks a visiting caravan. Read live and past enquiries and negotiations in the citizen’s **Conversations** tab.
+
 Use **Caravan trade** to allow or block citizen imports and exports for each good. Both start open. A ban immediately ends affected negotiations at the square. Local and estate trade are exempt.
 
 Set separate import and export tariffs for the domain in **Taxes**. Both start at zero. Each caravan negotiation keeps the rate in force at its opening quote. Residents pay import duty on top of the caravan price. When exporting, they keep the caravan price less export duty and revenue tax, both calculated on the full sale price. Each household carries fractional duties forward separately for imports and exports. The **Trade ledger** shows the breakdown and **Treasury** shows cumulative receipts.

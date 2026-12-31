@@ -99,6 +99,10 @@
      :history history}))
 
 (def market-goods inspection/market-goods)
+(defn caravan-position
+  [town]
+  (when (caravan/active town)
+    (:place/position (d/entity town [:place/id :market-square]))))
 (def caravan-allowed? caravan/allowed?)
 (def set-caravan-permissions caravan/set-permissions)
 (def refresh-market inspection/refresh-market)

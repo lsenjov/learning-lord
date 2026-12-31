@@ -98,7 +98,7 @@
              (vreset! current db)
              (.setText clock (inspection/clock-text (town/time-ms db)))
              (when (.isShowing map-panel)
-               (let [next-markers [(town/plots db)
+               (let [next-markers [(town/plots db) (town/caravan-position db)
                                    (quot (town/time-ms db) 60000)
                                    (mapv (juxt :name :position :activity)
                                      (town/peasants db))]]

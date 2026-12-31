@@ -512,36 +512,44 @@
              amount
              (:rate (tax/effective town seller :revenue))))
 
+(defn- end-dialogue
+  [town action time outcome]
+  (if-let [end (caravan/end-dialogue town action time outcome)]
+    (d/db-with town [end])
+    town))
+
 (defn cancel-inquiry
   "Retain a conversation cut short by cancellation without revising either price."
   [town buyer {:keys [seller next-turn inquiry], :as action} time]
-  (cond (= :caravan (:buyer action))
-          (d/db-with (memory/with-schema town)
-                     (experience/transaction
-                       nil
-                       buyer
-                       action
-                       (ledger-entry nil seller action time :cancelled)))
-        (and next-turn (not= :introduction inquiry))
-          (let [{:keys [db-after tempids]}
-                  (d/with (memory/with-schema town)
-                          (experience/transaction
-                            buyer
-                            (d/entity town [:citizen/id seller])
-                            action
-                            (ledger-entry buyer seller action time :cancelled)))
-                purchase (d/entity db-after (tempids "purchase"))
-                db-after (if (:market? action)
-                           (market/record-buyer-outcome
-                             db-after
-                             (d/entity db-after (:db/id buyer))
-                             (:good action)
-                             seller
-                             :cancelled
-                             time)
-                           db-after)]
-            (availability/record db-after purchase))
-        :else town))
+  (let [town (end-dialogue town action time :cancelled)]
+    (cond (= :caravan (:buyer action))
+            (d/db-with (memory/with-schema town)
+                       (experience/transaction
+                         nil
+                         buyer
+                         action
+                         (ledger-entry nil seller action time :cancelled)))
+          (and next-turn (not= :introduction inquiry))
+            (let [{:keys [db-after tempids]}
+                    (d/with
+                      (memory/with-schema town)
+                      (experience/transaction
+                        buyer
+                        (d/entity town [:citizen/id seller])
+                        action
+                        (ledger-entry buyer seller action time :cancelled)))
+                  purchase (d/entity db-after (tempids "purchase"))
+                  db-after (if (:market? action)
+                             (market/record-buyer-outcome
+                               db-after
+                               (d/entity db-after (:db/id buyer))
+                               (:good action)
+                               seller
+                               :cancelled
+                               time)
+                             db-after)]
+              (availability/record db-after purchase))
+          :else town)))
 
 (defn- import-stock
   [visit good]
@@ -648,6 +656,7 @@
         result (if (and (= :accepted outcome) (not sale?))
                  :unavailable-at-settlement
                  outcome)
+        town (end-dialogue town action time result)
         buyer-memory
           (cond-> (if contact?
                     (remember buyer seller)
@@ -979,7 +988,10 @@
                       (or (zero? quantity)
                           (and exporting?
                                (zero? (caravan/limit-price good quantity))))
-                        :unaffordable)]
+                        :unaffordable)
+        [town action] (if (caravan-trade? action)
+                        (caravan/start-dialogue town (or buyer seller) action)
+                        [town action])]
     (set-action
       town
       (or buyer seller)
@@ -1154,7 +1166,8 @@
                              (duty town (or buyer seller) action (:coins turn)))
                          (and (= :caravan (:buyer action)) (:coins turn))
                            (assoc :revenue-tax
-                             (export-tax town seller (:coins turn)))))]
+                             (export-tax town seller (:coins turn)))))
+        town (if (:dialogue action) (caravan/record-turn town action) town)]
     (case (:action turn)
       :accept (close-trade town buyer seller action time :accepted estimate)
       :reject (close-trade town buyer seller action time :rejected estimate)
@@ -1173,7 +1186,11 @@
     (cond
       (and next-turn (not= action pending)) [town stop]
       (not (caravan/allowed? town resident good (caravan/direction action)))
-        [(if (= pending action) (set-action town resident nil) town) stop]
+        [(if (= pending action)
+           (-> town
+               (end-dialogue action time :prohibited)
+               (set-action resident nil))
+           town) stop]
       (or (not (caravan/active town))
           (not ((if exporting? market/representative? market/present?)
                  town

@@ -11,6 +11,7 @@
             [datascript.core :as d]
             [learning-lord.town.woodland :as woodland]
             [learning-lord.town.calendar :as calendar]
+            [learning-lord.town.caravan :as caravan]
             [learning-lord.town.economy :as economy]
             [learning-lord.town.availability :as availability]
             [learning-lord.town.household :as household]
@@ -52,6 +53,11 @@
                 "Household plans"
                 (speech/subject subject))),
    :end-reason (case end-reason
+                 :unavailable-at-settlement
+                   "They agreed, but the exchange fell through."
+                 :cancelled "The exchange was interrupted."
+                 :departed "The caravan left."
+                 :prohibited "The trade was prohibited."
                  :left "They moved out of earshot."
                  :urgent "Someone had a more pressing need."
                  :trading "A negotiation began."
@@ -62,13 +68,17 @@
 
 (defn conversations
   [town citizen-id]
-  (->> (:conversation/_members (d/entity town [:citizen/id citizen-id]))
-       (sort-by :conversation/start-ms >)
-       (mapv summary)))
+  (let [resident (d/entity town [:citizen/id citizen-id])]
+    (->> (concat (:conversation/_members resident)
+                 (:citizen/caravan-conversations resident))
+         (sort-by :conversation/start-ms >)
+         (mapv summary))))
 
 (defn conversation
   [town id]
-  (let [record (d/entity town id)]
+  (let [record (if (and (vector? id) (= :caravan (first id)))
+                 (caravan/read-dialogue town id)
+                 (d/entity town id))]
     (when (:conversation/start-ms record)
       (let [turns (:conversation/turns record)]
         (assoc (summary record)

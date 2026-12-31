@@ -1,9 +1,11 @@
 (ns learning-lord.town.market-trade-test
   (:require [clojure.edn :as edn]
+            [clojure.string :as str]
             [clojure.test :refer [deftest is]]
             [datascript.core :as d]
             [learning-lord.town.calendar :as calendar]
             [learning-lord.town.caravan :as caravan]
+            [learning-lord.town.conversation :as conversation]
             [learning-lord.town.household :as homes]
             [learning-lord.town.market :as market]
             [learning-lord.town.tax :as tax]
@@ -391,6 +393,11 @@
                                (:next-turn action market-time)
                                (constantly 100)))))
 
+(defn- trade-transcript
+  [db citizen]
+  (when-let [summary (first (conversation/conversations db citizen))]
+    (conversation/conversation db (:id summary))))
+
 (deftest import-duty-survives-reload-and-applies-to-the-next-purchase
   (let [db (tax/set-policy (visiting-town 1) :domain :import-tariff {:rate 10})
         buy #(negotiate (order-charcoal % 1) :buyer 100)
@@ -401,6 +408,10 @@
                             (d/schema first-sale))
         second-sale (buy restored)
         buyer (d/entity second-sale [:citizen/id :buyer])]
+    (let [first-record (trade-transcript first-sale :buyer)]
+      (is (= first-record
+             (conversation/conversation second-sale (:id first-record))))
+      (is (= 2 (count (conversation/conversations second-sale :buyer)))))
     (is (= [[15 1] [15 2]]
            (mapv (juxt :coins :tariff) (trade/ledger second-sale))))
     (is (= 967
@@ -408,6 +419,70 @@
     (is (= 33 (get-in buyer [:citizen/costs :charcoal])))
     (is (= 17 (trade/remembered-price buyer :buy :charcoal)))
     (is (= 3 (:town/treasury (d/entity second-sale [:town/id :town]))))))
+
+(deftest trade-transcripts-follow-negotiation-turns
+  (let [ordered (order-charcoal (visiting-town 1) 1)
+        started (next-import-turn ordered)
+        initial (trade-transcript started :buyer)
+        progressed (next-import-turn started)
+        transcript (trade-transcript progressed :buyer)
+        completed (negotiate progressed :buyer 100)
+        finished (trade-transcript completed :buyer)
+        turns (:turns (peek (trade/ledger completed)))
+        rejected (negotiate ordered :buyer 14)
+        refusal (trade-transcript rejected :buyer)]
+    (let [next-id #(get-in (d/with %
+                                   [{:db/id "next",
+                                     :conversation/start-ms market-time}])
+                           [:tempids "next"])]
+      (is (= (next-id ordered) (next-id progressed))))
+    (is (nil? (trade-transcript ordered :buyer)))
+    (is (= :ongoing (:status initial)))
+    (is (= [:buyer] (mapv :speaker (:turns initial))))
+    (is (= (:id initial) (:id transcript) (:id finished)))
+    (is (= [:buyer :caravan] (mapv :speaker (:turns transcript))))
+    (is (= :finished (:status finished)))
+    (is (= (inc (count turns)) (count (:turns finished))))
+    (doseq [[turn line] (map vector turns (rest (:turns finished)))]
+      (is (= (:time-ms turn) (:time-ms line)))
+      (is (= (if (= :buyer (:side turn)) :buyer :caravan) (:speaker line)))
+      (when-not (= :accept (:action turn))
+        (is (str/includes? (:text line)
+                           (str (:coins turn)
+                                " coins for 1 unit of charcoal")))))
+    (is (= "Agreed." (:text (peek (:turns finished)))))
+    (is (= :rejected (:outcome (peek (trade/ledger rejected)))))
+    (is (= "No deal." (:text (peek (:turns refusal)))))))
+
+(deftest unaffordable-enquiries-end-without-a-price
+  (let [db (d/db-with (visiting-town 1)
+                      [{:household/id :buyer, :household/coins 1}])
+        done (negotiate (order-charcoal db 1) :buyer 100)]
+    (is (= :unaffordable (:outcome (peek (trade/ledger done)))))
+    (is (= [:buyer :caravan :buyer]
+           (mapv :speaker (:turns (trade-transcript done :buyer)))))))
+
+(deftest empty-stores-are-reported-only-when-the-seller-replies
+  (let [db (d/db-with (visiting-town 1)
+                      [{:place/id :seller-chest, :chest/inventory {:onions 0}}])
+        asked (trade/request-export db
+                                    (d/entity db [:citizen/id :seller])
+                                    market-time)
+        question (trade-transcript asked :seller)
+        answered (negotiate asked :seller nil)
+        answer (trade-transcript answered :seller)
+        depart #(caravan/sync-visit % (+ market-time 7200000))
+        interrupted (trade-transcript (depart asked) :seller)]
+    (is (= (:id question) (:id answer)))
+    (is (= [:caravan] (mapv :speaker (:turns question))))
+    (is (= [:caravan :seller] (mapv :speaker (:turns answer))))
+    (is (= ["Do you have any onions to sell?" "I have none to sell."]
+           (mapv :text (:turns answer))))
+    (is (< (:start-ms answer) (:time-ms (peek (:turns answer)))))
+    (is (empty? (:turns (peek (trade/ledger answered)))))
+    (is (= answer (trade-transcript (depart answered) :seller)))
+    (is (= (:turns question) (:turns interrupted)))
+    (is (= "The caravan left." (:end-reason interrupted)))))
 
 (deftest caravan-bans-block-requests-without-marking-them-asked
   (let [db (-> (visiting-town 1)
@@ -455,6 +530,8 @@
                                     (constantly 100))
         buyer (d/entity after [:citizen/id :buyer])]
     (is (seq (:turns action)))
+    (is (= "The trade was prohibited."
+           (:end-reason (trade-transcript banned :buyer))))
     (is (nil? (:citizen/action buyer)))
     (let [left (market/finish-trip after buyer market-time)]
       (is (= (:citizen/trade-memory before)
@@ -477,6 +554,12 @@
         departed (-> sold
                      (caravan/set-permissions :onions true false)
                      (caravan/sync-visit (+ market-time 7200000)))]
+    (is (= [:caravan :seller :caravan :seller]
+           (mapv :speaker (:turns (trade-transcript departed :seller)))))
+    (let [lines (:turns (trade-transcript sold :seller))]
+      (is (str/includes? (:text (lines 1)) "39 coins for 3000 g of onions"))
+      (is (str/includes? (:text (lines 2)) "35 coins for 3000 g of onions"))
+      (is (= "Agreed." (:text (lines 3)))))
     (is (nil? (:citizen/action (d/entity stopped [:citizen/id :seller]))))
     (is (empty? (trade/ledger stopped)))
     (is (= 3000
@@ -531,6 +614,10 @@
                           nil)]
     (is (= 1 (:quantity (peek (trade/ledger sized)))))
     (is (= :unavailable-at-settlement (:outcome (peek (trade/ledger failed)))))
+    (is (= "They agreed, but the exchange fell through."
+           (:end-reason (trade-transcript failed :buyer))))
+    (is (= "The exchange was interrupted."
+           (:end-reason (trade-transcript cancelled :buyer))))
     (is (= :rejected (:outcome (peek (trade/ledger refusal)))))
     (is (= :rejected (:outcome (peek (trade/ledger unsold)))))
     (doseq [after [cancelled failed refusal unsold]]

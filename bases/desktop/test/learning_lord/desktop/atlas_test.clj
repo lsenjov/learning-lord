@@ -1,5 +1,6 @@
 (ns learning-lord.desktop.atlas-test
-  (:require [clojure.test :refer [deftest is]]
+  (:require [datascript.core :as d]
+            [clojure.test :refer [deftest is]]
             [learning-lord.desktop.atlas :as atlas]
             [learning-lord.desktop.cartography :as cart]
             [learning-lord.town.interface :as town]))
@@ -35,3 +36,29 @@
                               (range 3)))]
     (is (= 3 (count (set (map :center zones)))))
     (is (every? #(<= 0 (first (:center %)) 800) zones))))
+
+(deftest wagon-at-a-crowded-market
+  (let [db (town/initial-town)
+        visit (d/db-with db [{:town/id :town, :town/caravan {:day 1}}])
+        square (:position (first (filter #(= :market-square (:kind %))
+                                   (town/places db))))
+        citizens (mapv #(hash-map :name % :position square) (range 24))]
+    (is (nil? (town/caravan-position db)))
+    (is (= square (town/caravan-position visit)))
+    (doseq [[scale size project] [[1 [1200 900] identity]
+                                  [15 [1200 900] identity]
+                                  [100 [580 480] (constantly [578 478])]]]
+      (let [view {:project project,
+                  :size size,
+                  :local? (>= scale 10),
+                  :scale scale}
+            zones (atlas/layout
+                    (assoc view :caravan-position (town/caravan-position visit))
+                    []
+                    citizens)
+            [wagon & crowd] zones]
+        (is (:wagon? wagon))
+        (is (nil? (atlas/hit zones (:center wagon))))
+        (is (= (count citizens) (count crowd)))
+        (is (not-any? #(.intersects (:box wagon) (:box %)) crowd))
+        (is (not-any? :wagon? (atlas/layout view [] citizens)))))))

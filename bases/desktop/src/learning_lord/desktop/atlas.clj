@@ -30,51 +30,106 @@
               :let [a (* Math/PI (/ i (* 3.0 n)))]]
           [(+ x (* n step (Math/cos a))) (+ y (* n step (Math/sin a)))])))
 
+(defn- wagon-zone
+  [{:keys [project size caravan-position]}]
+  (when caravan-position
+    (let [[x y] (project caravan-position)
+          [w h] size
+          cx (if (< (+ x 72) w) (+ x 45) (- x 45))
+          cy (if (< y 44) (+ y 22) (- y 22))]
+      (when (and (<= 0 x w) (<= 0 y h))
+        {:wagon? true,
+         :center [cx cy],
+         :box (Rectangle2D$Double. (- cx 25) (- cy 20) 50 40)}))))
+
+(defn- draw-wagon
+  [^Graphics2D g [x y]]
+  (let [^Graphics2D g (.create g)
+        ink (Color. 0x462C19)]
+    (try (.translate g (double x) (double y))
+         (.setStroke g (BasicStroke. 1.6))
+         (.setColor g (Color. 0xFFF0BF))
+         (.fillRoundRect g -20 -16 35 23 17 17)
+         (.setColor g ink)
+         (.drawRoundRect g -20 -16 35 23 17 17)
+         (.setColor g (Color. 0xA77A47))
+         (doseq [u [-13 -3]] (.drawArc g u -16 13 30 86 95))
+         (.setColor g ink)
+         (.fillRoundRect g 4 -12 10 21 10 15)
+         (.drawLine g 11 6 23 3)
+         (.setColor g (Color. 0xB9562B))
+         (.fillRect g -20 0 36 8)
+         (.setColor g ink)
+         (.drawRect g -20 0 36 8)
+         (.drawLine g -20 4 16 4)
+         (doseq [u [-12 9]]
+           (.setColor g (Color. 0xE4B361))
+           (.fillOval g (- u 6) 4 12 12)
+           (.setColor g ink)
+           (.drawOval g (- u 6) 4 12 12)
+           (.drawLine g u 4 u 16)
+           (.drawLine g (- u 5) 13 (+ u 5) 7)
+           (.drawLine g (- u 5) 7 (+ u 5) 13))
+         (finally (.dispose g)))))
+
+(defn- crowded-position
+  [x y ^Rectangle2D$Double resident ^Rectangle2D$Double wagon width]
+  ;; In a full viewport figures may share space, but never with the wagon.
+  (if (and wagon (.intersects wagon resident))
+    (let [gap (inc (/ (.getWidth resident) 2))]
+      [(if (< (.getCenterX wagon) (/ width 2))
+         (+ (.getMaxX wagon) gap)
+         (- (.getMinX wagon) gap)) y])
+    [x y]))
+
 (defn layout
   [{:keys [project scale local? size], :as view} homes citizens]
-  (let [houses (house-zones view homes)
+  (let [wagon (wagon-zone view)
+        houses (cond-> (house-zones view homes) wagon (conj wagon))
         diameter (if local? (max 42 (* scale 1.9)) 32)
         w (if local? (* diameter 0.74) diameter)
         h diameter
         [width height] size]
-    (reduce (fn [zones {:keys [position], :as citizen}]
-              (let [[x y] (project position)
-                    y (if local? (- y (* 0.395 diameter)) y)
-                    box (fn [x y]
-                          (Rectangle2D$Double. (- x (/ w 2)) (- y (/ h 2)) w h))
-                    occupied? (fn [rect]
-                                (some #(and (or (:name %) (not local?))
-                                            (.intersects
-                                              ^Rectangle2D$Double (:box %)
-                                              ^Rectangle2D$Double rect))
-                                      zones))]
-                (if (not (.intersects ^Rectangle2D$Double (box x y)
-                                      0.0
-                                      0.0
-                                      (double width)
-                                      (double height)))
-                  zones
-                  (let [[cx cy]
-                          (or (first (for
-                                       [[u v] (take
-                                                (+ 24 (* 12 (count zones)))
-                                                (placements x y (inc diameter)))
-                                        :when (and (<= 0 u width)
-                                                   (<= 0 v height)
-                                                   (not (occupied? (box u v))))]
-                                       [u v]))
-                              [x y])]
-                    (conj zones
-                          (assoc citizen
-                            :center [cx cy]
-                            :box (box cx cy)
-                            :size diameter))))))
+    (reduce
+      (fn [zones {:keys [position], :as citizen}]
+        (let [[x y] (project position)
+              y (if local? (- y (* 0.395 diameter)) y)
+              box (fn [x y]
+                    (Rectangle2D$Double. (- x (/ w 2)) (- y (/ h 2)) w h))
+              occupied? (fn [rect]
+                          (some #(and (or (:name %) (:wagon? %) (not local?))
+                                      (.intersects ^Rectangle2D$Double (:box %)
+                                                   ^Rectangle2D$Double rect))
+                                zones))]
+          (if (not (.intersects ^Rectangle2D$Double (box x y)
+                                0.0
+                                0.0
+                                (double width)
+                                (double height)))
+            zones
+            (let [[cx cy]
+                    (or (first (for [[u v] (take
+                                             (+ 24 (* 12 (count zones)))
+                                             (placements x y (inc diameter)))
+                                     :when (and (<= 0 u width)
+                                                (<= 0 v height)
+                                                (not (occupied? (box u v))))]
+                                 [u v]))
+                        (crowded-position x y (box x y) (:box wagon) width))]
+              (conj zones
+                    (assoc citizen
+                      :center [cx cy]
+                      :box (box cx cy)
+                      :size diameter))))))
       houses
       citizens)))
 
 (defn hit
   [zones [x y]]
-  (some #(when (.contains ^Rectangle2D$Double (:box %) (double x) (double y)) %)
+  (some #(when (and
+                 (not (:wagon? %))
+                 (.contains ^Rectangle2D$Double (:box %) (double x) (double y)))
+           %)
         (rseq zones)))
 
 (defn- tooltip
@@ -110,6 +165,8 @@
                      (second center)
                      size
                      (:local? view))))
+    (when-let [wagon (first (filter :wagon? zones))]
+      (draw-wagon g (:center wagon)))
     zones))
 
 (defn- hover
@@ -170,7 +227,13 @@
                                    (= size (last @painted)))
                       (cart/background cache db @camera size)
                       (vreset! painted snapshot))
-                    (vreset! zones (draw g @cache (town/peasants db) @selected))
+                    (vreset! zones
+                             (draw g
+                                   (assoc-in @cache
+                                     [:view :caravan-position]
+                                     (town/caravan-position db))
+                                   (town/peasants db)
+                                   @selected))
                     (when drawing (draw-land g db @cache @drawing @selected))
                     (hover g size @zones @pointer))))
         motion (proxy [MouseAdapter] []

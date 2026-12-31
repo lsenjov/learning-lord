@@ -66,8 +66,8 @@
               (concat [heading]
                       dialogue
                       (when end-reason [end-reason])
-                      ["What they learned"]
-                      memories))))
+                      (when-not (some #{:caravan} participants)
+                        (cons "What they learned" memories))))))
 
 (defn- rows!
   [table summaries citizen now row-ids]

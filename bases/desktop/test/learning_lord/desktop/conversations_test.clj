@@ -75,3 +75,13 @@
                     (str/includes? (.getText ^javax.swing.JTextArea %)
                                    "We finished the lesson."))
               (components panel)))))
+
+(deftest caravan-dialogue-names-both-speakers
+  (let [text (conversations/detail-content
+               (assoc (sample 1 :ongoing nil)
+                 :participants [:caravan :alice]
+                 :turns [{:speaker :caravan, :time-ms 0, :text "Any onions?"}
+                         {:speaker :alice, :time-ms 1000, :text "None."}]))]
+    (is (re-find #"Caravan · [^\n]+\nAny onions" text))
+    (is (re-find #"Alice · [^\n]+\nNone" text))
+    (is (not (str/includes? text "Nothing new.")))))

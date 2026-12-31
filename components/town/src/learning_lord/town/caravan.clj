@@ -60,6 +60,84 @@
   (cond (= buyer :caravan) :export
         (= seller :caravan) :import))
 
+;; Social follow-ups use entity IDs as random seeds. Keep the transcript
+;; on the resident so logging a trade cannot change later conversations.
+(defn read-dialogue
+  [town [_ resident index]]
+  (get (:citizen/caravan-conversations (d/entity town resident)) index))
+
+(defn- save-dialogue
+  [town record]
+  (let [[_ resident index] (:db/id record)
+        history (:citizen/caravan-conversations (d/entity town resident) [])]
+    [:db/add resident :citizen/caravan-conversations
+     (assoc history index record)]))
+
+(defn start-dialogue
+  [town resident {:keys [buyer seller good contact-ms], :as action}]
+  (let [buyer (or buyer (:citizen/id resident))
+        id [:caravan (:db/id resident)
+            (count (:citizen/caravan-conversations resident))]
+        record {:db/id id,
+                :conversation/kind :caravan,
+                :conversation/start-ms contact-ms,
+                :conversation/location {:landmark :market-square},
+                :conversation/subject {:kind :caravan, :good good},
+                :conversation/participants [buyer seller],
+                :conversation/turns
+                  [{:speaker buyer,
+                    :time-ms contact-ms,
+                    :text (str "Do you have any " (name good) " to sell?")}]}]
+    [(d/db-with town [(save-dialogue town record)])
+     (assoc action :dialogue id)]))
+
+(defn- offer-text
+  [good quantity {:keys [action side coins final?]}]
+  (case action
+    :accept "Agreed."
+    :reject "No deal."
+    (let [lot (case good
+                :onions (str quantity " g of onions")
+                :charcoal (str quantity
+                               (if (= 1 quantity) " unit" " units")
+                               " of charcoal"))]
+      (str (if (= side :buyer) "I'll pay " "I'm asking ")
+           coins
+           (if (= 1 coins) " coin" " coins")
+           " for " lot
+           "." (when final? " That's my final offer.")))))
+
+(defn record-turn
+  [town {:keys [dialogue turns quantity good]}]
+  (let [record (read-dialogue town dialogue)
+        [buyer seller] (:conversation/participants record)
+        turn (peek turns)
+        line {:speaker (if (= :buyer (:side turn)) buyer seller),
+              :time-ms (:time-ms turn),
+              :text (offer-text good quantity turn)}]
+    (d/db-with
+      town
+      [(save-dialogue town (update record :conversation/turns conj line))])))
+
+(defn end-dialogue
+  [town {:keys [dialogue]} time outcome]
+  (when dialogue
+    (let [record (read-dialogue town dialogue)
+          [buyer seller] (:conversation/participants record)
+          turns (:conversation/turns record)
+          line (fn [speaker text] {:speaker speaker, :text text, :time-ms time})
+          replies (case outcome
+                    :out-of-stock [(line seller "I have none to sell.")]
+                    :unaffordable [(line seller "I do.")
+                                   (line buyer "I can't buy any today.")]
+                    nil)]
+      (when-not (:conversation/end-ms record)
+        (save-dialogue town
+                       (assoc record
+                         :conversation/end-ms (max time (:time-ms (peek turns)))
+                         :conversation/end-reason outcome
+                         :conversation/turns (into turns replies)))))))
+
 (defn- bans [town] (:town/caravan-bans (d/entity town [:town/id :town]) #{}))
 
 (defn allowed?
@@ -68,16 +146,22 @@
       (not (contains? (bans town) [good direction]))))
 
 (defn- cancel-caravan-actions
-  [town banned-good]
+  [town banned-good time]
   (let [tx (for [{:keys [e v]} (d/datoms town :aevt :citizen/action)
                  :let [dir (direction v)]
                  :when dir
                  :let [person (d/entity town e)
-                       market (:citizen/market person)]
+                       market (:citizen/market person)
+                       end (end-dialogue
+                             town
+                             v
+                             time
+                             (if banned-good :prohibited :departed))]
                  :when (or (nil? banned-good)
                            (and (= banned-good (:good v))
                                 (not (allowed? town person banned-good dir))))]
              (cond-> [[:db/retract e :citizen/action]]
+               end (conj end)
                ;; Otherwise leaving the square blames the original supplier
                ;; for a missed order.
                (and banned-good (= dir :import) (get-in market [:trip :order]))
@@ -91,7 +175,10 @@
                   ((if imports? disj conj) [good :import])
                   ((if exports? disj conj) [good :export]))
         town (d/db-with town [{:town/id :town, :town/caravan-bans rules}])]
-    (cancel-caravan-actions town good)))
+    (cancel-caravan-actions town
+                            good
+                            (:town/time-ms (d/entity town [:town/id :town])
+                                           0))))
 
 (def ^:private opening {:coins 150, :cargo {:charcoal 6}})
 
@@ -106,7 +193,7 @@
             town (if (and visit (or (not present?) (not= day (:day visit))))
                    (-> town
                        (record-close visit)
-                       (cancel-caravan-actions nil))
+                       (cancel-caravan-actions nil time))
                    town)]
         (if (and present?
                  (not= day (:day visit))
