@@ -2,6 +2,8 @@
   (:require [datascript.core :as d]
             [learning-lord.town.advance :as advance]
             [learning-lord.town.commitments :as commitments]
+            [learning-lord.town.construction :as construction]
+            [learning-lord.town.room :as room]
             [learning-lord.town.knowledge :as knowledge]
             [learning-lord.town.skills :as skills]
             [learning-lord.town.tax :as tax]
@@ -40,6 +42,13 @@
 (def peasants simulation/peasants)
 (def household-balances simulation/household-balances)
 (def estate-id household/estate-id)
+(def estate-kinds household/estate-kinds)
+(def estate-sites household/estate-sites)
+(def furniture-bounds room/furniture-bounds)
+(def estate-quote construction/estate-quote)
+(def accept-estate-quote construction/accept-estate-quote)
+(def cancel-estate-order construction/cancel-estate-order)
+(def estate-status construction/estate-status)
 (def household-economy report/household-economy)
 (def inspect-citizen simulation/inspect-citizen)
 (def questions questions/questions)

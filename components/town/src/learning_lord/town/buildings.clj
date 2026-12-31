@@ -84,12 +84,16 @@
                  [middle (- top gap)] [middle (+ bottom 6 gap)]]]
       (shell point))))
 
-(defn expansion
+(defn expansions
   [town layout surrounding]
   (when (and layout (>= (:door-width layout) room/door-width))
-    (first (filter #(and (land/buildable? town (:owner layout) (:bounds %))
-                         (clear-site? town surrounding %))
-             (concat (extensions layout) (detached layout))))))
+    (filter #(and (land/buildable? town (:owner layout) (:bounds %))
+                  (clear-site? town surrounding %))
+      (concat (extensions layout) (detached layout)))))
+
+(defn expansion
+  [town layout surrounding]
+  (first (expansions town layout surrounding)))
 
 (defn occupied?
   [town {:keys [bounds]}]

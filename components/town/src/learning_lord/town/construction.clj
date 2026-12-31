@@ -1,6 +1,7 @@
 (ns learning-lord.town.construction
   (:require [learning-lord.town.tools :as tools]
             [learning-lord.town.supply :as supply]
+            [learning-lord.town.exploration :as exploration]
             [learning-lord.town.knowledge :as knowledge]
             [learning-lord.town.skills :as skills]
             [learning-lord.town.study :as study]
@@ -116,7 +117,8 @@
                0
                materials)
         materials-cost (long (Math/ceil (double cost)))]
-    {:asking (+ materials-cost (* hours (workload/hourly-rate carpenter))),
+    {:material-coins materials-cost,
+     :asking (+ materials-cost (* hours (workload/hourly-rate carpenter))),
      :minimum (+ materials-cost
                  (* (/ (project-ms carpenter request) 3600000)
                     production/minimum-hourly-return))}))
@@ -250,13 +252,21 @@
   [town carpenter project time]
   (get (materials-to-buy town carpenter project time) :planks 0))
 
+(defn- search-possible?
+  [town carpenter project time [good quantity]]
+  ;; Only an accepted order has a site where we can unload a partial batch.
+  (or (and (:object project)
+           (pos? (get (:citizen/inventory carpenter) good 0))
+           (zero? (goods/pack-space carpenter good)))
+      (trade/shopping-target town carpenter time good quantity true)
+      ;; A supplier who asked us to come back later is still a lead.
+      (trade/pending-supplier? carpenter good time)
+      (exploration/target town carpenter (:citizen/position carpenter))))
+
 (defn- can-source?
   [town carpenter project]
-  (let [missing (materials-to-buy
-                  town
-                  carpenter
-                  project
-                  (:town/time-ms (d/entity town [:town/id :town]) 0))
+  (let [time (:town/time-ms (d/entity town [:town/id :town]) 0)
+        missing (materials-to-buy town carpenter project time)
         purse (household/known-purse town carpenter)]
     (or (empty? missing)
         (and (not (:plank-order-failed? (:citizen/trade-memory carpenter)))
@@ -264,7 +274,10 @@
                  (reduce-kv (fn [total good quantity]
                               (+ total (* quantity (pricing/baseline good))))
                             0
-                            missing))))))
+                            missing))
+             (or (not (:player-order? project))
+                 (every? (partial search-possible? town carpenter project time)
+                         missing))))))
 
 (defn- space-project
   [town purse need]
@@ -306,19 +319,35 @@
                                         carpenters)))))))
             (household/needs purse)))))
 
+(defn- available-carpenters
+  [town purse]
+  (let [booked (into #{} (map :carpenter) (orders town))]
+    (for [{:keys [e]} (d/datoms town :aevt :citizen/id)
+          :let [carpenter (d/entity town e)]
+          :when (and (knowledge/known? carpenter :carpentry)
+                     (not= (:household/id purse) (:citizen/household carpenter))
+                     (not (booked (:citizen/id carpenter))))]
+      carpenter)))
+
 (defn- available-offer
   [town purse citizen]
   (when (and (seq (household/needs purse)) (not (order purse)))
-    (let [booked (into #{} (map :carpenter) (orders town))
-          carpenters (for [{:keys [e]} (d/datoms town :aevt :citizen/id)
-                           :let [carpenter (d/entity town e)]
-                           :when (knowledge/known? carpenter :carpentry)
-                           :when (and (not= (:household/id purse)
-                                            (:citizen/household carpenter))
-                                      (not (booked (:citizen/id carpenter))))]
-                       carpenter)
-          quotes (offers town purse citizen carpenters)]
-      (first quotes))))
+    (first (offers town purse citizen (available-carpenters town purse)))))
+
+(defn- reserve
+  [town purse {:keys [kind coins], :as request} time]
+  (let [id (keyword (str "commissioned-" (name kind))
+                    (str (name (:household/id purse)) "-" time))
+        project (assoc request
+                  :ordered-ms time
+                  :object id)]
+    (d/db-with town
+               (cond-> [(assoc (report/payment purse {:construction (- coins)})
+                          (order-attribute kind)
+                            (cond-> project (= :bed kind) (assoc :bed id)))]
+                 (:household/estate-order-failure purse)
+                   (conj [:db/retract (:db/id purse)
+                          :household/estate-order-failure])))))
 
 (defn commission
   [town citizen time]
@@ -331,33 +360,25 @@
       (if (and (not (order purse))
                (>= (:household/coins purse 0) coins)
                (some #{(or (:need request) kind)} (household/needs purse)))
-        (let [id (keyword (str "commissioned-" (name kind))
-                          (str (name customer) "-" time))
-              project (assoc request
-                        :ordered-ms time
-                        :object id)]
-          (-> (d/db-with town
-                         [(assoc (report/payment purse
-                                                 {:construction (- coins)})
-                            (order-attribute kind)
-                              (cond-> project (= :bed kind) (assoc :bed id)))])
-              (household/record-payment citizen (- coins))))
+        (-> (reserve town purse request time)
+            (household/record-payment citizen (- coins)))
         town)
       town)))
 
 (def commission-bed commission)
 
 (defn- valid-site?
-  [town purse {:keys [kind need shell position]}]
-  (if shell
-    (and (not (household/object-site town purse need))
-         (= shell (household/expansion-site town (:household/home purse))))
-    (or (= position (household/object-site town purse kind))
-        (household/site-valid? town purse kind position))))
+  [town purse {:keys [kind need shell position player-order?], :as project}]
+  (cond player-order? (household/estate-site-valid? town project)
+        shell (and (not (household/object-site town purse need))
+                   (= shell
+                      (household/expansion-site town (:household/home purse))))
+        :else (or (= position (household/object-site town purse kind))
+                  (household/site-valid? town purse kind position))))
 
 (defn- needed?
-  [purse {:keys [need kind]}]
-  (some #{(or need kind)} (household/needs purse)))
+  [purse {:keys [need kind player-order?]}]
+  (or player-order? (some #{(or need kind)} (household/needs purse))))
 
 (defn- sourcing?
   [town carpenter {:keys [customer kind], :as project}]
@@ -501,13 +522,28 @@
                (questions/close % status time reason))
       (questions/active carpenter))))
 
+(defn- refund
+  [town carpenter purse project time]
+  (d/db-with town
+             (into [[:db/retract (:db/id purse)
+                     (order-attribute (:kind project))]
+                    (report/payment purse {:construction (:coins project)})]
+                   (close-questions carpenter project :obsolete time))))
+
 (defn- cancel
   [town carpenter purse kind order time]
-  [(d/db-with town
-              (into [(clear-action carpenter)
-                     [:db/retract (:db/id purse) (order-attribute kind)]
-                     (report/payment purse {:construction (:coins order)})]
-                    (close-questions carpenter order :obsolete time))) time])
+  (let [reason (when (:player-order? order)
+                 (cond
+                   (not (valid-site? town purse order))
+                     "The chosen site is blocked."
+                   (some pos? (vals (missing-materials town carpenter order)))
+                     "The carpenter could not obtain the required materials."
+                   :else "The carpenter could not reach the site."))]
+    [(d/db-with (refund town carpenter purse order time)
+                (cond-> [(clear-action carpenter)]
+                  (:player-order? order) (conj [:db/add (:db/id purse)
+                                                :household/estate-order-failure
+                                                reason]))) time]))
 
 (defn step-purchase
   ([town carpenter action time end]
@@ -780,3 +816,96 @@
               (if (and (< time end) (identical? moved town))
                 (cancel town carpenter purse kind order time)
                 [moved next-time])))))
+
+(defn- estate-purse [town] (d/entity town [:household/id household/estate-id]))
+
+(defn- now [town] (:town/time-ms (d/entity town [:town/id :town]) 0))
+
+(defn estate-quote
+  "Quote the cheapest eligible carpenter at their asking price."
+  [town site]
+  (let [purse (estate-purse town)
+        lord (d/entity town [:citizen/id household/estate-id])]
+    (when-not (and purse lord)
+      (throw (ex-info "This town has no estate household." {})))
+    (when (order purse)
+      (throw (ex-info "The estate already has a construction order." {})))
+    (when-not (some #{site} (household/estate-sites town (:kind site)))
+      (throw (ex-info "That estate site is no longer available." {})))
+    (let [request (with-terms (assoc site :player-order? true))
+          point (work-position town (:kind site) (:position site))
+          quotes
+            (for [builder (available-carpenters town purse)
+                  :when (and point
+                             (can-source? town builder request)
+                             (navigation/route (household/room-geometry town)
+                                               (:citizen/position builder)
+                                               point))
+                  :let [offer (negotiate town request Long/MAX_VALUE builder)]
+                  :when offer
+                  :let [{:keys [material-coins asking]} (quotation builder
+                                                                   request)]]
+              (assoc offer
+                :material-coins material-coins
+                :labour-coins (- asking material-coins)))
+          best (first (sort-by (juxt :coins :carpenter) quotes))
+          food (* (pricing/baseline :roots) (household/food-needed town lord))]
+      (when-not best
+        (throw (ex-info "No available carpenter can supply and reach this site."
+                        {})))
+      (when (> (+ food (:coins best)) (:household/coins purse 0))
+        (throw
+          (ex-info
+            "The estate cannot afford this order after reserving food money."
+            {})))
+      best)))
+
+(defn accept-estate-quote
+  [town quote]
+  (let [site (select-keys quote [:kind :position :shell :room])]
+    (when-not (= quote (estate-quote town site))
+      (throw (ex-info "The quote has changed. Request a fresh quote." {})))
+    (reserve town (estate-purse town) quote (now town))))
+
+(defn- building-estate?
+  [action]
+  (and (= household/estate-id (:customer action))
+       (#{:build-object :build-bed} (:kind action))))
+
+(defn cancel-estate-order
+  [town]
+  (let [purse (estate-purse town)
+        project (order purse)]
+    (if (:player-order? project)
+      (let [carpenter (d/entity town [:citizen/id (:carpenter project)])
+            action (:citizen/action carpenter)
+            building? (building-estate? action)
+            sourcing? (= (:object project) (:commission action))
+            time (now town)]
+        (cond-> (refund town carpenter purse project time)
+          building? (stop-work carpenter action time)
+          (and sourcing? (= :trade (:kind action)))
+            (trade/cancel-inquiry carpenter action time)
+          (or building? sourcing?) (d/db-with [(clear-action carpenter)])))
+      town)))
+
+(defn estate-status
+  [town]
+  (let [purse (estate-purse town)
+        project (order purse)]
+    (if (:player-order? project)
+      (let [builder (d/entity town [:citizen/id (:carpenter project)])
+            action (:citizen/action builder)
+            remaining
+              (cond (and (building-estate? action) (:waiting-for-site? action))
+                      0
+                    (and (building-estate? action) (:complete-ms action))
+                      (max 0 (- (:complete-ms action) (now town)))
+                    (:prepaid-work? project) (:remaining-ms project)
+                    :else (project-ms builder project))]
+        (assoc project
+          :delivered (select-keys (site-pile town (:position project))
+                                  (keys (:materials project)))
+          :remaining-ms remaining))
+      (when-let [failure (:household/estate-order-failure purse)]
+        {:failure failure}))))

@@ -1,13 +1,16 @@
 (ns learning-lord.desktop.domain
   (:require [clojure.string :as str]
+            [learning-lord.desktop.cartography :as cart]
             [learning-lord.desktop.theme :as theme]
             [learning-lord.town.interface :as town])
-  (:import (java.awt GridLayout)
+  (:import (java.awt BorderLayout Dimension GridLayout)
+           (java.awt.event ActionListener)
            (javax.swing DefaultComboBoxModel
                         JCheckBox
                         JComboBox
                         JTextField
                         JOptionPane
+                        Timer
                         JPanel)))
 
 (defn- choices
@@ -194,3 +197,188 @@
                     state
                     (scopes (.getSelectedIndex scope))
                     (kinds (.getSelectedIndex kind))))))
+
+(defn- display-name
+  [id]
+  (-> id
+      name
+      (str/replace "-" " ")
+      str/capitalize))
+
+(defn- quantities
+  [materials]
+  (str/join ", "
+            (for [[good quantity] (sort-by key materials)]
+              (str quantity " " (name good)))))
+
+(defn- site-label
+  [home {:keys [shell position room]}]
+  (let [n (inc (.indexOf (mapv :id (cart/rooms home)) room))]
+    (str (if shell "Door" (str "Room " n))
+         " at "
+         (str/join ", " (map theme/amount (or (:door shell) position))))))
+
+(defn- preview
+  [home selected]
+  (doto (proxy [JPanel] []
+          (paintComponent [g]
+            (cart/home-preview g
+                               home
+                               (.getWidth this)
+                               (.getHeight this)
+                               @selected)))
+    (.setPreferredSize (Dimension. 440 290))))
+
+(defn- order-details
+  [home order state]
+  (let [{:keys [kind carpenter materials coins]} order
+        delivery (theme/label "")
+        work (theme/label "")
+        panel (doto (JPanel. (BorderLayout. 8 8))
+                (.add (preview home (volatile! order)) BorderLayout/CENTER)
+                (.add (form [["Order"
+                              (theme/label (str (display-name kind)
+                                                " - "
+                                                (site-label home order)))]
+                             ["Carpenter"
+                              (theme/label (display-name carpenter))]
+                             ["Reserved" (theme/label (str coins " coins"))]
+                             ["Materials required"
+                              (theme/label (quantities materials))]
+                             ["Stockpiled" delivery] ["Work remaining" work]])
+                      BorderLayout/SOUTH))
+        refresh
+          (fn []
+            (let [{:keys [delivered remaining-ms object failure]}
+                    (town/estate-status (:db @state))]
+              (if (= (:object order) object)
+                (let [minutes (long (Math/ceil (/ remaining-ms 60000.0)))]
+                  (.setText delivery
+                            (if (seq delivered) (quantities delivered) "None"))
+                  (.setText
+                    work
+                    (str (quot minutes 60) " h " (mod minutes 60) " min"))
+                  true)
+                (do (.removeAll panel)
+                    (.add panel (theme/label (or failure "Order completed.")))
+                    (.revalidate panel)
+                    (.repaint panel)
+                    false))))]
+    (refresh)
+    {:panel panel, :refresh refresh}))
+
+(defn- quote-text
+  [{:keys [carpenter materials hours material-coins labour-coins coins]}]
+  (str "<html>"
+       (display-name carpenter)
+       "<br>"
+       (quantities materials)
+       " for "
+       material-coins
+       " coins"
+       "<br>"
+       hours
+       " hours of labour for "
+       labour-coins
+       " coins"
+       "<br><b>"
+       coins
+       " coins including tax</b></html>"))
+
+(defn- estate-form
+  [db home]
+  (let [kind (choice town/estate-kinds)
+        site (JComboBox.)
+        sites (volatile! [])
+        selected (volatile! nil)
+        quote (volatile! nil)
+        plan (preview home selected)
+        details (doto (theme/label "") (.setPreferredSize (Dimension. 460 94)))
+        show-quote (fn []
+                     (let [candidate (get @sites (.getSelectedIndex site))]
+                       (vreset! selected candidate)
+                       (vreset! quote nil)
+                       (.setText
+                         details
+                         (if candidate
+                           (try (quote-text (vreset!
+                                              quote
+                                              (town/estate-quote db candidate)))
+                                (catch clojure.lang.ExceptionInfo e
+                                  (str "<html>" (.getMessage e) "</html>")))
+                           "No valid sites for this project."))
+                       (.repaint plan)))
+        show-sites
+          (fn []
+            (let [choices (town/estate-sites db
+                                             (town/estate-kinds
+                                               (.getSelectedIndex kind)))]
+              (vreset! sites choices)
+              (.setModel site
+                         (DefaultComboBoxModel.
+                           (to-array (map #(site-label home %) choices))))
+              (show-quote)))
+        panel (doto (JPanel. (BorderLayout. 8 8))
+                (.add (form [["Project" kind] ["Site" site]])
+                      BorderLayout/NORTH)
+                (.add plan BorderLayout/CENTER)
+                (.add details BorderLayout/SOUTH))]
+    (.addActionListener kind
+                        (reify
+                          ActionListener
+                            (actionPerformed [_ _] (show-sites))))
+    (.addActionListener site
+                        (reify
+                          ActionListener
+                            (actionPerformed [_ _] (show-quote))))
+    (show-sites)
+    {:panel panel, :quote quote}))
+
+(defn- estate-choice
+  [frame title {:keys [panel refresh]} action]
+  (let [pane (JOptionPane. panel
+                           JOptionPane/PLAIN_MESSAGE
+                           JOptionPane/DEFAULT_OPTION
+                           nil
+                           (to-array [action "Close"])
+                           "Close")
+        dialog (.createDialog pane frame title)
+        timer (when refresh
+                (Timer. 250
+                        (reify
+                          ActionListener
+                            (actionPerformed [_ event]
+                              (when-not (refresh)
+                                (.stop (.getSource event))
+                                (.setOptions pane (to-array ["Close"])))))))]
+    (try (when timer (.start timer))
+         (.setVisible dialog true)
+         (= action (.getValue pane))
+         (finally (when timer (.stop timer)) (.dispose dialog)))))
+
+(defn estate!
+  [frame state]
+  (let [db (:db @state)
+        home (first (filter #(= town/estate-id (:owner %))
+                      (town/room-layouts db)))
+        status (town/estate-status db)]
+    (cond (nil? home) (JOptionPane/showMessageDialog frame
+                                                     "This town has no estate.")
+          (:carpenter status) (when (estate-choice
+                                      frame
+                                      "Estate order"
+                                      (order-details home status state)
+                                      "Cancel order")
+                                (change! frame state town/cancel-estate-order))
+          :else (let [{:keys [quote], :as selection} (estate-form db home)]
+                  (when-let [failure (:failure status)]
+                    (JOptionPane/showMessageDialog frame
+                                                   failure
+                                                   "Estate order failed"
+                                                   JOptionPane/WARNING_MESSAGE))
+                  (when (and (estate-choice frame
+                                            "Estate construction"
+                                            selection
+                                            "Accept quote")
+                             @quote)
+                    (change! frame state town/accept-estate-quote @quote))))))

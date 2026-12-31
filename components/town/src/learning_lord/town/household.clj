@@ -165,6 +165,30 @@
   [town home-id]
   (buildings/expansion town (room-geometry town home-id) (room-geometry town)))
 
+(def estate-kinds
+  [:building :extension :bed :table :chair :chest :wardrobe :loom])
+
+(defn estate-sites
+  [town kind]
+  (let [home (:household/home (d/entity town [:household/id estate-id]))
+        layout (room-geometry town home)]
+    (cond (or (nil? layout) (not (some #{kind} estate-kinds))) []
+          (#{:extension :building} kind)
+            (vec
+              (for [shell
+                      (buildings/expansions town layout (room-geometry town))
+                    :when (= (= :extension kind) (boolean (:parent shell)))]
+                {:kind kind, :shell shell, :position (room/outer-door shell)}))
+          :else (vec (for [r (buildings/rooms layout)
+                           :let [site (room/object-site r kind)]
+                           :when site]
+                       {:kind kind, :room (:id r), :position site})))))
+
+(defn estate-site-valid?
+  [town {:keys [kind], :as project}]
+  (let [site (select-keys project [:kind :shell :room :position])]
+    (boolean (some #{site} (estate-sites town kind)))))
+
 (defn room-at [town point] (buildings/containing (room-geometry town) point))
 
 (defn workshop-position

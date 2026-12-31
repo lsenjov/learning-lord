@@ -487,16 +487,38 @@
         (vreset! cache {:key key, :image image, :scene scene, :view viewport})))
     @cache))
 
+(defn- preview-addition
+  [home {:keys [parent door], :as shell}]
+  (let [passage {:at door, :width 1.0}
+        existing (mapv #(if (= parent (:id %)) (update % :doors conj passage) %)
+                   (rooms home))]
+    (assoc home :rooms (conj existing (assoc shell :doors [passage])))))
+
 (defn home-preview
-  [^Graphics2D g home width height]
-  (let [bounds (map :bounds (rooms home))
-        [l t r b] (mapv (fn [f i] (apply f (map #(nth % i) bounds)))
-                    [min min max max]
-                    (range 4))
-        scale (min (/ width (+ 2 (- r l))) (/ height (+ 2 (- b t))))
-        project (fn [[x y]] [(+ (/ width 2) (* scale (- x (/ (+ l r) 2))))
-                             (+ (/ height 2) (* scale (- y (/ (+ t b) 2))))])]
-    (draw
-      g
-      {:homes [home]}
-      {:project project, :scale scale, :local? true, :size [width height]})))
+  ([g home width height] (home-preview g home width height nil))
+  ([^Graphics2D g home width height {:keys [shell kind position], :as site}]
+   (let [home (cond-> home shell (preview-addition shell))
+         bounds (map :bounds (rooms home))
+         [l t r b] (mapv (fn [f i] (apply f (map #(nth % i) bounds)))
+                     [min min max max]
+                     (range 4))
+         scale (min (/ width (+ 2 (- r l))) (/ height (+ 2 (- b t))))
+         project (fn [[x y]] [(+ (/ width 2) (* scale (- x (/ (+ l r) 2))))
+                              (+ (/ height 2) (* scale (- y (/ (+ t b) 2))))])]
+     (draw g
+           {:homes [home]}
+           {:project project, :scale scale, :local? true, :size [width height]})
+     (when site
+       (let [[x y u v] (or (:bounds shell)
+                           (town/furniture-bounds kind position))
+             [px py] (project [x y])
+             area
+               (Rectangle2D$Double. px py (* scale (- u x)) (* scale (- v y)))]
+         (.setColor g (Color. 28 122 92 100))
+         (.fill g area)
+         (.setColor g (Color. 14 86 64))
+         (.setStroke g (BasicStroke. 2.0))
+         (.draw g area)
+         (when-let [door (:door shell)]
+           (let [[dx dy] (project door)]
+             (.fill g (Ellipse2D$Double. (- dx 4) (- dy 4) 8 8)))))))))

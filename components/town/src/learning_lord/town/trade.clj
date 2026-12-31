@@ -201,6 +201,25 @@
     (contains? goods good)
     (= profession (:profession contact))))
 
+(defn pending-supplier?
+  [buyer good time]
+  (let [{:keys [people asked-on]} (:citizen/trade-memory buyer)
+        profession (availability/supplier-profession good)
+        {:keys [evidence reports]}
+          (availability/supplier-search buyer good time)
+        sellers (concat (keys @evidence)
+                        (for [[seller item] (keys asked-on)
+                              :when (= item good)]
+                          seller))]
+    (some (fn [seller]
+            (let [contact (get people seller)]
+              (and
+                (< 0 (availability/sourcing-delay buyer seller good time) ##Inf)
+                (or (nil? contact)
+                    (supplier-lead? contact profession good)
+                    (and (not (:goods contact)) (contains? @reports seller))))))
+          sellers)))
+
 (defn known-supplier?
   [buyer seller good time]
   (let [id (:citizen/id seller)
@@ -253,7 +272,8 @@
                      eligible)]
     {:room room, :eligible-ids eligible-ids, :nearby nearby}))
 
-(defn- shopping-action
+(defn shopping-target
+  "Find a reachable supplier before deciding whether to unload."
   [town citizen time good quantity explore?]
   (when (and (pos? quantity) (availability/supplier-profession good))
     (let [{:keys [people missed]} (:citizen/trade-memory citizen)
@@ -317,16 +337,21 @@
                          #(str (or (:seller %) (:workshop %))))
                        sources)))]
       (when target
-        (if (zero? (goods/pack-space citizen good))
-          (homes/unload town citizen)
-          (merge (cond-> target
-                   (= :out-of-stock (get @reports (:seller target)))
-                     (assoc :warned? true))
-                 {:kind :trade,
-                  :activity :shopping,
-                  :good good,
-                  :wanted quantity,
-                  :started-ms time}))))))
+        (cond-> target
+          (= :out-of-stock (get @reports (:seller target))) (assoc :warned?
+                                                              true))))))
+
+(defn- shopping-action
+  [town citizen time good quantity explore?]
+  (when-let [target (shopping-target town citizen time good quantity explore?)]
+    (if (zero? (goods/pack-space citizen good))
+      (homes/unload town citizen)
+      (merge target
+             {:kind :trade,
+              :activity :shopping,
+              :good good,
+              :wanted quantity,
+              :started-ms time}))))
 
 (defn can-source?
   [town citizen time good quantity]

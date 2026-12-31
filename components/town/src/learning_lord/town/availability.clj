@@ -364,7 +364,8 @@
 (defn supplier-search
   [citizen good time]
   (let [evidence (delay (get (beliefs citizen time) good))]
-    {:reports (delay (reports-from @evidence time)),
+    {:evidence evidence,
+     :reports (delay (reports-from @evidence time)),
      :eligible?
        #(can-ask? citizen % good time (:wait-until (get @evidence %)))}))
 
