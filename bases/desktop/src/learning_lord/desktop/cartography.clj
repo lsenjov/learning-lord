@@ -509,7 +509,8 @@
            {:homes [home]}
            {:project project, :scale scale, :local? true, :size [width height]})
      (when site
-       (let [[x y u v] (or (:bounds shell)
+       (let [[x y u v] (or (:bounds site)
+                           (:bounds shell)
                            (town/furniture-bounds kind position))
              [px py] (project [x y])
              area

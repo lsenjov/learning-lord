@@ -1,5 +1,6 @@
 (ns learning-lord.desktop.domain-test
-  (:require [clojure.test :refer [deftest is]]
+  (:require [datascript.core :as d]
+            [clojure.test :refer [deftest is]]
             [learning-lord.desktop.domain :as domain]
             [learning-lord.town.interface :as town])
   (:import [java.awt.image BufferedImage]))
@@ -85,3 +86,32 @@
     (swap! state update :db town/cancel-estate-order)
     (is (false? (refresh)))
     (is (= 1 (.getComponentCount panel)))))
+
+(deftest designating-a-room-uses-the-previewed-id
+  (let [db (town/expanded-town 0)
+        shell (:shell (first (town/estate-sites db :building)))
+        state (atom {:db (d/db-with db
+                                    [{:place/id :lord-home,
+                                      :home/additions [(assoc shell
+                                                         :id :annex
+                                                         :building
+                                                           :annex)]}])})]
+    (with-redefs [domain/estate-choice (constantly :warehouse)
+                  domain/confirm
+                    (fn [_ _ panel]
+                      (let [[controls preview] (.getComponents panel)
+                            box (last (.getComponents controls))
+                            image (BufferedImage. 440
+                                                  290
+                                                  BufferedImage/TYPE_INT_RGB)
+                            g (.createGraphics image)]
+                        (.setSelectedIndex box 1)
+                        (try (.setSize preview 440 290)
+                             (.paint preview g)
+                             (finally (.dispose g)))
+                        true))]
+      (domain/estate! nil state)
+      (is (= :annex (:room (town/warehouse (:db @state)))))
+      (is (= "Room 2"
+             (.getText (second (first (#'domain/warehouse-rows
+                                       (:db @state))))))))))

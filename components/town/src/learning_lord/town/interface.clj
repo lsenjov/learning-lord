@@ -11,6 +11,7 @@
             [learning-lord.town.conversation :as conversation]
             [learning-lord.town.land :as land]
             [learning-lord.town.treasury :as treasury]
+            [learning-lord.town.warehouse :as warehouse]
             [learning-lord.town.settlement :as settlement]
             [learning-lord.town.household :as household]
             [learning-lord.town.hiring :as hiring]
@@ -123,6 +124,11 @@
 (def max-members settlement/max-members)
 
 (def treasury treasury/balances)
+(defn warehouse
+  [town]
+  (when (d/entity town [:household/id estate-id]) (warehouse/inspect town)))
+
+(def designate-warehouse household/designate-warehouse)
 (def tariff-receipts treasury/tariff-receipts)
 (def give treasury/give)
 

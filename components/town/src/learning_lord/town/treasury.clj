@@ -1,6 +1,7 @@
 (ns learning-lord.town.treasury
   (:require [datascript.core :as d]
             [learning-lord.town.goods :as goods]
+            [learning-lord.town.warehouse :as warehouse]
             [learning-lord.town.household :as household]))
 
 (defn- coin-account
@@ -17,8 +18,21 @@
 (defn balances
   [town]
   (let [[account attr] (coin-account town)]
-    (assoc (:town/warehouse (d/entity town [:town/id :town]) {})
+    (assoc (if (= attr :household/coins)
+             (warehouse/stock town)
+             (:town/warehouse account {}))
       :coins (get account attr 0))))
+
+(defn receive
+  [town payer good amount]
+  (if (d/entity town [:household/id household/estate-id])
+    (warehouse/receive town payer good amount)
+    (let [root (d/entity town [:town/id :town])]
+      (d/db-with
+        town
+        [{:db/id (:db/id root),
+          :town/warehouse
+            (update (:town/warehouse root {}) good (fnil + 0) amount)}]))))
 
 (defn tariff-receipts
   [town]
@@ -34,27 +48,20 @@
 
 (defn- grant-stock
   [town purse good amount]
-  (let [recipient (first (household/members town (:household/id purse)))]
-    (loop [[store & others] (household/stores town recipient)
-           remaining amount
-           changes []]
-      (cond (zero? remaining) changes
-            (nil? store)
-              (throw (ex-info "The household lacks storage space for this grant"
-                              {}))
-            :else (let [n (min remaining (household/storage-space store good))
-                        [stock costs] (goods/add-stock (:chest/inventory store
-                                                                         {})
-                                                       (:chest/costs store {})
-                                                       good
-                                                       n
-                                                       0)]
-                    (recur others
-                           (- remaining n)
-                           (cond-> changes
-                             (pos? n) (conj {:db/id (:db/id store),
-                                             :chest/inventory stock,
-                                             :chest/costs costs}))))))))
+  (let [recipient (first (household/members town (:household/id purse)))
+        [tx left]
+          (warehouse/distribute (household/stores town recipient) good amount)]
+    (when (pos? left)
+      (throw (ex-info "The household lacks storage space for this grant" {})))
+    (if (d/entity town [:household/id household/estate-id])
+      (warehouse/retry-pending
+        (d/db-with town (into tx (warehouse/withdraw town good amount))))
+      (let [stock (:town/warehouse (d/entity town [:town/id :town]))
+            remaining (if (= amount (stock good))
+                        (dissoc stock good)
+                        (update stock good - amount))]
+        (d/db-with town
+                   (conj tx {:town/id :town, :town/warehouse remaining}))))))
 
 (defn give
   [town owner good amount]
@@ -68,14 +75,9 @@
       (throw (ex-info "The estate cannot grant coins to itself" {})))
     (when (> amount available)
       (throw (ex-info "The grant exceeds the available balance" {})))
-    (d/db-with town
-               (if (= :coins good)
+    (if (= :coins good)
+      (d/db-with town
                  [(coin-change town (- amount))
                   {:db/id (:db/id purse),
-                   :household/coins (+ (:household/coins purse) amount)}]
-                 (let [stock (:town/warehouse (d/entity town [:town/id :town]))
-                       stock (if (= amount available)
-                               (dissoc stock good)
-                               (update stock good - amount))]
-                   (conj (grant-stock town purse good amount)
-                         {:town/id :town, :town/warehouse stock}))))))
+                   :household/coins (+ (:household/coins purse) amount)}])
+      (grant-stock town purse good amount))))

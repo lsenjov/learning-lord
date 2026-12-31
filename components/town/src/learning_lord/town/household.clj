@@ -9,6 +9,7 @@
             [learning-lord.town.buildings :as buildings]
             [learning-lord.town.food :as food]
             [learning-lord.town.goods :as goods]
+            [learning-lord.town.warehouse :as warehouse]
             [learning-lord.town.navigation :as navigation]
             [learning-lord.town.room :as room]))
 
@@ -168,6 +169,48 @@
 (def estate-kinds
   [:building :extension :bed :table :chair :chest :wardrobe :loom])
 
+(defn- warehouse-site? [town id] (and id (= id (warehouse/room town))))
+
+(defn- allowed-furniture?
+  [town id kind]
+  (or (warehouse/storage? kind) (not (warehouse-site? town id))))
+
+(defn designate-warehouse
+  [town id]
+  (let [estate (d/entity town [:household/id estate-id])
+        home (:household/home estate)
+        rooms (buildings/rooms (room-layout town home))
+        current (warehouse/room town)
+        grouped (group-by #(or (:fixture/room %) home) (fixtures town home))
+        promised (set (for [{:keys [e]} (d/datoms town :aevt :advance/due)]
+                        (:chest (:advance/order (d/entity town e)))))]
+    (when-not (and id (some #(= id (:id %)) rooms))
+      (throw (ex-info "Choose a completed room on the estate." {})))
+    (when (or (:household/order estate) (:household/bed-order estate))
+      (throw (ex-info "Finish or cancel the estate order first." {})))
+    (doseq [room (remove nil? [current id])
+            store (grouped room)]
+      (when-not (and (warehouse/storage? (:place/kind store))
+                     (= (if (= current room) warehouse/owner estate-id)
+                        (:place/owner store))
+                     (not-any? pos? (vals (:chest/inventory store)))
+                     (zero? (:chest/reserved-grams store 0))
+                     (not (promised (:place/id store))))
+        (throw
+          (ex-info
+            "Both rooms must be empty or contain only empty, unreserved storage."
+            {}))))
+    (warehouse/retry-pending
+      (d/db-with town
+                 (concat [{:town/id :town, :town/warehouse-room id}]
+                         (for [store (grouped current)
+                               :when (not= current id)]
+                           {:db/id (:db/id store), :place/owner estate-id})
+                         (for [store (grouped id)]
+                           {:db/id (:db/id store),
+                            :place/owner warehouse/owner,
+                            :fixture/room id}))))))
+
 (defn estate-sites
   [town kind]
   (let [home (:household/home (d/entity town [:household/id estate-id]))
@@ -180,6 +223,7 @@
                     :when (= (= :extension kind) (boolean (:parent shell)))]
                 {:kind kind, :shell shell, :position (room/outer-door shell)}))
           :else (vec (for [r (buildings/rooms layout)
+                           :when (allowed-furniture? town (:id r) kind)
                            :let [site (room/object-site r kind)]
                            :when site]
                        {:kind kind, :room (:id r), :position site})))))
@@ -255,7 +299,7 @@
                    (nil? (:place/owner fixture)))]
     fixture))
 
-(def storage? #{:chest :wardrobe})
+(def storage? warehouse/storage?)
 
 (defn stores
   [town citizen]
@@ -653,7 +697,9 @@
     (let [layout (room-geometry town (:household/home purse))]
       (when layout
         (some #(room/object-site % kind)
-              (sort-by (partial preference kind) (buildings/rooms layout)))))))
+              (sort-by (partial preference kind)
+                       (remove #(warehouse-site? town (:id %))
+                         (buildings/rooms layout))))))))
 
 (defn site-valid?
   [town purse kind position]
@@ -662,18 +708,22 @@
     (let [layout (room-geometry town (:household/home purse))]
       (and layout
            (when-let [r (buildings/containing layout position)]
-             (room/fits-object? r kind position))))))
+             (and (allowed-furniture? town (:id r) kind)
+                  (room/fits-object? r kind position)))))))
 
 (defn add-object
   [town household-id object-id kind position]
   (let [purse (d/entity town [:household/id household-id])
+        room-id (when-not (outdoor? kind) (:id (room-at town position)))
+        warehouse? (warehouse-site? town room-id)
         fixture (cond-> {:place/id object-id,
                          :place/kind kind,
                          :place/position position,
-                         :place/owner household-id}
+                         :place/owner
+                           (if warehouse? warehouse/owner household-id)}
                   (not (outdoor? kind)) (assoc :fixture/home
                                           (:household/home purse) :fixture/room
-                                          (:id (room-at town position)))
+                                          room-id)
                   (#{:chest :wardrobe} kind) (assoc :chest/inventory
                                                {} :chest/costs
                                                {})
@@ -695,42 +745,45 @@
                                                      position))]
             (throw (ex-info "The object would block a citizen in the room"
                             {:citizen blocked, :position position}))))
-        (d/db-with
-          town
-          (if (= kind :bed)
-            [fixture
-             [:db/add (:db/id purse) :household/bed-shortage-reset-count
-              (count (:household/bed-shortage-nights purse))]
-             [:db/retract (:db/id purse) :household/needs-bed?]]
-            (into
+        (if warehouse?
+          (warehouse/retry-pending (d/db-with town [fixture]))
+          (d/db-with
+            town
+            (if (= kind :bed)
               [fixture
-               {:db/id (:db/id purse),
-                :household/needs (disj (:household/needs purse #{}) kind),
-                :household/shortage-counts
-                  (dissoc (:household/shortage-counts purse {}) kind),
-                :household/shortages (dissoc (:household/shortages purse {})
-                                       kind)}]
-              (when (or (= kind :loom) (outdoor? kind))
-                (concat
-                  (when (or (industry/stations kind) (#{:loom :sawbench} kind))
-                    [[:db/retract (:db/id purse) :household/workdays]])
-                  (for [resident (members town household-id)
-                        :let [here (:citizen/position resident)]
-                        :when (and here
-                                   (navigation/visible? (room-geometry town)
-                                                        here
-                                                        position
-                                                        (:fixture/home
-                                                          fixture)))]
-                    {:db/id (:db/id resident),
-                     :citizen/discovered-places
-                       (assoc (:citizen/discovered-places resident)
-                         object-id (cond-> {:id object-id,
-                                            :kind kind,
-                                            :position position}
-                                     (:fixture/home fixture)
-                                       (assoc :home
-                                         (:fixture/home fixture))))}))))))))))
+               [:db/add (:db/id purse) :household/bed-shortage-reset-count
+                (count (:household/bed-shortage-nights purse))]
+               [:db/retract (:db/id purse) :household/needs-bed?]]
+              (into [fixture
+                     {:db/id (:db/id purse),
+                      :household/needs (disj (:household/needs purse #{}) kind),
+                      :household/shortage-counts
+                        (dissoc (:household/shortage-counts purse {}) kind),
+                      :household/shortages
+                        (dissoc (:household/shortages purse {}) kind)}]
+                    (when (or (= kind :loom) (outdoor? kind))
+                      (concat (when (or (industry/stations kind)
+                                        (#{:loom :sawbench} kind))
+                                [[:db/retract (:db/id purse)
+                                  :household/workdays]])
+                              (for [resident (members town household-id)
+                                    :let [here (:citizen/position resident)]
+                                    :when (and here
+                                               (navigation/visible?
+                                                 (room-geometry town)
+                                                 here
+                                                 position
+                                                 (:fixture/home fixture)))]
+                                {:db/id (:db/id resident),
+                                 :citizen/discovered-places
+                                   (assoc (:citizen/discovered-places resident)
+                                     object-id (cond-> {:id object-id,
+                                                        :kind kind,
+                                                        :position position}
+                                                 (:fixture/home fixture)
+                                                   (assoc :home
+                                                     (:fixture/home
+                                                       fixture))))})))))))))))
 
 (defn add-bed
   [town household-id bed-id position]
@@ -979,15 +1032,7 @@
   [town citizen]
   (with-collection (stock town citizen) citizen))
 
-(defn storage-space
-  [store good]
-  (if (= good :sheep)
-    0
-    (max 0
-         (quot (- (goods/capacity (:place/kind store))
-                  (goods/weight (:chest/inventory store))
-                  (:chest/reserved-grams store 0))
-               (goods/grams good)))))
+(def storage-space warehouse/storage-space)
 
 (defn- stock-action
   [town citizen store]

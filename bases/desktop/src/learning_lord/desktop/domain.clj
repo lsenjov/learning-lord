@@ -79,6 +79,32 @@
                    (nth town/professions (.getSelectedIndex profession))
                    n))))))
 
+(defn- room-name
+  [home id]
+  (if id (str "Room " (inc (.indexOf (mapv :id (cart/rooms home)) id))) "None"))
+
+(defn- warehouse-rows
+  [db]
+  (when-let [home (first (filter #(= town/estate-id (:owner %))
+                           (town/room-layouts db)))]
+    (let [{:keys [room capacity-grams used-grams reserved-grams pending]}
+            (town/warehouse db)]
+      (concat [["Warehouse" (theme/label (room-name home room))]
+               ["Used / capacity"
+                (theme/label (str used-grams " / " capacity-grams " g"))]
+               ["Reserved" (theme/label (str reserved-grams " g"))]]
+              (for [[payer goods] (sort-by key pending)
+                    [good n] (sort-by key goods)]
+                [(str "Pending · " (str/capitalize (name payer)))
+                 (theme/label (str n " " (name good)))])))))
+
+(defn- treasury-form
+  [rows]
+  (let [panel (form rows)]
+    (if (> (count rows) 15)
+      (doto (theme/scroll panel) (.setPreferredSize (Dimension. 540 470)))
+      panel)))
+
 (defn treasury!
   [frame state]
   (let [db (:db @state)
@@ -93,6 +119,7 @@
         recipient (choice (recipients))
         amount (JTextField. "1")
         rows (concat
+               (warehouse-rows db)
                (for [item goods]
                  [(str/capitalize (name item)) (theme/label (balances item))])
                [["Import tariffs collected" (theme/label imports)]
@@ -108,7 +135,7 @@
     (when (seq owners)
       (when-let [n (quantity frame
                              "Treasury and warehouse"
-                             (form rows)
+                             (treasury-form rows)
                              amount
                              Long/MAX_VALUE)]
         (change! frame
@@ -248,10 +275,9 @@
 
 (defn- site-label
   [home {:keys [shell position room]}]
-  (let [n (inc (.indexOf (mapv :id (cart/rooms home)) room))]
-    (str (if shell "Door" (str "Room " n))
-         " at "
-         (str/join ", " (map theme/amount (or (:door shell) position))))))
+  (str (if shell "Door" (room-name home room))
+       " at "
+       (str/join ", " (map theme/amount (or (:door shell) position)))))
 
 (defn- preview
   [home selected]
@@ -370,12 +396,14 @@
     {:panel panel, :quote quote}))
 
 (defn- estate-choice
-  [frame title {:keys [panel refresh]} action]
+  [frame title {:keys [panel refresh quote]} action]
   (let [pane (JOptionPane. panel
                            JOptionPane/PLAIN_MESSAGE
                            JOptionPane/DEFAULT_OPTION
                            nil
-                           (to-array [action "Close"])
+                           (to-array (if quote
+                                       [action "Designate warehouse" "Close"]
+                                       [action "Close"]))
                            "Close")
         dialog (.createDialog pane frame title)
         timer (when refresh
@@ -388,8 +416,41 @@
                                 (.setOptions pane (to-array ["Close"])))))))]
     (try (when timer (.start timer))
          (.setVisible dialog true)
-         (= action (.getValue pane))
+         (if (= "Designate warehouse" (.getValue pane))
+           :warehouse
+           (= action (.getValue pane)))
          (finally (when timer (.stop timer)) (.dispose dialog)))))
+
+(defn- designate-warehouse!
+  [frame state home]
+  (let [rooms (vec (cart/rooms home))
+        current (:room (town/warehouse (:db @state)))
+        box (JComboBox. (to-array (for [{:keys [id door]} rooms]
+                                    (site-label home
+                                                {:room id, :position door}))))
+        selected (volatile! nil)
+        plan (preview home selected)
+        update! (fn []
+                  (vreset! selected
+                           (select-keys (rooms (.getSelectedIndex box))
+                                        [:bounds]))
+                  (.repaint plan))
+        panel (doto (JPanel. (BorderLayout. 8 8))
+                (.add (form [["Current warehouse"
+                              (theme/label (room-name home current))]
+                             ["Room" box]])
+                      BorderLayout/NORTH)
+                (.add plan BorderLayout/CENTER))]
+    (.addActionListener box
+                        (reify
+                          ActionListener
+                            (actionPerformed [_ _] (update!))))
+    (update!)
+    (when (confirm frame "Designate warehouse" panel)
+      (change! frame
+               state
+               town/designate-warehouse
+               (:id (rooms (.getSelectedIndex box)))))))
 
 (defn estate!
   [frame state]
@@ -397,23 +458,24 @@
         home (first (filter #(= town/estate-id (:owner %))
                       (town/room-layouts db)))
         status (town/estate-status db)]
-    (cond (nil? home) (JOptionPane/showMessageDialog frame
-                                                     "This town has no estate.")
-          (:carpenter status) (when (estate-choice
-                                      frame
-                                      "Estate order"
-                                      (order-details home status state)
-                                      "Cancel order")
-                                (change! frame state town/cancel-estate-order))
-          :else (let [{:keys [quote], :as selection} (estate-form db home)]
-                  (when-let [failure (:failure status)]
-                    (JOptionPane/showMessageDialog frame
-                                                   failure
-                                                   "Estate order failed"
-                                                   JOptionPane/WARNING_MESSAGE))
-                  (when (and (estate-choice frame
-                                            "Estate construction"
-                                            selection
-                                            "Accept quote")
-                             @quote)
-                    (change! frame state town/accept-estate-quote @quote))))))
+    (cond
+      (nil? home) (JOptionPane/showMessageDialog frame
+                                                 "This town has no estate.")
+      (:carpenter status) (when (estate-choice frame
+                                               "Estate order"
+                                               (order-details home status state)
+                                               "Cancel order")
+                            (change! frame state town/cancel-estate-order))
+      :else
+        (let [{:keys [quote], :as selection} (estate-form db home)]
+          (when-let [failure (:failure status)]
+            (JOptionPane/showMessageDialog frame
+                                           failure
+                                           "Estate order failed"
+                                           JOptionPane/WARNING_MESSAGE))
+          (case
+            (estate-choice frame "Estate construction" selection "Accept quote")
+            :warehouse (designate-warehouse! frame state home)
+            true (when @quote
+                   (change! frame state town/accept-estate-quote @quote))
+            nil)))))

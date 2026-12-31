@@ -100,14 +100,11 @@
           [tax remainder] (split-tax amount retained (get-in carries path 0))
           tx (cond-> [{:db/id (:db/id lord),
                        :town/tax-carry (assoc-in carries path remainder)}]
-               (and (pos? tax) good)
-                 (conj
-                   {:db/id (:db/id lord),
-                    :town/warehouse
-                      (update (:town/warehouse lord {}) good (fnil + 0) tax)})
                (and (pos? tax) (nil? good)) (conj (treasury/coin-change town
                                                                         tax)))]
-      [(d/db-with town tx) (- amount tax)])))
+      [(cond-> (d/db-with town tx)
+         (and (pos? tax) good) (treasury/receive (owner payer) good tax))
+       (- amount tax)])))
 
 (defn collect-revenue
   [town citizen gross]

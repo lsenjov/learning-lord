@@ -20,8 +20,21 @@
           (mapcat labels (.getComponents component))))
 
 (deftest estate-ownership-and-treasury
-  (let [db (d/db-with (town/expanded-town 1)
-                      [{:town/id :town, :town/warehouse {:onions 500}}])
+  (let [initial (town/expanded-town 1)
+        shell (:shell (first (town/estate-sites initial :building)))
+        designated (-> initial
+                       (d/db-with [{:town/id :town,
+                                    :town/warehouse {:onions 500}}
+                                   {:place/id :lord-home,
+                                    :home/additions [(assoc shell
+                                                       :id :annex
+                                                       :building :annex)]}])
+                       (town/designate-warehouse :annex))
+        site (first (filter #(= :annex (:room %))
+                      (town/estate-sites designated :chest)))
+        db (town/add-object designated
+                            :lord :warehouse-chest
+                            :chest (:position site))
         state (atom {:db db})
         estate town/estate-id
         home (first (filter #(= estate (:owner %))
@@ -40,6 +53,7 @@
                                         (map (fn [i] (.getItemAt recipient i))
                                           (range (.getItemCount recipient))))]
                            (is (some #{"10000"} (labels form)))
+                           (is (some #{"500"} (labels form)))
                            (is (not (lord?)))
                            (.setSelectedItem good "Onions")
                            (is (lord?))
