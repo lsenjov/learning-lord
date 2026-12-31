@@ -79,7 +79,8 @@
                    commission (assoc :memory/commission commission)
                    (seq products) (assoc :memory/planned-products products)
                    (and paid? (not chest)) (assoc :memory/collection-ms 0))]
-    (cond-> [{:db/id "interaction", :trade/entry entry} purchase]
+    (cond-> [{:db/id "interaction", :trade/entry entry}]
+      buyer (conj purchase)
       seller (conj (cond-> (account details seller :seller (:buyer entry))
                      sell-unit (assoc :memory/expected-unit-price sell-unit)
                      minimum (assoc :memory/minimum minimum)
@@ -87,8 +88,8 @@
                      ;; The seller cannot see the buyer's purse.
                      (= :unaffordable (:outcome entry)) (assoc :memory/outcome
                                                           :no-deal)))
-      (and paid? chest) (conj [:db/add (:db/id buyer) :citizen/collection-memory
-                               "purchase"]))))
+      (and buyer paid? chest) (conj [:db/add (:db/id buyer)
+                                     :citizen/collection-memory "purchase"]))))
 
 (defn- refusal-days
   [[_ days :as history]

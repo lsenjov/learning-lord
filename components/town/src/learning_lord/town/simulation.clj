@@ -26,6 +26,7 @@
     [learning-lord.town.company :as company]
     [clojure.java.io :as io]
     [learning-lord.town.calendar :as calendar]
+    [learning-lord.town.caravan :as caravan]
     [learning-lord.town.tax :as tax]
     [learning-lord.town.growth :as growth]
     [datascript.core :as d]
@@ -1006,7 +1007,9 @@
             [(update-citizen town citizen {:citizen/activity :at-market})
              (min stop (or complete-ms open-ms))]
           :else
-            (let [town (availability/see-stalls town citizen time)
+            ;; Waiting shoppers decide at opening before the slice commits.
+            (let [town (cond-> town (= time open-ms) (caravan/sync-visit time))
+                  town (availability/see-stalls town citizen time)
                   citizen (d/entity town id)
                   choice
                     (if order
@@ -1027,18 +1030,21 @@
                                           :citizen/action (dissoc choice
                                                             :questions)}) time]
                     (market/representative? town citizen time)
-                      [(update-citizen town
-                                       citizen
-                                       {:citizen/activity :at-market,
-                                        :citizen/action
-                                          (assoc (market/wait-action time)
-                                            :started-ms time)}) time]
+                      [(or (trade/request-export town citizen time)
+                           (update-citizen town
+                                           citizen
+                                           {:citizen/activity :at-market,
+                                            :citizen/action
+                                              (assoc (market/wait-action time)
+                                                :started-ms time)})) time]
                     :else [(finish (market/finish-trip town citizen time))
                            time])))))
 
 (defn- market-trade-step
-  [town buyer action time end]
-  (let [seller (d/entity town [:citizen/id (:seller action)])
+  [town resident action time end]
+  (let [locals (if (trade/caravan-trade? action)
+                 [resident]
+                 [resident (d/entity town [:citizen/id (:seller action)])])
         stop (max time
                   (min end (market/closing-time time) (:next-turn action end)))
         ;; Either participant may be advanced first in this slice.
@@ -1046,16 +1052,17 @@
               (if (free-for-market? town person time)
                 (next-decision town person time stop)
                 time))
-        until (min (due buyer) (due seller))]
-    (if (and (free-for-market? town buyer until)
-             (free-for-market? town seller until))
-      (economy/step town buyer action time until move-towards)
+        until (reduce min stop (map due locals))]
+    (if (every? #(free-for-market? town % until) locals)
+      (if (= :caravan (:buyer action))
+        (trade/caravan-step town resident action time until nil)
+        (economy/step town resident action time until move-towards))
       [(cond-> (-> town
-                   (trade/cancel-inquiry buyer action until)
-                   (d/db-with [[:db/retract (:db/id buyer) :citizen/action]]))
-         (not (free-for-market? town buyer until)) (market/finish-trip buyer
-                                                                       until))
-       until])))
+                   (trade/cancel-inquiry resident action until)
+                   (d/db-with [[:db/retract (:db/id resident)
+                                :citizen/action]]))
+         (not (free-for-market? town resident until))
+           (market/finish-trip resident until)) until])))
 
 (defn- jug-step
   [town citizen {:keys [stage home well position], :as action} time end]
@@ -2369,6 +2376,7 @@
   [town start end]
   (let [citizens (mapv :db/id (entities town :citizen/id))]
     (loop [town (-> town
+                    (caravan/sync-visit start)
                     memory/with-schema
                     (advance/expire start)
                     world/with-workstations
@@ -2393,11 +2401,11 @@
                   citizens
                   time
                   (min end
-                       (+ time max-step-ms)
+                       (caravan/deadline time (+ time max-step-ms))
                        (+ time (- day-ms (mod (civil-time-ms time) day-ms)))))]
           ;; Sampling a tentative walk or splitting a slice can change
           ;; handoffs.
-          (recur (cond-> next-town
+          (recur (cond-> (caravan/sync-visit next-town next-time)
                    (< (quot time 1000) (quot next-time 1000)) (gathering/sample
                                                                 next-time))
                  next-time))))))
@@ -2422,7 +2430,10 @@
           result (d/db-with snapshot
                             [[:db/add [:town/id :town] :town/time-ms end]])]
       (when (and full-step? (identical? town snapshot))
-        (when-let [deadline (if waiting? until (quiet-until town start))]
+        (when-let [deadline (if waiting?
+                              until
+                              (some->> (quiet-until town start)
+                                       (caravan/deadline start)))]
           (when (< end deadline) (reset! quiet-clock [result deadline]))))
       result)))
 

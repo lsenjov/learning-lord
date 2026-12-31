@@ -390,3 +390,69 @@
                     :missed-market])))
     (is (= 1
            (get-in buyer [:citizen/trade-memory :market :attendance :trips])))))
+
+(deftest caravan-takes-the-export-away-at-closing
+  (let [start (- close 140000)
+        initial (sim/initial-town)
+        db (-> initial
+               (d/db-with (cons {:town/id :town, :town/time-ms start}
+                                (for [{:keys [e v]}
+                                        (d/datoms initial :aevt :citizen/id)
+                                      :when (not= v :alice)]
+                                  {:db/id e, :citizen/idle-until-ms close})))
+               (with-stall :alice :onions 3000))
+        chest (first (homes/stores db (person db :alice)))
+        db (d/db-with db
+                      [{:db/id (:db/id chest),
+                        :chest/inventory {:onions 3000, :potatoes 40000}}])
+        db (d/db-with
+             db
+             [{:citizen/id :alice,
+               :citizen/trade-memory {:expected {:sell {:onions {:quantity 3000,
+                                                                 :coins 35}}}},
+               :citizen/home-memory (homes/home-memory db (person db :alice)),
+               :citizen/hydration [900 start]}])
+        exported (sim/advance db 70000)
+        time (sim/time-ms exported)
+        shopper (person exported :edith)
+        db (d/db-with
+             exported
+             [[:db/retract (:db/id shopper) :citizen/idle-until-ms]
+              {:citizen/id :edith,
+               :citizen/position (:place/position market/square),
+               :citizen/hydration [900 time],
+               :citizen/home-memory (homes/home-memory exported shopper),
+               :citizen/trade-memory
+                 {:expected {:buy {:charcoal {:quantity 1, :coins 22}}}}}])
+        db (market/depart db
+                          (person db :edith)
+                          {:kind :market,
+                           :position (:place/position market/square),
+                           :open-ms open,
+                           :close-ms close,
+                           :order {:kind :trade, :good :charcoal, :wanted 1}}
+                          time)
+        finished (sim/advance db 70000)
+        town (d/entity finished [:town/id :town])]
+    (is (= [[:alice :caravan :onions 3000 35] [:caravan :edith :charcoal 1 15]]
+           (mapv (juxt :seller :buyer :good :quantity :coins)
+             (trade/ledger finished))))
+    (is (= {:coins 130, :cargo {:charcoal 5, :onions 3000}}
+           (:closing (peek (:town/caravan-visits town)))))
+    (is (nil? (:town/caravan town)))
+    (is (nil? (get-in (d/entity finished (:db/id chest))
+                      [:chest/inventory :onions])))
+    (is (= 1 (get-in (person finished :edith) [:citizen/inventory :charcoal])))
+    (is (empty? (d/datoms finished :aevt :citizen/collection-memory)))))
+
+(deftest a-shopper-waiting-before-opening-sees-the-arriving-caravan
+  (let [start (- open 1000)
+        db (attending start)
+        shopper (person db :edith)
+        target (assoc (:citizen/action shopper)
+                 :representative? false
+                 :order {:kind :trade, :good :charcoal, :wanted 1})
+        db (market/depart db shopper target start)
+        arrived (sim/advance db 1000)]
+    (is (= :caravan
+           (get-in (person arrived :edith) [:citizen/action :seller])))))

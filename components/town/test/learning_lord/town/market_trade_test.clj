@@ -1,6 +1,8 @@
 (ns learning-lord.town.market-trade-test
   (:require [clojure.test :refer [deftest is]]
             [datascript.core :as d]
+            [learning-lord.town.calendar :as calendar]
+            [learning-lord.town.caravan :as caravan]
             [learning-lord.town.household :as homes]
             [learning-lord.town.tax :as tax]
             [learning-lord.town.trade :as trade]))
@@ -238,3 +240,165 @@
         entry (first (trade/ledger sold))]
     (is (:sold-out? entry))
     (is (= (* 4 3600000) (:restock-ms entry)))))
+
+(deftest successive-visits-hold-their-limits-and-leave-local-trade-intact
+  (let [initial (d/db-with
+                  (town {:expected {:buy {:charcoal {:coins 1, :quantity 1}}}}
+                        nil)
+                  [{:town/id :town, :town/treasury 0}
+                   {:place/id :seller-chest,
+                    :chest/inventory {:onions 3000, :potatoes 40000, :flax 100},
+                    :chest/costs {:flax 1, :onions 1}}])
+        visit
+          (fn [db day]
+            (let [time (+ market-time (* (dec day) calendar/day-ms))
+                  db (-> db
+                         (d/db-with [{:citizen/id :buyer,
+                                      :citizen/market {:day day}}
+                                     {:citizen/id :seller,
+                                      :citizen/market {:day day,
+                                                       :representative? true}}])
+                         (caravan/sync-visit time))
+                  buyer (d/entity db [:citizen/id :buyer])
+                  seller (d/entity db [:citizen/id :seller])
+                  settle (fn [buyer seller action coins]
+                           (:db-after (#'trade/settle-trade
+                                       db
+                                       buyer
+                                       seller
+                                       (assoc action
+                                         :market? true
+                                         :turns [{:side :seller, :coins coins}])
+                                       time
+                                       :accepted)))
+                  import-order {:seller :caravan, :good :charcoal, :quantity 1}
+                  export-order {:buyer :caravan,
+                                :seller :seller,
+                                :chest :seller-chest,
+                                :good :onions,
+                                :quantity 3000}]
+              (doseq [rejected [(settle buyer nil import-order 14)
+                                (settle nil seller export-order 36)]]
+                (is (= :unavailable-at-settlement
+                       (:outcome (peek (trade/ledger rejected)))))
+                (is (= (caravan/active db) (caravan/active rejected))))
+              (is (= 15
+                     (:coins (trade/negotiation-turn (assoc import-order
+                                                       :ask 1
+                                                       :maximum 1
+                                                       :bid 1
+                                                       :buy-baseline 1
+                                                       :turns [])
+                                                     0))))
+              (is (= 35
+                     (:coins (trade/negotiation-turn (assoc export-order
+                                                       :bid 500
+                                                       :maximum 500
+                                                       :turns [{:side :seller,
+                                                                :coins 36}]
+                                                       :ask 36
+                                                       :minimum 36
+                                                       :sell-baseline 36)
+                                                     1))))
+              (-> (settle buyer
+                          seller
+                          {:seller :seller,
+                           :chest :seller-chest,
+                           :good :flax,
+                           :quantity 10}
+                          10)
+                  (caravan/sync-visit (+ time 7200000)))))
+        db (reduce visit initial [1 4 7])]
+    (is (= 30 (:flax (:citizen/inventory (d/entity db [:citizen/id :buyer])))))
+    (is (= 3 (count (:town/caravan-visits (d/entity db [:town/id :town])))))))
+
+(defn- visiting-town
+  [cost]
+  (-> (town {} nil)
+      (d/db-with [{:town/id :town, :town/treasury 0}
+                  {:place/id :seller-chest,
+                   :chest/inventory {:onions 3000, :potatoes 40000},
+                   :chest/costs {:onions cost}}
+                  {:citizen/id :seller,
+                   :citizen/trade-memory
+                     {:expected {:sell {:onions {:coins 35,
+                                                 :quantity 3000}}}}}])
+      (caravan/sync-visit market-time)))
+
+(defn- negotiate
+  [db id ceiling]
+  (loop [db db
+         time market-time]
+    (let [person (d/entity db [:citizen/id id])]
+      (if-let [action (:citizen/action person)]
+        (let [[after stop] (trade/caravan-step db
+                                               person
+                                               action
+                                               time
+                                               (:next-turn action time)
+                                               (constantly ceiling))]
+          (recur after stop))
+        db))))
+
+(deftest caravan-refuses-bad-prices-and-pays-local-revenue-tax
+  (let [sell (fn [db]
+               (negotiate (trade/request-export db
+                                                (d/entity db
+                                                          [:citizen/id :seller])
+                                                market-time)
+                          :seller
+                          nil))
+        refused (sell (visiting-town 36))
+        sold (sell
+               (tax/set-policy (visiting-town 1) :domain :revenue {:rate 25}))
+        db (visiting-town 1)
+        order (trade/market-decision db
+                                     (d/entity db [:citizen/id :buyer])
+                                     market-time
+                                     :charcoal
+                                     1)
+        refused-import (negotiate (d/db-with db
+                                             [{:citizen/id :buyer,
+                                               :citizen/action order}])
+                                  :buyer
+                                  14)]
+    (doseq [after [refused refused-import]]
+      (is (= :rejected (:outcome (peek (trade/ledger after)))))
+      (is (= (caravan/active db) (assoc (caravan/active after) :asked #{}))))
+    (is (= 35 (:coins (peek (trade/ledger sold)))))
+    (is (= 115 (:coins (caravan/active sold))))
+    (is (= 1027 (:household/coins (d/entity sold [:household/id :seller]))))
+    (is (= 8 (:town/treasury (d/entity sold [:town/id :town]))))))
+
+(deftest caravan-never-overcommits
+  (let [db (visiting-town 1)
+        visit (caravan/active db)
+        change #(d/db-with db [(caravan/update-visit db (merge visit %))])
+        ask #(trade/request-export %
+                                   (d/entity % [:citizen/id :seller])
+                                   market-time)
+        buy #(trade/market-decision %
+                                    (d/entity % [:citizen/id :buyer])
+                                    market-time
+                                    :charcoal
+                                    1)
+        started (ask db)
+        deal #(get-in (d/entity (ask %) [:citizen/id :seller])
+                      [:citizen/action :quantity])]
+    (is (nil? (buy started)))
+    (is (nil? (ask (negotiate started :seller nil))))
+    (is (nil? (ask (change {:coins 0}))))
+    (is (nil? (ask (change {:cargo {:charcoal 6, :onions 12000}}))))
+    (is (= 1000 (deal (change {:cargo {:charcoal 6, :onions 11000}}))))
+    (is (= 1028 (deal (change {:coins 11}))))
+    (is (= 0
+           (deal (d/db-with db
+                            [{:place/id :seller-chest,
+                              :chest/inventory {:onions 3000}}]))))
+    (let [empty-hold (change {:cargo {}})
+          after (negotiate (d/db-with empty-hold
+                                      [{:citizen/id :buyer,
+                                        :citizen/action (buy empty-hold)}])
+                           :buyer
+                           100)]
+      (is (= :out-of-stock (:outcome (peek (trade/ledger after))))))))

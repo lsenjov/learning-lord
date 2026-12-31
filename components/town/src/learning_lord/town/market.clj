@@ -14,7 +14,7 @@
 
 (def ^:private check-ms 300000)
 
-(defn- hours
+(defn hours
   [time]
   (let [midnight (- time (mod (calendar/civil-time-ms time) calendar/day-ms))]
     (mapv #(+ midnight (* % 3600000)) (:market/hours square))))
