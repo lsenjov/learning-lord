@@ -56,3 +56,28 @@
   (is (= (day-time 1 10) (caravan/deadline (day-time 1 9) (day-time 1 12))))
   (is (= (day-time 1 12) (caravan/deadline (day-time 1 10) (day-time 1 12))))
   (is (= (day-time 2 12) (caravan/deadline (day-time 2 9) (day-time 2 12)))))
+
+(deftest caravan-permissions-default-to-allowed-and-are-per-direction
+  (let [db (fixture)
+        buyer (d/entity db [:citizen/id :buyer])
+        estate {:citizen/household :lord}]
+    (doseq [direction [:import :export]]
+      (is (caravan/allowed? db buyer :charcoal direction)))
+    (doseq [imports? [true false]
+            exports? [true false]]
+      (let [town (caravan/set-permissions db :charcoal imports? exports?)]
+        (is (= imports? (caravan/allowed? town buyer :charcoal :import)))
+        (is (= exports? (caravan/allowed? town buyer :charcoal :export)))
+        (doseq [direction [:import :export]]
+          (is (caravan/allowed? town estate :charcoal direction))
+          (is (caravan/allowed? town buyer :onions direction)))))))
+
+(deftest caravan-permissions-persist-across-visits
+  (let [db (-> (fixture)
+               (caravan/set-permissions :onions false true)
+               (caravan/sync-visit (day-time 1 8))
+               (caravan/sync-visit (day-time 1 10))
+               (caravan/sync-visit (day-time 4 8)))
+        buyer (d/entity db [:citizen/id :buyer])]
+    (is (not (caravan/allowed? db buyer :onions :import)))
+    (is (caravan/allowed? db buyer :onions :export))))

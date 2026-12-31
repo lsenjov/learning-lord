@@ -4,6 +4,30 @@
             [learning-lord.town.interface :as town])
   (:import [java.awt.image BufferedImage]))
 
+(deftest caravan-permissions-show-the-selected-good
+  (let [state (atom {:db (town/initial-town)})
+        edit (fn [item apply?]
+               (with-redefs [domain/confirm
+                               (fn [_ title panel]
+                                 (let [[_ first-box _ exports] (.getComponents
+                                                                 panel)]
+                                   (if exports
+                                     (do (is (= (str "Citizen caravan trade - "
+                                                     item)
+                                                title))
+                                         (is (.isSelected first-box))
+                                         (is (= apply? (.isSelected exports)))
+                                         (.setSelected exports (not apply?))
+                                         apply?)
+                                     (do (.setSelectedItem first-box item)
+                                         true))))]
+                 (domain/caravan-permissions! nil state)))]
+    (edit "Onions" true)
+    (edit "Onions" false)
+    (is (not (town/caravan-allowed? (:db @state) nil :onions :export)))
+    (is (town/caravan-allowed? (:db @state) nil :onions :import))
+    (is (town/caravan-allowed? (:db @state) nil :charcoal :export))))
+
 (deftest caravan-tariffs-apply-to-the-domain-only
   (let [state (atom {:db (town/initial-town)})]
     (doseq [[label policy] [["Import tariff" :import-tariff]

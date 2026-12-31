@@ -131,6 +131,28 @@
       (str/replace "-" " ")
       str/capitalize))
 
+(defn caravan-permissions!
+  [frame state]
+  (let [goods town/market-goods
+        choice (JComboBox. (to-array (map display-name goods)))]
+    (when (confirm frame "Citizen caravan trade" (form [["Good" choice]]))
+      (let [good (goods (.getSelectedIndex choice))
+            db (:db @state)
+            imports (JCheckBox. "Allow imports"
+                                (town/caravan-allowed? db nil good :import))
+            exports (JCheckBox. "Allow exports"
+                                (town/caravan-allowed? db nil good :export))]
+        (when (confirm frame
+                       (str "Citizen caravan trade - " (display-name good))
+                       (form [["Caravan sells" imports]
+                              ["Caravan buys" exports]]))
+          (change! frame
+                   state
+                   town/set-caravan-permissions
+                   good
+                   (.isSelected imports)
+                   (.isSelected exports)))))))
+
 (def ^:private tariffs #{:import-tariff :export-tariff})
 
 (defn- edit-policy!

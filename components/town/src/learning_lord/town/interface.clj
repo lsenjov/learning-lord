@@ -1,6 +1,7 @@
 (ns learning-lord.town.interface
   (:require [datascript.core :as d]
             [learning-lord.town.advance :as advance]
+            [learning-lord.town.caravan :as caravan]
             [learning-lord.town.commitments :as commitments]
             [learning-lord.town.construction :as construction]
             [learning-lord.town.room :as room]
@@ -98,6 +99,8 @@
      :history history}))
 
 (def market-goods inspection/market-goods)
+(def caravan-allowed? caravan/allowed?)
+(def set-caravan-permissions caravan/set-permissions)
 (def refresh-market inspection/refresh-market)
 (def market-days inspection/market-days)
 (def completed-days inspection/completed-days)

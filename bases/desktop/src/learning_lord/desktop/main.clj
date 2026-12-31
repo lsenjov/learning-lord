@@ -126,6 +126,9 @@
       (.add pages (theme/button "Treasury" #(domain/treasury! frame state)))
       (.add pages (theme/button "Estate" #(domain/estate! frame state)))
       (.add pages (theme/button "Taxes" #(domain/taxes! frame state)))
+      (.add pages
+            (theme/button "Caravan trade"
+                          #(domain/caravan-permissions! frame state)))
       (let [button (javax.swing.JButton. "Dump town")]
         (.add pages
               (theme/control button

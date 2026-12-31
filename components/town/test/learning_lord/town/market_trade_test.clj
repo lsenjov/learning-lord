@@ -5,6 +5,7 @@
             [learning-lord.town.calendar :as calendar]
             [learning-lord.town.caravan :as caravan]
             [learning-lord.town.household :as homes]
+            [learning-lord.town.market :as market]
             [learning-lord.town.tax :as tax]
             [learning-lord.town.trade :as trade]
             [learning-lord.town.trade-experience :as experience]))
@@ -96,6 +97,7 @@
               [:db/add [:citizen/id :buyer] :citizen/costs {:thread 2}]
               [:db/add [:citizen/id :seller] :citizen/inventory {:thread 1}]
               [:db/add [:place/id :seller-chest] :chest/costs {:flax 3}]])
+        db (caravan/set-permissions db :flax false false)
         buyer (d/entity db [:citizen/id :buyer])
         seller (d/entity db [:citizen/id :seller])
         action {:kind :trade,
@@ -406,6 +408,84 @@
     (is (= 33 (get-in buyer [:citizen/costs :charcoal])))
     (is (= 17 (trade/remembered-price buyer :buy :charcoal)))
     (is (= 3 (:town/treasury (d/entity second-sale [:town/id :town]))))))
+
+(deftest caravan-bans-block-requests-without-marking-them-asked
+  (let [db (-> (visiting-town 1)
+               (caravan/set-permissions :charcoal false true)
+               (caravan/set-permissions :onions true false))
+        buyer (d/entity db [:citizen/id :buyer])
+        seller (d/entity db [:citizen/id :seller])
+        blocked-import (trade/market-decision db buyer market-time :charcoal 1)
+        blocked-export (trade/request-export db seller market-time)
+        allowed (-> db
+                    (caravan/set-permissions :charcoal true true)
+                    (caravan/set-permissions :onions true true))
+        bought (negotiate (order-charcoal allowed 1) :buyer 100)
+        sold (negotiate (trade/request-export allowed
+                                              (d/entity allowed
+                                                        [:citizen/id :seller])
+                                              market-time)
+                        :seller
+                        nil)]
+    (is (nil? blocked-import))
+    (is (nil? blocked-export))
+    (is (= #{} (:asked (caravan/active db))))
+    (is (= :accepted (:outcome (peek (trade/ledger bought)))))
+    (is (= :accepted (:outcome (peek (trade/ledger sold)))))))
+
+(deftest banning-an-active-import-cancels-without-trade-effects
+  (let [started (-> (visiting-town 1)
+                    (tax/set-policy :domain :import-tariff {:rate 10})
+                    (d/db-with [{:citizen/id :buyer,
+                                 :citizen/market {:day 1,
+                                                  :trip {:order
+                                                           {:good :charcoal,
+                                                            :seller :local}}}}])
+                    (order-charcoal 1)
+                    next-import-turn
+                    next-import-turn)
+        before (d/entity started [:citizen/id :buyer])
+        action (:citizen/action before)
+        banned (caravan/set-permissions started :charcoal false true)
+        [after] (trade/caravan-step banned
+                                    before
+                                    action
+                                    market-time
+                                    (:next-turn action)
+                                    (constantly 100))
+        buyer (d/entity after [:citizen/id :buyer])]
+    (is (seq (:turns action)))
+    (is (nil? (:citizen/action buyer)))
+    (let [left (market/finish-trip after buyer market-time)]
+      (is (= (:citizen/trade-memory before)
+             (:citizen/trade-memory (d/entity left [:citizen/id :buyer])))))
+    (is (empty? (trade/negotiating after)))
+    (is (empty? (trade/ledger after)))
+    (is (= 1000 (:household/coins (d/entity after [:household/id :buyer]))))
+    (is (zero? (:town/treasury (d/entity after [:town/id :town]))))
+    (is (= (:citizen/trade-memory before) (:citizen/trade-memory buyer)))
+    (is (= (caravan/active started) (caravan/active after)))))
+
+(deftest an-export-ban-leaves-other-and-completed-trades-alone
+  (let [db (visiting-town 1)
+        started (trade/request-export db
+                                      (d/entity db [:citizen/id :seller])
+                                      market-time)
+        allowed (caravan/set-permissions started :charcoal false true)
+        stopped (caravan/set-permissions allowed :onions true false)
+        sold (negotiate allowed :seller nil)
+        departed (-> sold
+                     (caravan/set-permissions :onions true false)
+                     (caravan/sync-visit (+ market-time 7200000)))]
+    (is (nil? (:citizen/action (d/entity stopped [:citizen/id :seller]))))
+    (is (empty? (trade/ledger stopped)))
+    (is (= 3000
+           (get-in (d/entity stopped [:place/id :seller-chest])
+                   [:chest/inventory :onions])))
+    (is (= 3000
+           (get-in (peek (:town/caravan-visits (d/entity departed
+                                                         [:town/id :town])))
+                   [:closing :cargo :onions])))))
 
 (deftest tariff-is-locked-and-the-same-offer-cannot-settle-twice
   (let [db (-> (visiting-town 1)

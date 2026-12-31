@@ -2,6 +2,7 @@
   (:require [datascript.core :as d]
             [learning-lord.town.calendar :as calendar]
             [learning-lord.town.goods :as goods]
+            [learning-lord.town.household :as household]
             [learning-lord.town.market :as market]
             [learning-lord.town.pricing :as pricing]))
 
@@ -54,15 +55,43 @@
                [[:db/retract (:db/id town-entity) :town/caravan]
                 {:db/id (:db/id town-entity), :town/caravan-visits visits}])))
 
+(defn direction
+  [{:keys [buyer seller]}]
+  (cond (= buyer :caravan) :export
+        (= seller :caravan) :import))
+
+(defn- bans [town] (:town/caravan-bans (d/entity town [:town/id :town]) #{}))
+
+(defn allowed?
+  [town resident good direction]
+  (or (= household/estate-id (:citizen/household resident))
+      (not (contains? (bans town) [good direction]))))
+
 (defn- cancel-caravan-actions
-  [town]
-  (let [actions (d/datoms town :aevt :citizen/action)
-        tx (for [datom actions
-                 :let [action (:v datom)]
-                 :when (or (= :caravan (:buyer action))
-                           (= :caravan (:seller action)))]
-             [:db/retract (:e datom) :citizen/action])]
-    (if (seq tx) (d/db-with town tx) town)))
+  [town banned-good]
+  (let [tx (for [{:keys [e v]} (d/datoms town :aevt :citizen/action)
+                 :let [dir (direction v)]
+                 :when dir
+                 :let [person (d/entity town e)
+                       market (:citizen/market person)]
+                 :when (or (nil? banned-good)
+                           (and (= banned-good (:good v))
+                                (not (allowed? town person banned-good dir))))]
+             (cond-> [[:db/retract e :citizen/action]]
+               ;; Otherwise leaving the square blames the original supplier
+               ;; for a missed order.
+               (and banned-good (= dir :import) (get-in market [:trip :order]))
+                 (conj [:db/add e :citizen/market
+                        (assoc-in market [:trip :attempted?] true)])))]
+    (if (seq tx) (d/db-with town (apply concat tx)) town)))
+
+(defn set-permissions
+  [town good imports? exports?]
+  (let [rules (-> (bans town)
+                  ((if imports? disj conj) [good :import])
+                  ((if exports? disj conj) [good :export]))
+        town (d/db-with town [{:town/id :town, :town/caravan-bans rules}])]
+    (cancel-caravan-actions town good)))
 
 (def ^:private opening {:coins 150, :cargo {:charcoal 6}})
 
@@ -77,7 +106,7 @@
             town (if (and visit (or (not present?) (not= day (:day visit))))
                    (-> town
                        (record-close visit)
-                       cancel-caravan-actions)
+                       (cancel-caravan-actions nil))
                    town)]
         (if (and present?
                  (not= day (:day visit))

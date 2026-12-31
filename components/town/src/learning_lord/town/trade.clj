@@ -386,9 +386,7 @@
                                      calories)))))
       quantity)))
 
-(defn caravan-trade?
-  [{:keys [buyer seller]}]
-  (or (= buyer :caravan) (= seller :caravan)))
+(defn caravan-trade? [action] (some? (caravan/direction action)))
 
 (defn negotiating
   [town]
@@ -419,19 +417,20 @@
                                                       :choose
                                                       time))]
               other)]
-      (when-let [seller (when-not (busy (:citizen/id citizen))
-                          (or (first (sort-by :citizen/id sellers))
-                              (when (and (= good :charcoal)
-                                         (not (busy :caravan))
-                                         (caravan/active town)
-                                         (availability/eligible? citizen
-                                                                 :caravan
-                                                                 good
-                                                                 time
-                                                                 true))
-                                {:citizen/id :caravan,
-                                 :citizen/position (:citizen/position
-                                                     citizen)})))]
+      (when-let [seller
+                   (when-not (busy (:citizen/id citizen))
+                     (or (first (sort-by :citizen/id sellers))
+                         (when (and (= good :charcoal)
+                                    (not (busy :caravan))
+                                    (caravan/active town)
+                                    (caravan/allowed? town citizen good :import)
+                                    (availability/eligible? citizen
+                                                            :caravan
+                                                            good
+                                                            time
+                                                            true))
+                           {:citizen/id :caravan,
+                            :citizen/position (:citizen/position citizen)})))]
         {:kind :trade,
          :market? true,
          :seller (:citizen/id seller),
@@ -493,9 +492,11 @@
     (:market? action) (assoc :market? true)))
 
 (defn- tariff-kind
-  [{:keys [buyer seller]}]
-  (cond (= seller :caravan) :import-tariff
-        (= buyer :caravan) :export-tariff))
+  [action]
+  (case (caravan/direction action)
+    :import :import-tariff
+    :export :export-tariff
+    nil))
 
 (defn- duty
   [town resident action amount]
@@ -589,7 +590,11 @@
             (or (not (caravan-trade? action))
                 (let [pending (:citizen/action (d/entity town
                                                          (:db/id resident)))]
-                  (and (:next-turn pending)
+                  (and (caravan/allowed? town
+                                         resident
+                                         good
+                                         (caravan/direction action))
+                       (:next-turn pending)
                        (= pending (update action :turns pop)))))
             (or (not (:market? action))
                 (and (or exporting? (market/present? town buyer time))
@@ -1025,6 +1030,7 @@
           wanted (caravan/room visit :onions)
           busy (negotiating town)]
       (when (and (market/representative? town seller time)
+                 (caravan/allowed? town seller :onions :export)
                  (< (+ time (* 2 turn-ms)) (market/closing-time time))
                  (not
                    (or (busy id) (busy :caravan) (contains? (:asked visit) id)))
@@ -1166,6 +1172,8 @@
         pending (:citizen/action (d/entity town (:db/id resident)))]
     (cond
       (and next-turn (not= action pending)) [town stop]
+      (not (caravan/allowed? town resident good (caravan/direction action)))
+        [(if (= pending action) (set-action town resident nil) town) stop]
       (or (not (caravan/active town))
           (not ((if exporting? market/representative? market/present?)
                  town
