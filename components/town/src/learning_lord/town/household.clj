@@ -12,6 +12,8 @@
             [learning-lord.town.navigation :as navigation]
             [learning-lord.town.room :as room]))
 
+(def estate-id :lord)
+
 (defn half-size [profession] (if (= profession :weaver) [6 4] [4 3]))
 
 (defn furnish

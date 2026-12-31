@@ -65,6 +65,18 @@
                              (d/entity settled [:citizen/id :edith])
                              :cloth)))))
 
+(deftest advance-settlement-preserves-tax-paid-to-estate-buyer
+  (let [db (-> (sim/initial-town)
+               (d/db-with [{:household/id :lord,
+                            :household/profession :lord,
+                            :household/coins 10000}
+                           {:citizen/id :edith, :citizen/household :lord}])
+               (tax/set-policy :domain :revenue {:rate 25}))
+        accepted (advance/accept db terms 0)
+        settled (advance/settle accepted (:id (order accepted)) 12 100)]
+    (is (= 9864 (household-coins settled :lord)))
+    (is (= 20136 (household-coins settled :alice)))))
+
 (deftest market-records-each-advance-sale-at-settlement
   (let [accepted (advance/accept (sim/initial-town) terms 0)
         id (:id (order accepted))

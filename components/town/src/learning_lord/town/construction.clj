@@ -326,7 +326,8 @@
         known (household/known-purse town citizen)
         purse (household/purse town citizen)]
     (if-let [{:keys [kind coins], :as request}
-               (available-offer town known citizen)]
+               (when-not (= household/estate-id customer)
+                 (available-offer town known citizen))]
       (if (and (not (order purse))
                (>= (:household/coins purse 0) coins)
                (some #{(or (:need request) kind)} (household/needs purse)))

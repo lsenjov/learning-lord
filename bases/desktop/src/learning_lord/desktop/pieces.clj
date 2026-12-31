@@ -73,6 +73,10 @@
 (defn- icon
   [^Graphics2D g profession]
   (case profession
+    :lord (.drawPolygon g
+                        (int-array [-7 -3 0 3 7 5 -5])
+                        (int-array [-4 0 -6 0 -4 5 5])
+                        7)
     :farmer (do (.drawLine g 0 -7 0 7)
                 (doseq [y [-4 0 4]]
                   (.drawLine g -4 (- y 3) 0 y)

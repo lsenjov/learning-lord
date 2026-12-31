@@ -2,6 +2,8 @@
   (:require [clojure.string :as str]
             [clojure.test :refer [deftest is]]
             [datascript.core :as d]
+            [learning-lord.desktop.cartography :as cart]
+            [learning-lord.desktop.domain :as domain]
             [learning-lord.desktop.households :as households]
             [learning-lord.town.interface :as town])
   (:import (java.awt Container)
@@ -16,6 +18,43 @@
   [^Container component]
   (concat (when (instance? JLabel component) [(.getText ^JLabel component)])
           (mapcat labels (.getComponents component))))
+
+(deftest estate-ownership-and-treasury
+  (let [db (d/db-with (town/expanded-town 1)
+                      [{:town/id :town, :town/warehouse {:onions 500}}])
+        state (atom {:db db})
+        estate town/estate-id
+        home (first (filter #(= estate (:owner %))
+                      (:homes (cart/landscape db))))
+        panel (:panel
+                (households/record (atom db) {:household estate} identity))]
+    (is (= :lord-home (:home home)))
+    (is (some #{"10000 shared coins"} (labels panel)))
+    (with-redefs-fn {#'domain/confirm
+                       (fn [_ _ form]
+                         (let [[recipient good]
+                                 (filter #(instance? javax.swing.JComboBox %)
+                                   (.getComponents form))
+                               lord? #(some
+                                        #{"Lord"}
+                                        (map (fn [i] (.getItemAt recipient i))
+                                          (range (.getItemCount recipient))))]
+                           (is (some #{"10000"} (labels form)))
+                           (is (not (lord?)))
+                           (.setSelectedItem good "Onions")
+                           (is (lord?))
+                           (.setSelectedItem recipient "Lord")
+                           (.setSelectedItem good "Coins")
+                           (is (not (lord?)))
+                           (.setSelectedItem recipient "Thomas")
+                           true))}
+      #(domain/treasury! nil state))
+    (let [after (:db @state)]
+      (is (= 9999
+             (:coins (town/treasury after))
+             (estate (town/household-balances after))))
+      (is (= (inc (:thomas (town/household-balances db)))
+             (:thomas (town/household-balances after)))))))
 
 (deftest live-register-navigates-to-households-and-residents
   (let [current-town (atom (town/initial-town))

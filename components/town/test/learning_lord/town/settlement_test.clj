@@ -4,7 +4,10 @@
             [learning-lord.town.household :as household]
             [learning-lord.town.land :as land]
             [learning-lord.town.settlement :as settlement]
-            [learning-lord.town.simulation :as sim]))
+            [learning-lord.town.simulation :as sim]
+            [learning-lord.town.construction :as construction]
+            [learning-lord.town.knowledge :as knowledge]
+            [learning-lord.town.navigation :as navigation]))
 
 (defn- person [town id] (d/entity town [:citizen/id id]))
 (defn- site [] [20.0 20.0 100.0 100.0])
@@ -129,3 +132,52 @@
     (is (= 1 (stage :farmer)))
     (is (= 2 (stage :cook)))
     (is (= 4 (stage :blacksmith)))))
+
+(deftest expanded-towns-have-one-ordinary-ruler
+  (doseq [stage (range 5)]
+    (let [db (settlement/expanded stage)
+          ruler (person db household/estate-id)]
+      (is (= 1 (count (household/members db household/estate-id))))
+      (is (= :lord (:citizen/profession ruler)))
+      (is (= household/estate-id (:citizen/id ruler)))
+      (is (= #{:forage :water :gather-firewood} (knowledge/known ruler)))))
+  (let [db (settlement/expanded 4)
+        ruler (person db household/estate-id)
+        home (d/entity db [:place/id :lord-home])]
+    (is (= 10000
+           (:household/coins (d/entity db
+                                       [:household/id household/estate-id]))))
+    (is (= [620 460 658 520]
+           (first (get (land/grants db) household/estate-id))))
+    (is (= [8.0 6.0]
+           (let [[left top right bottom] (:bounds (:home/room home))]
+             [(- right left) (- bottom top)])))
+    (is (= {:roots 8000, :berries 8000} (:citizen/inventory ruler)))
+    (is (= #{:bed :chest :table :chair}
+           (set (map :kind (:fixtures (household/room-layout db :lord-home))))))
+    (is (navigation/route (household/room-geometry db)
+                          (:citizen/position ruler)
+                          (:door (:home/room home))))
+    (is (every? #(navigation/route (household/room-geometry db)
+                                   (:citizen/position ruler)
+                                   (:place/position (d/entity db
+                                                              [:place/id %])))
+                [:north-well :east-well]))
+    (is (thrown? clojure.lang.ExceptionInfo
+                 (settlement/settle db [620 460 658 520] :tailor 1)))
+    (let [needs-bed (d/db-with db
+                               [{:household/id household/estate-id,
+                                 :household/needs-bed? true}])
+          ruler (person needs-bed household/estate-id)]
+      (is (= [:bed] (household/needs (household/purse needs-bed ruler))))
+      (is (some? (#'construction/available-offer
+                  needs-bed
+                  (household/known-purse needs-bed ruler)
+                  ruler)))
+      (is (identical? needs-bed (construction/commission needs-bed ruler 0))))))
+
+(deftest ordinary-settlements-do-not-create-a-ruler
+  (let [db (settlement/settle (sim/initial-town) (site) :tailor 1)]
+    (is (nil? (d/entity db [:citizen/id household/estate-id])))
+    (is (thrown? clojure.lang.ExceptionInfo
+                 (settlement/settle (sim/initial-town) (site) :lord 1)))))

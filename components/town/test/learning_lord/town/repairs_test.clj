@@ -39,7 +39,8 @@
         [done _]
           (repairs/step service (customer service) pickup 3600000 3601000 nil)
         fee (:price action)
-        treasury (:town/treasury (d/entity done [:town/id :town]))
+        treasury-before (:coins (town/treasury db))
+        treasury-after (:coins (town/treasury done))
         income #(:household/coins (household/purse % (maker %)))]
     (is (= :repair (:kind action)))
     (is (= :margaret (:owner (item service))))
@@ -51,10 +52,27 @@
            (second
              (repairs/step service (customer service) pickup 1 3700000 nil))))
     (is (= (assoc (item db) :remaining 100) (item done)))
-    (is (pos? treasury))
+    (is (> treasury-after treasury-before))
     (is (= fee
            (- (:household/coins (purse db)) (:household/coins (purse done)))
-           (+ treasury (- (income done) (income db)))))))
+           (+ (- treasury-after treasury-before)
+              (- (income done) (income db)))))))
+
+(deftest estate-repair-retains-the-smiths-tax
+  (let [quote (repairs/decision @worn-tool (customer @worn-tool) 0)
+        db (d/db-with @worn-tool
+                      [{:citizen/id :lord,
+                        :citizen/position (:position quote),
+                        :citizen/inventory {:hoe 1}}])
+        lord (d/entity db [:citizen/id :lord])
+        db (-> (equipment/equip db lord :hoe)
+               (equipment/wear lord :hoe 90))
+        item (equipment/active db lord :hoe)
+        action (assoc quote :item (:id item))
+        [paid _] (repairs/step db lord action 0 100 nil)
+        fee (:price quote)]
+    (is (= (- fee (quot fee 10))
+           (- (:coins (town/treasury db)) (:coins (town/treasury paid)))))))
 
 (deftest repair-checks-availability-on-arrival
   (let [db @worn-tool

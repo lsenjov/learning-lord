@@ -17,9 +17,9 @@
 (deftest grain-settlement
   (let [db @grain-town]
     (is (= 8 (count (town/peasants (town/initial-town)))))
-    (is (= 17 (count (town/peasants db))))
-    (is (= 13 (count (town/plots db))))
-    (is (= 170000 (reduce + (map :v (d/datoms db :aevt :household/coins)))))
+    (is (= 18 (count (town/peasants db))))
+    (is (= 14 (count (town/plots db))))
+    (is (= 180000 (reduce + (map :v (d/datoms db :aevt :household/coins)))))
     (is (= 225 (* 8 (pricing/baseline :bread))))
     (is (= 4800 (food/carried-kcal {:bread 8, :flour 1400, :wheat 1600})))
     (is (= #{:hand-grind :coarse-meal}
@@ -111,8 +111,8 @@
         line (perform db :cecily :fish)
         equipped (equipment/equip db (fisher db) :net)
         caught (perform equipped :cecily :net-fishing)]
-    (is (= 25 (count (town/peasants db))))
-    (is (= 18 (count (town/plots db))))
+    (is (= 26 (count (town/peasants db))))
+    (is (= 19 (count (town/plots db))))
     (is (nil? (economy/craft-location db (fisher db) :net-fishing)))
     (is (= {:net 1, :fish 1200} (:citizen/inventory (fisher line))))
     (is (= {:fish 3600} (:citizen/inventory (fisher caught))))
@@ -156,8 +156,8 @@
                              :citizen/costs {:sheep 100}}])
         after (perform stocked :robin :meat)
         butcher (d/entity after [:citizen/id :robin])]
-    (is (= 35 (count (town/peasants db))))
-    (is (= 26 (count (town/plots db))))
+    (is (= 36 (count (town/peasants db))))
+    (is (= 27 (count (town/plots db))))
     (is (not (availability/on-sale? db (seller db) :sheep)))
     (is (availability/on-sale? grown (seller grown) :sheep))
     (is (nil? (availability/sale-stock grown (seller grown) :sheep :choose 0)))
@@ -205,10 +205,10 @@
 
 (deftest industries-share-the-town-with-the-earlier-professions
   (let [db @industrial-town]
-    (is (= [40 30 20]
+    (is (= [41 31 21]
            [(count (town/peasants db)) (count (town/plots db))
             (count (set (map :v (d/datoms db :aevt :citizen/profession))))]))
-    (is (= 400000 (reduce + (map :v (d/datoms db :aevt :household/coins)))))
+    (is (= 410000 (reduce + (map :v (d/datoms db :aevt :household/coins)))))
     (is (= 2
            (get-in (household/inspect db (d/entity db [:citizen/id :william]))
                    [:flock :sheep])))

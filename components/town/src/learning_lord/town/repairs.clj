@@ -119,7 +119,7 @@
         (let [town (d/db-with town
                               [material-tx
                                (assoc (report/payment
-                                        h
+                                        (household/purse town citizen)
                                         {(report/purchase-kind good) (- price)})
                                  :household/items (assoc-in (:household/items h)
                                                     [(:id item) :holder]

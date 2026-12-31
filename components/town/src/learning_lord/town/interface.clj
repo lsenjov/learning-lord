@@ -39,6 +39,7 @@
 (def calendar-day simulation/calendar-day)
 (def peasants simulation/peasants)
 (def household-balances simulation/household-balances)
+(def estate-id household/estate-id)
 (def household-economy report/household-economy)
 (def inspect-citizen simulation/inspect-citizen)
 (def questions questions/questions)

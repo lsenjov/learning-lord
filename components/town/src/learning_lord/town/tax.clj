@@ -2,7 +2,8 @@
   (:require [datascript.core :as d]
             [learning-lord.town.goods :as goods]
             [learning-lord.town.household :as household]
-            [learning-lord.town.report :as report]))
+            [learning-lord.town.report :as report]
+            [learning-lord.town.treasury :as treasury]))
 
 (def taxable-goods (vec (sort (keys goods/grams))))
 
@@ -38,16 +39,18 @@
 
 (defn effective
   [town payer kind]
-  (let [rules (policies town)
-        profession (or (:household/profession payer)
-                       (:citizen/profession payer)
-                       (when-let [id (:household/id payer)]
-                         (:citizen/profession (first (household/members town
-                                                                        id)))))]
-    (or (get rules [[:household (owner payer)] kind])
-        (get rules [[:profession profession] kind])
-        (get rules [:domain kind])
-        {:rate 0})))
+  (if (= household/estate-id (owner payer))
+    {:rate 0}
+    (let [rules (policies town)
+          profession (or (:household/profession payer)
+                         (:citizen/profession payer)
+                         (when-let [id (:household/id payer)]
+                           (:citizen/profession
+                             (first (household/members town id)))))]
+      (or (get rules [[:household (owner payer)] kind])
+          (get rules [[:profession profession] kind])
+          (get rules [:domain kind])
+          {:rate 0}))))
 
 (defn- share [{:keys [rate]}] (- 1 (/ (rationalize rate) 100)))
 
@@ -92,14 +95,16 @@
           ;; Carry fractional coins and units across batches and household
           ;; members.
           [tax remainder] (split-tax amount retained (get-in carries path 0))
-          tx (cond-> {:db/id (:db/id lord),
-                      :town/tax-carry (assoc-in carries path remainder)}
+          tx (cond-> [{:db/id (:db/id lord),
+                       :town/tax-carry (assoc-in carries path remainder)}]
                (and (pos? tax) good)
-                 (assoc :town/warehouse
-                   (update (:town/warehouse lord {}) good (fnil + 0) tax))
-               (and (pos? tax) (nil? good)) (assoc :town/treasury
-                                              (+ (:town/treasury lord 0) tax)))]
-      [(d/db-with town [tx]) (- amount tax)])))
+                 (conj
+                   {:db/id (:db/id lord),
+                    :town/warehouse
+                      (update (:town/warehouse lord {}) good (fnil + 0) tax)})
+               (and (pos? tax) (nil? good)) (conj (treasury/coin-change town
+                                                                        tax)))]
+      [(d/db-with town tx) (- amount tax)])))
 
 (defn collect-revenue
   [town citizen gross]

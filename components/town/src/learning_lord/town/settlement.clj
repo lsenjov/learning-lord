@@ -73,9 +73,7 @@
 
 (defn- establish
   [town rect profession member-count names stage]
-  (when-not (and (some #{profession} professions)
-                 (pos-int? member-count)
-                 (<= member-count max-members))
+  (when-not (and (pos-int? member-count) (<= member-count max-members))
     (throw (ex-info "Choose a profession and a household size between 1 and 100"
                     {})))
   (when-not (land/free? town rect)
@@ -166,6 +164,8 @@
 
 (defn settle
   [town rect profession member-count]
+  (when-not (some #{profession} professions)
+    (throw (ex-info "Choose an available settlement profession" {})))
   (let [current (:town/expansion (d/entity town [:town/id :town]) 0)
         introduced (first (keep-indexed (fn [stage trades]
                                           (when (some #{profession} trades)
@@ -223,7 +223,13 @@
                           (establish db (plot p xy) p (count names) names stage)
                           db))
                 town
-                households)]
+                households)
+         town (establish town
+                         [620 460 658 520]
+                         :lord
+                         1
+                         [household/estate-id]
+                         stage)]
      (d/db-with town
                 (for [{:keys [e]} (d/datoms town :aevt :citizen/id)
                       :let [person (d/entity town e)]]

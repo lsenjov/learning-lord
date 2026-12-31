@@ -15,7 +15,8 @@
             [learning-lord.town.simulation :as sim]
             [learning-lord.town.trade-experience :as experience]
             [learning-lord.town.trade :as trade]
-            [learning-lord.town.tax :as tax]))
+            [learning-lord.town.tax :as tax]
+            [learning-lord.town.treasury :as treasury]))
 
 (defn- citizen [town id] (d/entity town [:citizen/id id]))
 
@@ -202,6 +203,21 @@
     (is (= amount (get-in seller [:household/receipts :sales])))
     (is (= (- (long (/ amount 4)))
            (get-in seller [:household/receipts :revenue-tax])))))
+
+(deftest estate-purchases-retain-seller-tax-through-a-later-grant
+  (let [db (-> (fixture)
+               (d/db-with [{:household/id :lord,
+                            :household/profession :lord,
+                            :household/coins 10000}
+                           {:citizen/id :weaver, :citizen/household :lord}])
+               (tax/set-policy :domain :revenue {:rate 10}))
+        action (trade/decision db (citizen db :weaver) 0 :flax 714)
+        sold (haggle db action 140)
+        granted (treasury/give sold :weaver :coins 50)]
+    (is (= 100 (:coins (first (trade/ledger sold)))))
+    (is (= 9860 (:household/coins (d/entity granted [:household/id :lord]))))
+    (is (= 10090 (:household/coins (d/entity granted [:household/id :farmer]))))
+    (is (= 9860 (:coins (treasury/balances granted))))))
 
 (deftest failed-haggle
   (let [result (haggle (fixture) 18)

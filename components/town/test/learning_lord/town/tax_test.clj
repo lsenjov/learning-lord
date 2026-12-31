@@ -87,6 +87,25 @@
     (is (= 7 (:town/treasury (d/entity town [:town/id :town]))))
     (is (= 7 (second (tax/collect-revenue (make-town) alice 7))))))
 
+(deftest estate-is-exempt-and-receives-other-households-taxes
+  (let [town (-> (make-town)
+                 (d/db-with [{:household/id :lord,
+                              :household/profession :lord,
+                              :household/coins 10000}])
+                 (tax/set-policy :domain :revenue {:rate 100})
+                 (tax/set-policy :domain :socage {:rate 100, :goods :all})
+                 (tax/set-policy :domain :wealth {:rate 100}))
+        estate {:citizen/household :lord, :citizen/profession :lord}
+        [taxed net] (tax/collect-revenue town estate 100)
+        levied (tax/finish-day taxed 14)]
+    (is (= [town 8] (tax/collect-output town estate :roots 8)))
+    (is (= 100 net))
+    (is (= 10000 (:coins (treasury/balances taxed))))
+    (is (= 90000 (:coins (treasury/balances levied))))
+    (is (nil? (:town/treasury (d/entity levied [:town/id :town]))))
+    (is (thrown? clojure.lang.ExceptionInfo
+                 (treasury/give town :lord :coins 1)))))
+
 (deftest wealth-levy-only-on-fourteenth-completed-day
   (let [town (tax/set-policy (make-town) :domain :wealth {:rate 10})
         before (:household/coins (d/entity town [:household/id :alice]))

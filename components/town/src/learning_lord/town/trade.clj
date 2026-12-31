@@ -642,11 +642,11 @@
                         :citizen/inventory seller-stock,
                         :citizen/costs seller-costs}])]
         (let [payments (when (not= (:db/id buyer-purse) (:db/id seller-purse))
-                         [(report/payment buyer-purse
+                         [(report/payment (homes/purse town buyer)
                                           {(report/purchase-kind
                                              (or (:domestic action) good))
                                              (- amount)})
-                          (report/payment seller-purse
+                          (report/payment (homes/purse town seller)
                                           {:sales amount,
                                            :revenue-tax (- net amount)})])
               sale-update (when (:market? action)

@@ -139,7 +139,8 @@
                                 :domain
                                 :revenue
                                 {:rate 25})
-                (concat [{:citizen/id :thomas, :citizen/position [541.0 529.0]}]
+                (concat [{:household/id town/estate-id, :household/coins 10000}
+                         {:citizen/id :thomas, :citizen/position [541.0 529.0]}]
                         (for [name [:alice :hugh :thomas]]
                           {:citizen/id name, :citizen/hydration [900 0]})))
         working (town/advance (legacy-bed ready 0) 120000)
@@ -170,6 +171,9 @@
     (is (= 10000 (:household/coins (purse working :thomas))))
     (is (= 100 coins))
     (is (= 2 (planks waiting)))
+    (is (= 10000
+           (:coins (town/treasury waiting))
+           (:coins (town/treasury cancelled))))
     (is (:household/needs-bed? (purse waiting :alice)))
     (is (= (order working) (order waiting)))
     (is (nil? (d/entity waiting [:place/id bed])))
@@ -177,6 +181,7 @@
       (is (= position (:place/position (d/entity db [:place/id bed]))))
       (is (= 19900 (:household/coins (purse db :alice))))
       (is (= 10075 (:household/coins (purse db :thomas))))
+      (is (= 10025 (:coins (town/treasury db))))
       (is (= 100
              (get-in (purse db :thomas) [:household/receipts :commissions])))
       (is (= -25

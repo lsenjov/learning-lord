@@ -3,11 +3,18 @@
             [learning-lord.desktop.theme :as theme]
             [learning-lord.town.interface :as town])
   (:import (java.awt GridLayout)
-           (javax.swing JCheckBox JComboBox JTextField JOptionPane JPanel)))
+           (javax.swing DefaultComboBoxModel
+                        JCheckBox
+                        JComboBox
+                        JTextField
+                        JOptionPane
+                        JPanel)))
 
-(defn- choice
+(defn- choices
   [items]
-  (JComboBox. (to-array (map (comp str/capitalize name) items))))
+  (DefaultComboBoxModel. (to-array (map (comp str/capitalize name) items))))
+
+(defn- choice [items] (JComboBox. (choices items)))
 
 (defn- form
   [rows]
@@ -75,13 +82,23 @@
         balances (town/treasury db)
         goods (vec (sort (keys balances)))
         owners (vec (sort (keys (town/household-balances db))))
-        recipient (choice owners)
+        others (filterv #(not= town/estate-id %) owners)
         good (choice goods)
+        item #(goods (.getSelectedIndex good))
+        recipients #(if (= :coins (item)) others owners)
+        recipient (choice (recipients))
         amount (JTextField. "1")
         rows (concat
                (for [item goods]
                  [(str/capitalize (name item)) (theme/label (balances item))])
                [["Household" recipient] ["Grant" good] ["Quantity" amount]])]
+    (.addActionListener good
+                        (reify
+                          java.awt.event.ActionListener
+                            (actionPerformed [_ _]
+                              (let [selected (.getSelectedItem recipient)]
+                                (.setModel recipient (choices (recipients)))
+                                (.setSelectedItem recipient selected)))))
     (when (seq owners)
       (when-let [n (quantity frame
                              "Treasury and warehouse"
@@ -91,8 +108,8 @@
         (change! frame
                  state
                  town/give
-                 (owners (.getSelectedIndex recipient))
-                 (goods (.getSelectedIndex good))
+                 ((recipients) (.getSelectedIndex recipient))
+                 (item)
                  n)))))
 
 (defn- scope-title
@@ -164,7 +181,8 @@
 
 (defn taxes!
   [frame state]
-  (let [owners (sort (keys (town/household-balances (:db @state))))
+  (let [owners (sort (keys (dissoc (town/household-balances (:db @state))
+                             town/estate-id)))
         scopes (vec (concat [:domain]
                             (map #(vector :profession %) town/professions)
                             (map #(vector :household %) owners)))

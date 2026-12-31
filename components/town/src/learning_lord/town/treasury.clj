@@ -3,10 +3,22 @@
             [learning-lord.town.goods :as goods]
             [learning-lord.town.household :as household]))
 
+(defn- coin-account
+  [town]
+  (if-let [estate (d/entity town [:household/id household/estate-id])]
+    [estate :household/coins]
+    [(d/entity town [:town/id :town]) :town/treasury]))
+
+(defn coin-change
+  [town amount]
+  (let [[account attr] (coin-account town)]
+    {:db/id (:db/id account), attr (+ (get account attr 0) amount)}))
+
 (defn balances
   [town]
-  (let [lord (d/entity town [:town/id :town])]
-    (assoc (:town/warehouse lord {}) :coins (:town/treasury lord 0))))
+  (let [[account attr] (coin-account town)]
+    (assoc (:town/warehouse (d/entity town [:town/id :town]) {})
+      :coins (get account attr 0))))
 
 (defn- grant-stock
   [town purse good amount]
@@ -40,11 +52,13 @@
                    (pos-int? amount)
                    (or (= good :coins) (goods/grams good)))
       (throw (ex-info "Choose a household and a positive quantity" {})))
+    (when (and (= owner household/estate-id) (= good :coins))
+      (throw (ex-info "The estate cannot grant coins to itself" {})))
     (when (> amount available)
       (throw (ex-info "The grant exceeds the available balance" {})))
     (d/db-with town
                (if (= :coins good)
-                 [{:town/id :town, :town/treasury (- available amount)}
+                 [(coin-change town (- amount))
                   {:db/id (:db/id purse),
                    :household/coins (+ (:household/coins purse) amount)}]
                  (let [stock (:town/warehouse (d/entity town [:town/id :town]))
