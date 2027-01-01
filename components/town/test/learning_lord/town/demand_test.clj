@@ -214,6 +214,35 @@
     (is (= :clay (:store (collect db))))
     (is (#{:cloth :thread} (:fetch (collect fits))))))
 
+(deftest domestic-crafting-waits-for-one-physical-batch
+  (let [db (d/db-with (town/initial-town)
+                      [{:citizen/id :robert,
+                        :citizen/inventory {:roots 600},
+                        :citizen/clothing-until-ms 0}
+                       {:place/id :robert-chest,
+                        :chest/inventory {:thread 7, :clothing-block 2}}])
+        db (advance/accept db
+                           {:buyer :robert,
+                            :seller :hugh,
+                            :quantity 15,
+                            :good :cloth,
+                            :coins 915,
+                            :deadline-ms calendar/day-ms,
+                            :chest :alice-chest}
+                           0)
+        robert (person db :robert)
+        ready (d/db-with db
+                         [{:place/id :robert-chest,
+                           :chest/inventory
+                             {:thread 7, :clothing-block 2, :cloth 1}}])
+        action
+          (economy/domestic-action ready (person ready :robert) 0 :garment 1)]
+    (is (= 15 (advance/expected db robert :cloth)))
+    (is (nil? (economy/domestic-action db robert 0 :garment 1)))
+    (is (= :household-stock (:kind action)))
+    (is (#{:thread :cloth} (:fetch action)))
+    (is (= :clothing-block (:recipe action)))))
+
 (deftest paid-inputs-stop-another-household-purchase
   (let [db (town/initial-town)
         action {:kind :trade,

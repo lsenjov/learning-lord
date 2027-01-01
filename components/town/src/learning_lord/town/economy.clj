@@ -366,21 +366,25 @@
   [town citizen good]
   (let [pack (:citizen/inventory citizen {})
         needed (production/missing-inputs good pack)]
-    (if (and (seq needed)
-             (or (> (+ (goods/weight pack) (goods/weight needed))
-                    (goods/capacity :pack))
-                 (not (batch-fits? {:citizen/inventory
-                                      (merge-with + pack needed)}
-                                   good))))
-      {:action
-         (household/unload town citizen (:inputs (production/recipes good)))}
-      {:inputs (:inputs (production/recipes good)),
-       :action (if (seq needed)
-                 (some-> (some (fn [[input n]]
-                                 (household/fetch town citizen input n))
-                               needed)
-                         (assoc :recipe good))
-                 (craft-action town citizen good))})))
+    (when (or (empty? needed)
+              (empty? (production/missing-inputs good
+                                                 (household/stock town
+                                                                  citizen))))
+      (if (and (seq needed)
+               (or (> (+ (goods/weight pack) (goods/weight needed))
+                      (goods/capacity :pack))
+                   (not (batch-fits? {:citizen/inventory
+                                        (merge-with + pack needed)}
+                                     good))))
+        {:action
+           (household/unload town citizen (:inputs (production/recipes good)))}
+        {:inputs (:inputs (production/recipes good)),
+         :action (if (seq needed)
+                   (some-> (some (fn [[input n]]
+                                   (household/fetch town citizen input n))
+                                 needed)
+                           (assoc :recipe good))
+                   (craft-action town citizen good))}))))
 
 (defn- domestic-step
   [town citizen time target quantity offer context]
@@ -613,41 +617,39 @@
                           %
                           (comp seq :missing))
                  ranked)
-        stock (delay (household/stock town citizen))
         confirmed? (fn [{:keys [kind seller workshop]}]
                      (or (#{:craft :household-stock :work-water} kind)
                          workshop
                          (get-in (:citizen/trade-memory citizen)
                                  [:people seller])))
-        choose
-          (fn [best [target worker {:keys [good missing]}]]
-            (let [{:keys [action inputs]}
-                    (if (seq missing)
-                      {:action (shop-for-inputs missing
-                                                (delay (forecast worker target))
-                                                supplier
-                                                fuel)}
-                      (when (empty? (production/missing-inputs good @stock))
-                        (craft-plan town citizen good)))
-                  action (if (seq missing)
-                           (input-action town citizen good action)
-                           action)
-                  ;; Earlier blocked jobs would fetch these inputs
-                  ;; back. Alternatives can use the same units.
-                  best (if inputs
-                         (update best :inputs #(merge-with max % inputs))
-                         best)]
-              (if action
-                (let [choice (cond-> (assoc action
-                                       :score (scores target)
-                                       :production-target target)
-                               (= :household-stock (:kind action))
-                                 (assoc :recipe good))]
-                  (cond (confirmed? choice) (reduced (assoc best
-                                                       :action choice))
-                        (:action best) best
-                        :else (assoc best :action choice)))
-                best)))
+        choose (fn [best [target worker {:keys [good missing]}]]
+                 (let [{:keys [action inputs]}
+                         (if (seq missing)
+                           {:action (shop-for-inputs missing
+                                                     (delay (forecast worker
+                                                                      target))
+                                                     supplier
+                                                     fuel)}
+                           (craft-plan town citizen good))
+                       action (if (seq missing)
+                                (input-action town citizen good action)
+                                action)
+                       ;; Earlier blocked jobs would fetch these inputs
+                       ;; back. Alternatives can use the same units.
+                       best (if inputs
+                              (update best :inputs #(merge-with max % inputs))
+                              best)]
+                   (if action
+                     (let [choice (cond-> (assoc action
+                                            :score (scores target)
+                                            :production-target target)
+                                    (= :household-stock (:kind action))
+                                      (assoc :recipe good))]
+                       (cond (confirmed? choice) (reduced (assoc best
+                                                            :action choice))
+                             (:action best) best
+                             :else (assoc best :action choice)))
+                     best)))
         selected (reduce choose {:inputs {}} routes)]
     {:inputs (:inputs selected),
      :action
