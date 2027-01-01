@@ -266,6 +266,28 @@
                      :citizen/activity :shopping}])
         (sim/advance 60000))))
 
+(deftest local-buyers-have-the-first-market-interval
+  (let [initial (sim/initial-town)
+        db (-> initial
+               (d/db-with (cons {:town/id :town, :town/time-ms open}
+                                (for [{:keys [e v]}
+                                        (d/datoms initial :aevt :citizen/id)
+                                      :when (not= :alice v)]
+                                  {:db/id e, :citizen/idle-until-ms close})))
+               (with-stall :alice :flax 4000)
+               (d/db-with [{:citizen/id :alice,
+                            :citizen/inventory {:flax 4000},
+                            :citizen/action {:kind :market,
+                                             :open-ms open,
+                                             :close-ms close,
+                                             :position (:place/position
+                                                         market/square)}}]))
+        waiting (sim/advance db 1000)
+        later (sim/advance waiting 350000)]
+    (is (= :at-market (:citizen/activity (person waiting :alice))))
+    (is (empty? (trade/negotiating waiting)))
+    (is (= :caravan (:buyer (first (trade/ledger later)))))))
+
 (deftest sell-buy-and-talk-during-one-visit
   (let [initial (sim/initial-town)
         db (-> initial
@@ -283,7 +305,7 @@
                                                         :coins 70}}}}}])
                (buy :edith :cloth 1)
                (buy :alice :flax 1000))
-        later (sim/advance db 600000)
+        later (sim/advance db 1200000)
         alice (person later :alice)]
     (is (= [[:alice :edith :cloth :accepted true]
             [:joan :alice :flax :accepted true]]
@@ -402,7 +424,9 @@
                                         (d/datoms initial :aevt :citizen/id)
                                       :when (not= v :alice)]
                                   {:db/id e, :citizen/idle-until-ms close})))
-               (with-stall :alice :onions 3000))
+               (with-stall :alice :onions 3000)
+               (d/db-with [{:citizen/id :alice,
+                            :citizen/inventory {:flax 4000}}]))
         chest (first (homes/stores db (person db :alice)))
         db (d/db-with db
                       [{:db/id (:db/id chest),
@@ -445,8 +469,8 @@
     (is (= [[:alice :caravan :onions 3000 35] [:caravan :edith :charcoal 1 15]]
            (mapv (juxt :seller :buyer :good :quantity :coins)
              (trade/ledger finished))))
-    (is (= {:coins 130, :cargo {:charcoal 5, :onions 3000}}
-           (:closing (peek (:town/caravan-visits town)))))
+    (is (= {:day 1, :imports {:charcoal 1}, :exports {:onions 3000}}
+           (peek (:town/caravan-visits town))))
     (is (nil? (:town/caravan town)))
     (is (= 1 (get-in (person finished :edith) [:citizen/inventory :charcoal])))
     (is (empty? (d/datoms finished :aevt :citizen/collection-memory)))))

@@ -11,7 +11,11 @@
 
 (defn- legacy-bed-order
   [owned-planks order-time]
-  (let [initial (town/initial-town)
+  ;; Thomas can sell his provisions at the morning market after delivery.
+  ;; Keep those proceeds separate from the commission under test.
+  (let [initial (-> (town/initial-town)
+                    (town/set-caravan-permissions :berries true false)
+                    (town/set-caravan-permissions :roots true false))
         thomas (citizen initial :thomas)
         agnes (citizen initial :agnes)
         asleep (for [name [:alice :hugh :edith :robert :joan :will :agnes]]

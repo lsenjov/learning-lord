@@ -1,12 +1,13 @@
 (ns learning-lord.town.caravan
-  (:require [datascript.core :as d]
+  (:require [clojure.string :as str]
+            [datascript.core :as d]
             [learning-lord.town.calendar :as calendar]
             [learning-lord.town.goods :as goods]
             [learning-lord.town.household :as household]
             [learning-lord.town.market :as market]
             [learning-lord.town.pricing :as pricing]))
 
-(def capacity 15000)
+(def trade-goods (disj (set (keys pricing/starting-prices)) :sheep))
 
 (defn active [town] (:town/caravan (d/entity town [:town/id :town])))
 
@@ -14,21 +15,20 @@
   [town visit]
   {:db/id (:db/id (d/entity town [:town/id :town])), :town/caravan visit})
 
-(defn limit-price
-  [good quantity]
-  (if (pos? quantity)
-    (let [lot-value (* (pricing/baseline good) quantity)]
-      (case good
-        :onions (max 0 (long (Math/floor (double (/ lot-value 2)))))
-        :charcoal (max 0 (long (Math/ceil (double (* lot-value 3/2)))))
-        0))
-    0))
+(defn export-rate [good] (/ (pricing/baseline good) 2))
 
-(defn room
-  [visit good]
-  (max 0
-       (quot (- capacity (goods/weight (:cargo visit {})))
-             (goods/grams good 1))))
+(defn import-rate [good] (* 3 (export-rate good)))
+
+(defn import-price
+  [unit-price quantity]
+  (let [total (* unit-price quantity)]
+    (if (integer? total) total (inc (quot total 1)))))
+
+(defn price
+  [direction good quantity]
+  (case direction
+    :export (quot (* (export-rate good) quantity) 1)
+    :import (import-price (import-rate good) quantity)))
 
 (defn- visit-day? [day] (and (pos? day) (= 1 (mod day 3))))
 
@@ -42,14 +42,10 @@
               :else end))
       end)))
 
-(defn- summary [visit] (select-keys visit [:coins :cargo]))
-
 (defn- record-close
   [town visit]
   (let [town-entity (d/entity town [:town/id :town])
-        visit-record {:day (:day visit),
-                      :opening (:opening visit),
-                      :closing (summary visit)}
+        visit-record (select-keys visit [:day :imports :exports])
         visits (conj (vec (:town/caravan-visits town-entity)) visit-record)]
     (d/db-with town
                [[:db/retract (:db/id town-entity) :town/caravan]
@@ -76,6 +72,8 @@
 (defn start-dialogue
   [town resident {:keys [buyer seller good contact-ms], :as action}]
   (let [buyer (or buyer (:citizen/id resident))
+        speaker (:citizen/id resident)
+        item (str/replace (name good) "-" " ")
         id [:caravan (:db/id resident)
             (count (:citizen/caravan-conversations resident))]
         record {:db/id id,
@@ -85,27 +83,45 @@
                 :conversation/subject {:kind :caravan, :good good},
                 :conversation/participants [buyer seller],
                 :conversation/turns
-                  [{:speaker buyer,
+                  [{:speaker speaker,
                     :time-ms contact-ms,
-                    :text (str "Do you have any " (name good) " to sell?")}]}]
+                    :text (if (= buyer :caravan)
+                            (str "What would you pay for " item "?")
+                            (str "Do you have any " item " to sell?"))}]}]
     [(d/db-with town [(save-dialogue town record)])
      (assoc action :dialogue id)]))
 
+(defn- rate-text
+  [good unit-price]
+  (str unit-price
+       (if (= 1 unit-price) " coin" " coins")
+       (if (= 1 (goods/grams good)) " per gram" " per unit")))
+
 (defn- offer-text
-  [good quantity {:keys [action side coins final?]}]
+  [good quantity {:keys [action side coins final? unit-price]}]
   (case action
+    :quote (str "I pay "
+                (rate-text good unit-price)
+                ", rounded down for the whole lot.")
     :accept "Agreed."
     :reject "No deal."
-    (let [lot (case good
-                :onions (str quantity " g of onions")
-                :charcoal (str quantity
-                               (if (= 1 quantity) " unit" " units")
-                               " of charcoal"))]
+    (let [lot (str quantity
+                   (if (= 1 (goods/grams good))
+                     " g"
+                     (if (= 1 quantity) " unit" " units"))
+                   " of "
+                   (str/replace (name good) "-" " "))]
       (str (if (= side :buyer) "I'll pay " "I'm asking ")
            coins
            (if (= 1 coins) " coin" " coins")
-           " for " lot
-           "." (when final? " That's my final offer.")))))
+           " for "
+           lot
+           "."
+           (when (and unit-price (= action :offer))
+             (str " That's "
+                  (rate-text good unit-price)
+                  ", rounded up for the whole lot."))
+           (when final? " That's my final offer.")))))
 
 (defn record-turn
   [town {:keys [dialogue turns quantity good]}]
@@ -180,8 +196,6 @@
                             (:town/time-ms (d/entity town [:town/id :town])
                                            0))))
 
-(def ^:private opening {:coins 150, :cargo {:charcoal 6}})
-
 (defn sync-visit
   [town time]
   (let [root (d/entity town [:town/id :town])
@@ -200,10 +214,8 @@
                  (not= day (:day (peek (:town/caravan-visits root))))
                  (d/entity town [:place/id :market-square]))
           (d/db-with town
-                     [(update-visit town
-                                    (assoc opening
-                                      :day day
-                                      :asked #{}
-                                      :opening opening))])
+                     [(update-visit
+                        town
+                        {:day day, :asked #{}, :imports {}, :exports {}})])
           town))
       town)))

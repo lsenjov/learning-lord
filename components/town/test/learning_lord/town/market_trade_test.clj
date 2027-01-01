@@ -296,16 +296,6 @@
                                                        :buy-baseline 1
                                                        :turns [])
                                                      0))))
-              (is (= 35
-                     (:coins (trade/negotiation-turn (assoc export-order
-                                                       :bid 500
-                                                       :maximum 500
-                                                       :turns [{:side :seller,
-                                                                :coins 36}]
-                                                       :ask 36
-                                                       :minimum 36
-                                                       :sell-baseline 36)
-                                                     1))))
               (-> (settle buyer
                           seller
                           {:seller :seller,
@@ -372,7 +362,7 @@
       (is (= :rejected (:outcome (peek (trade/ledger after)))))
       (is (= (caravan/active db) (assoc (caravan/active after) :asked #{}))))
     (is (= 35 (:coins (peek (trade/ledger sold)))))
-    (is (= 115 (:coins (caravan/active sold))))
+    (is (= {:onions 3000} (:exports (caravan/active sold))))
     (is (= 1027 (:household/coins (d/entity sold [:household/id :seller]))))
     (is (= 8 (:town/treasury (d/entity sold [:town/id :town]))))))
 
@@ -462,27 +452,13 @@
     (is (= [:buyer :caravan :buyer]
            (mapv :speaker (:turns (trade-transcript done :buyer)))))))
 
-(deftest empty-stores-are-reported-only-when-the-seller-replies
-  (let [db (d/db-with (visiting-town 1)
-                      [{:place/id :seller-chest, :chest/inventory {:onions 0}}])
-        asked (trade/request-export db
-                                    (d/entity db [:citizen/id :seller])
-                                    market-time)
-        question (trade-transcript asked :seller)
-        answered (negotiate asked :seller nil)
-        answer (trade-transcript answered :seller)
-        depart #(caravan/sync-visit % (+ market-time 7200000))
-        interrupted (trade-transcript (depart asked) :seller)]
-    (is (= (:id question) (:id answer)))
-    (is (= [:caravan] (mapv :speaker (:turns question))))
-    (is (= [:caravan :seller] (mapv :speaker (:turns answer))))
-    (is (= ["Do you have any onions to sell?" "I have none to sell."]
-           (mapv :text (:turns answer))))
-    (is (< (:start-ms answer) (:time-ms (peek (:turns answer)))))
-    (is (empty? (:turns (peek (trade/ledger answered)))))
-    (is (= answer (trade-transcript (depart answered) :seller)))
-    (is (= (:turns question) (:turns interrupted)))
-    (is (= "The caravan left." (:end-reason interrupted)))))
+(deftest no-export-enquiry-without-surplus
+  (doseq [stock [{} {:onions 3000} {:sheep 10} {:logs 2}]]
+    (let [db (d/db-with (visiting-town 1)
+                        [{:place/id :seller-chest, :chest/inventory stock}])]
+      (is (nil? (trade/request-export db
+                                      (d/entity db [:citizen/id :seller])
+                                      market-time))))))
 
 (deftest caravan-bans-block-requests-without-marking-them-asked
   (let [db (-> (visiting-town 1)
@@ -491,7 +467,10 @@
         buyer (d/entity db [:citizen/id :buyer])
         seller (d/entity db [:citizen/id :seller])
         blocked-import (trade/market-decision db buyer market-time :charcoal 1)
-        blocked-export (trade/request-export db seller market-time)
+        blocked-export (trade/request-export
+                         (caravan/set-permissions db :potatoes true false)
+                         seller
+                         market-time)
         allowed (-> db
                     (caravan/set-permissions :charcoal true true)
                     (caravan/set-permissions :onions true true))
@@ -554,10 +533,11 @@
         departed (-> sold
                      (caravan/set-permissions :onions true false)
                      (caravan/sync-visit (+ market-time 7200000)))]
-    (is (= [:caravan :seller :caravan :seller]
+    (is (= [:seller :caravan :caravan :seller]
            (mapv :speaker (:turns (trade-transcript departed :seller)))))
     (let [lines (:turns (trade-transcript sold :seller))]
-      (is (str/includes? (:text (lines 1)) "39 coins for 3000 g of onions"))
+      (is (= "What would you pay for onions?" (:text (lines 0))))
+      (is (str/includes? (:text (lines 1)) "7/600 coins per gram"))
       (is (str/includes? (:text (lines 2)) "35 coins for 3000 g of onions"))
       (is (= "Agreed." (:text (lines 3)))))
     (is (nil? (:citizen/action (d/entity stopped [:citizen/id :seller]))))
@@ -568,7 +548,7 @@
     (is (= 3000
            (get-in (peek (:town/caravan-visits (d/entity departed
                                                          [:town/id :town])))
-                   [:closing :cargo :onions])))))
+                   [:exports :onions])))))
 
 (deftest tariff-is-locked-and-the-same-offer-cannot-settle-twice
   (let [db (-> (visiting-town 1)
@@ -603,7 +583,7 @@
                                         market-time)
         failed (negotiate (funds started 15) :buyer 100)
         refusal (negotiate (order-charcoal db 1) :buyer 15)
-        costly (-> (visiting-town 25)
+        costly (-> (visiting-town 36)
                    (tax/set-policy :domain :export-tariff {:rate 10})
                    (tax/set-policy :domain :revenue {:rate 25}))
         unsold (negotiate (trade/request-export costly
@@ -624,9 +604,10 @@
       (let [root (d/entity after [:town/id :town])]
         (is (zero? (:town/treasury root)))
         (is (empty? (:town/tax-carry root)))
-        (is (= 150 (:coins (caravan/active after))))))))
+        (is (empty? (:imports (caravan/active after))))
+        (is (empty? (:exports (caravan/active after))))))))
 
-(deftest lower-export-price-can-net-more-after-rounding
+(deftest seller-selects-a-smaller-lot-when-rounded-levies-make-it-worth-more
   (doseq [[cost rate carry duty] [[23 10 1/2 3] [26 1 13/20 0]]]
     (let [db (-> (visiting-town cost)
                  (tax/set-policy :domain :export-tariff {:rate rate})
@@ -645,12 +626,13 @@
                           :seller
                           nil)
           entry (peek (trade/ledger sold))]
+      (is (= 2999 (:quantity entry)))
       (is (= [34 duty 8] ((juxt :coins :tariff :revenue-tax) entry)))
       (is (= (+ 1000 cost)
              (:household/coins (d/entity sold [:household/id :seller])))))))
 
 (deftest refused-exports-below-cost-count-toward-clearance
-  (let [db (-> (visiting-town 25)
+  (let [db (-> (visiting-town 36)
                (tax/set-policy :domain :export-tariff {:rate 25})
                (tax/set-policy :domain :revenue {:rate 25}))
         refused (negotiate (trade/request-export
@@ -663,7 +645,7 @@
         memory (first (:memory/_citizen seller))]
     (is (= :rejected (:memory/outcome memory)))
     (is (= 19 (get-in memory [:memory/last-bid :net])))
-    (is (= 25 (:memory/minimum-net memory)))
+    (is (= 36 (:memory/minimum-net memory)))
     (is (= #{1} (second (#'experience/refusal-days [nil #{}] memory))))))
 
 (deftest export-duty-and-revenue-tax-are-separate-ledger-receipts
@@ -683,35 +665,211 @@
     (is (= 1024 (:household/coins (d/entity sold [:household/id :seller]))))
     (is (= 11 (:town/treasury (d/entity sold [:town/id :town]))))))
 
-(deftest caravan-never-overcommits
+(defn- export
+  [db]
+  (trade/request-export db (d/entity db [:citizen/id :seller]) market-time))
+
+(defn- hear-export-rate
+  [db]
+  (let [seller (d/entity db [:citizen/id :seller])
+        action (:citizen/action seller)]
+    (first (trade/caravan-step db
+                               seller
+                               action
+                               market-time
+                               (:next-turn action)
+                               nil))))
+
+(deftest caravan-trades-each-surplus-once-with-one-resident-at-a-time
   (let [db (visiting-town 1)
-        visit (caravan/active db)
-        change #(d/db-with db [(caravan/update-visit db (merge visit %))])
-        ask #(trade/request-export %
-                                   (d/entity % [:citizen/id :seller])
-                                   market-time)
-        buy #(trade/market-decision %
-                                    (d/entity % [:citizen/id :buyer])
-                                    market-time
-                                    :charcoal
-                                    1)
-        started (ask db)
-        deal #(get-in (d/entity (ask %) [:citizen/id :seller])
-                      [:citizen/action :quantity])]
-    (is (nil? (buy started)))
-    (is (nil? (ask (negotiate started :seller nil))))
-    (is (nil? (ask (change {:coins 0}))))
-    (is (nil? (ask (change {:cargo {:charcoal 6, :onions 12000}}))))
-    (is (= 1000 (deal (change {:cargo {:charcoal 6, :onions 11000}}))))
-    (is (= 1028 (deal (change {:coins 11}))))
-    (is (= 0
-           (deal (d/db-with db
+        started (export db)
+        sold (negotiate started :seller nil)
+        second-sale (negotiate (export sold) :seller nil)]
+    (is (nil? (trade/market-decision started
+                                     (d/entity started [:citizen/id :buyer])
+                                     market-time
+                                     :charcoal
+                                     1)))
+    (is (= {:onions 3000, :potatoes 33900}
+           (:exports (caravan/active second-sale))))
+    (is (nil? (export second-sale)))))
+
+(deftest exports-have-no-caravan-budget-or-capacity-limit
+  (let [db (d/db-with (visiting-town 1)
+                      [{:place/id :seller-chest,
+                        :chest/inventory {:flax 60000},
+                        :chest/costs {:flax 300}}])
+        sold (negotiate (export db) :seller nil)
+        entry (peek (trade/ledger sold))]
+    (is (= [:flax 60000 4200] ((juxt :good :quantity :coins) entry)))
+    (is (= 5200 (:household/coins (d/entity sold [:household/id :seller]))))
+    (is (= {:flax 60000} (:exports (caravan/active sold))))))
+
+(deftest imports-are-limited-by-the-resident
+  (let [db (visiting-town 1)
+        bought (negotiate (order-charcoal db 60) :buyer 1000)
+        entry (peek (trade/ledger bought))]
+    (is (= [50 750 false] ((juxt :quantity :coins :sold-out?) entry)))
+    (is (= {:charcoal 50} (:imports (caravan/active bought))))
+    (is (nil? (trade/market-decision db
+                                     (d/entity db [:citizen/id :buyer])
+                                     market-time
+                                     :sheep
+                                     1)))))
+
+(deftest market-compares-firsthand-prices-including-duty
+  (let [db (tax/set-policy (visiting-town 1) :domain :import-tariff {:rate 10})
+        order (fn [db]
+                (trade/market-decision db
+                                       (d/entity db [:citizen/id :buyer])
+                                       market-time
+                                       :flax
+                                       100))
+        bought (negotiate (d/db-with db
+                                     [{:citizen/id :buyer,
+                                       :citizen/action (order db)}])
+                          :buyer
+                          100)
+        buyer (d/entity bought [:citizen/id :buyer])
+        market (fn [local]
+                 (d/db-with bought
                             [{:place/id :seller-chest,
-                              :chest/inventory {:onions 3000}}]))))
-    (let [empty-hold (change {:cargo {}})
-          after (negotiate (d/db-with empty-hold
-                                      [{:citizen/id :buyer,
-                                        :citizen/action (buy empty-hold)}])
-                           :buyer
-                           100)]
-      (is (= :out-of-stock (:outcome (peek (trade/ledger after))))))))
+                              :chest/inventory {:flax 100}}
+                             {:citizen/id :buyer,
+                              :citizen/trade-memory
+                                (assoc-in (:citizen/trade-memory buyer)
+                                  [:quotes [:seller :flax]]
+                                  local)}]))]
+    (is (= 23/100 (trade/remembered-quote buyer :caravan :flax)))
+    (is (= :seller (:seller (order (market 22/100)))))
+    (is (= :seller (:seller (order (market 23/100)))))
+    (is (= :caravan (:seller (order (market 24/100)))))
+    (let [db (market 1/4)]
+      (is (= :seller
+             (:seller (trade/market-decision db
+                                             (d/entity db [:citizen/id :buyer])
+                                             market-time
+                                             :flax
+                                             10)))))))
+
+(deftest import-estimates-use-the-quoted-rate-for-the-lot-that-fits
+  (let [db (tax/set-policy (visiting-town 1) :domain :import-tariff {:rate 10})
+        choose (fn [db n]
+                 (trade/market-decision db
+                                        (d/entity db [:citizen/id :buyer])
+                                        market-time
+                                        :flax
+                                        n))
+        bought (negotiate (d/db-with db
+                                     [{:citizen/id :buyer,
+                                       :citizen/action (choose db 1)}])
+                          :buyer
+                          100)
+        buyer (d/entity bought [:citizen/id :buyer])
+        sellers (d/db-with bought
+                           [{:place/id :seller-chest,
+                             :chest/inventory {:flax 100}}
+                            {:citizen/id :buyer,
+                             :citizen/trade-memory
+                               (assoc-in (:citizen/trade-memory buyer)
+                                 [:quotes [:seller :flax]]
+                                 1/4)}])
+        full (d/db-with sellers
+                        [{:citizen/id :buyer,
+                          :citizen/inventory {:flax 24990}}])]
+    (is (= 1 (trade/remembered-quote buyer :caravan :flax)))
+    (is (= :caravan (:seller (choose sellers 100))))
+    (is (= :seller (:seller (choose full 100))))))
+
+(deftest export-clearance-leaves-four-hours-of-stock
+  (let [db (d/db-with (visiting-town 1)
+                      [{:place/id :seller-chest,
+                        :chest/inventory {:flax 4000},
+                        :chest/costs {:flax 320}}])
+        sell #(negotiate (export db) :seller nil)]
+    (is (= :rejected (:outcome (peek (trade/ledger (sell))))))
+    (with-redefs [experience/clearance-discount (constantly 1/5)]
+      (let [sold (sell)
+            entry (peek (trade/ledger sold))]
+        (is (:clearance? entry))
+        (is (= 2857 (:quantity entry)))
+        (is (= 1143
+               (get-in (d/entity sold [:place/id :seller-chest])
+                       [:chest/inventory :flax])))))))
+
+(deftest an-export-needs-a-positive-net-price-and-live-stock
+  (let [db (visiting-town 0)
+        sell #(negotiate % :seller nil)
+        taxed (tax/set-policy db :domain :export-tariff {:rate 100})
+        depleted (d/db-with (hear-export-rate (export db))
+                            [{:place/id :seller-chest, :chest/inventory {}}])]
+    (is (= :rejected (:outcome (peek (trade/ledger (sell (export taxed)))))))
+    (is (= :unavailable-at-settlement
+           (:outcome (peek (trade/ledger (sell depleted))))))))
+
+(deftest quote-precedes-selection-of-the-largest-affordable-chest
+  (let [db (d/db-with (visiting-town 1)
+                      [{:place/id :seller-chest,
+                        :chest/inventory {:flax 6000},
+                        :chest/costs {:flax 600}}
+                       {:place/id :other-chest,
+                        :place/kind :chest,
+                        :fixture/home :seller-home,
+                        :chest/inventory {:flax 3000},
+                        :chest/costs {:flax 120}}])
+        asked (export db)
+        quoted (hear-export-rate asked)
+        pending #(get (d/entity % [:citizen/id :seller]) :citizen/action)
+        sold (negotiate quoted :seller nil)]
+    (is (zero? (:quantity (pending asked))))
+    (is (nil? (:chest (pending asked))))
+    (is (= 7/100 (get-in (pending quoted) [:turns 0 :unit-price])))
+    (is (= 3000 (:quantity (pending quoted))))
+    (is (= :other-chest (:chest (pending quoted))))
+    (is (= {:flax 3000} (:exports (caravan/active sold))))
+    (is (= {:flax 6000}
+           (:chest/inventory (d/entity sold [:place/id :seller-chest]))))))
+
+(deftest reload-cancels-old-quotes-with-missing-limits
+  (let [db (visiting-town 1)]
+    (doseq [[started id limit]
+              [[(hear-export-rate (export db)) :seller :minimum-net]
+               [(next-import-turn (order-charcoal db 1)) :buyer :budget]]]
+      (let [resident (d/entity started [:citizen/id id])
+            old (d/db-with started
+                           [{:db/id (:db/id resident),
+                             :citizen/action (dissoc (:citizen/action resident)
+                                               limit)}])
+            after (negotiate old id 1000)]
+        (is (= :cancelled (:outcome (peek (trade/ledger after)))))
+        (is (empty? (trade/negotiating after)))
+        (is (= (caravan/active started) (caravan/active after)))))))
+
+(deftest reload-cancels-seller-first-exports-even-with-a-net-floor
+  (let [db (tax/set-policy (visiting-town 1) :domain :export-tariff {:rate 10})
+        started (hear-export-rate (export db))
+        seller (d/entity started [:citizen/id :seller])
+        old (assoc (:citizen/action seller)
+              :turns [{:action :offer, :side :seller, :coins 39}])
+        after (negotiate (d/db-with started
+                                    [{:db/id (:db/id seller),
+                                      :citizen/action old}])
+                         :seller
+                         nil)]
+    (is (:minimum-net old))
+    (is (= :cancelled (:outcome (peek (trade/ledger after)))))
+    (is (empty? (:exports (caravan/active after))))))
+
+(deftest a-full-levy-rules-out-all-export-lots
+  (let [db (d/db-with (visiting-town 1)
+                      [{:place/id :seller-chest,
+                        :chest/inventory {:flax 60000},
+                        :chest/costs {:flax 300}}])]
+    (doseq [levy [:revenue :export-tariff]]
+      (with-redefs [trade/largest-export
+                      (fn [& _] (throw (ex-info "Unnecessary lot search" {})))]
+        (let [after (negotiate (export
+                                 (tax/set-policy db :domain levy {:rate 100}))
+                               :seller
+                               nil)]
+          (is (= :rejected (:outcome (peek (trade/ledger after))))))))))

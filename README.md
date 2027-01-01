@@ -12,7 +12,7 @@ In **Estate**, choose **Designate warehouse** to assign one finished room that i
 
 Use **Estate staff** to request a hire and set priorities for hiring and refilling the estate jug. The lord starts with both duties. Recruiters read requests at the estate and need a sighting or a remembered location to approach a candidate. They negotiate one shift for the next day from 8 am to noon. The estate pays the agreed wage to the worker’s household when they agree. Workers read duty changes at the estate. Personal needs and prior commitments take precedence.
 
-A wagon beside Market Square marks a visiting caravan. Read live and past enquiries and negotiations in the citizen’s **Conversations** tab.
+A wagon beside Market Square marks a visiting caravan. It visits every third morning from day 1 and trades all market goods except livestock. It buys at half reference value rounded down and sells at one and a half times reference value rounded up, calculated for the whole lot before tariffs. Its stock, funds and carrying capacity are unlimited. Representatives give local buyers the first opportunity before offering surplus. Shoppers compare remembered quotes including import duty and favour local sellers on ties. Read live and past enquiries and negotiations in the citizen’s **Conversations** tab.
 
 Use **Caravan trade** to allow or block citizen imports and exports for each good. Both start open. A ban immediately ends affected negotiations at the square. Local and estate trade are exempt.
 

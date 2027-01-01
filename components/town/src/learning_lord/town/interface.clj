@@ -104,6 +104,7 @@
      :history history}))
 
 (def market-goods inspection/market-goods)
+(def caravan-goods (filterv caravan/trade-goods market-goods))
 (defn caravan-position
   [town]
   (when (caravan/active town)

@@ -3,7 +3,7 @@
             [datascript.core :as d]
             [learning-lord.town.calendar :as calendar]
             [learning-lord.town.caravan :as caravan]
-            [learning-lord.town.goods :as goods]))
+            [learning-lord.town.pricing :as pricing]))
 
 (defn- fixture
   []
@@ -26,13 +26,9 @@
         opened (caravan/sync-visit town open-time)
         visit (caravan/active opened)
         closed (caravan/sync-visit opened (day-time 1 10))]
-    (is (= {:day 1, :coins 150, :cargo {:charcoal 6}, :asked #{}}
-           (select-keys visit [:day :coins :cargo :asked])))
-    (is (= {:coins 150, :cargo {:charcoal 6}} (:opening visit)))
+    (is (= {:day 1, :imports {}, :exports {}, :asked #{}} visit))
     (is (nil? (caravan/active closed)))
-    (is (= [{:day 1,
-             :opening {:coins 150, :cargo {:charcoal 6}},
-             :closing {:coins 150, :cargo {:charcoal 6}}}]
+    (is (= [{:day 1, :imports {}, :exports {}}]
            (:town/caravan-visits (d/entity closed [:town/id :town]))))
     (is (nil? (:citizen/action (d/entity closed [:citizen/id :buyer]))))
     (is (nil? (:citizen/action (d/entity closed [:citizen/id :seller]))))
@@ -43,15 +39,17 @@
            (:day (caravan/active (caravan/sync-visit town (day-time 4 8))))))))
 
 (deftest caravan-prices-round-the-whole-lot
-  (is (= 35 (caravan/limit-price :onions 3000)))
-  (is (= 11 (caravan/limit-price :onions 1000)))
-  (is (= 15 (caravan/limit-price :charcoal 1)))
-  (is (= 0 (caravan/limit-price :onions 1/100000)))
-  (is (= 0 (caravan/limit-price :unknown 10))))
+  (is (= 35 (caravan/price :export :onions 3000)))
+  (is (= 11 (caravan/price :export :onions 1000)))
+  (is (= 15 (caravan/price :import :charcoal 1)))
+  (is (= 0 (caravan/price :export :onions 1/100000)))
+  (is (= 105 (caravan/price :import :onions 3000)))
+  (is (= 92 (caravan/price :import :cloth 1)))
+  (is (= 5 (caravan/price :export :charcoal 1)))
+  (is (= (disj (set (keys pricing/starting-prices)) :sheep)
+         caravan/trade-goods)))
 
-(deftest caravan-cargo-room-and-deadline-respect-capacity-and-hours
-  (is (= (- 15000 (* 6 (goods/grams :charcoal 1)))
-         (caravan/room {:cargo {:charcoal 6}} :onions)))
+(deftest caravan-deadline-respects-hours
   (is (= (day-time 1 8) (caravan/deadline (day-time 1 7) (day-time 1 12))))
   (is (= (day-time 1 10) (caravan/deadline (day-time 1 9) (day-time 1 12))))
   (is (= (day-time 1 12) (caravan/deadline (day-time 1 10) (day-time 1 12))))

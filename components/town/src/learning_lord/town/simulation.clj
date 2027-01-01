@@ -1105,7 +1105,8 @@
                                           :citizen/action (dissoc choice
                                                             :questions)}) time]
                     (market/representative? town citizen time)
-                      [(or (trade/request-export town citizen time)
+                      [(or (when complete-ms
+                             (trade/request-export town citizen time))
                            (update-citizen town
                                            citizen
                                            {:citizen/activity :at-market,

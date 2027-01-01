@@ -160,7 +160,7 @@
 
 (defn caravan-permissions!
   [frame state]
-  (let [goods town/market-goods
+  (let [goods town/caravan-goods
         choice (JComboBox. (to-array (map display-name goods)))]
     (when (confirm frame "Citizen caravan trade" (form [["Good" choice]]))
       (let [good (goods (.getSelectedIndex choice))
