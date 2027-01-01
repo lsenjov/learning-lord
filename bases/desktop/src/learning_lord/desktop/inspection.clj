@@ -1,12 +1,18 @@
 (ns learning-lord.desktop.inspection
   (:require [clojure.string :as str]
+            [learning-lord.desktop.production-chain :as chain]
             [learning-lord.desktop.theme :as theme]
             [learning-lord.town.interface :as town])
   (:import
     (java.awt BorderLayout Color Dimension FlowLayout Graphics2D RenderingHints)
     (java.util.concurrent ExecutionException)
-    (javax.swing ButtonGroup JOptionPane JPanel JToggleButton SwingWorker)
-    (javax.swing.event ListSelectionListener)
+    (javax.swing ButtonGroup
+                 JOptionPane
+                 JPanel
+                 JTabbedPane
+                 JToggleButton
+                 SwingWorker)
+    (javax.swing.event ChangeListener ListSelectionListener)
     (javax.swing.table DefaultTableCellRenderer)))
 
 (defn- label [id] (str/capitalize (str/replace (name id) "-" " ")))
@@ -27,8 +33,8 @@
    [:cancelled "Cancelled"]])
 
 (def ^:private range-color (Color. 48 92 101))
-(def ^:private average-color (Color. 151 57 32))
-(def ^:private available-color (Color. 101 123 72))
+(def ^:private average-color theme/unfulfilled-color)
+(def ^:private available-color theme/available-color)
 (def ^:private sold-color range-color)
 (def ^:private unfulfilled-color average-color)
 (def ^:private plot-left 84)
@@ -304,7 +310,7 @@
                 (.add (theme/scroll trades) BorderLayout/CENTER)
                 (.setPreferredSize (Dimension. 760 184)))
         panel (doto (JPanel. (BorderLayout. 0 4))
-                (.setOpaque false)
+                (.setBackground theme/paper)
                 (.add title BorderLayout/NORTH)
                 (.add chart BorderLayout/CENTER))]
     (.setPreferredWidth (.getColumn (.getColumnModel reasons) 0) 225)
@@ -334,6 +340,13 @@
         table (theme/table ["Good" "Price trend" "Avg. price" "Sold" "Available"
                             "Unfulfilled" "Failed"])
         detail (market-detail (volatile! []))
+        production (chain/panel)
+        tabs (doto (JTabbedPane.)
+               (.setFont (theme/font 16))
+               (.setBackground theme/paper)
+               (.setForeground theme/ink)
+               (.addTab "Market history" (:panel detail))
+               (.addTab "Production chain" (:panel production)))
         controls (doto (JPanel. (FlowLayout. FlowLayout/LEFT 4 0))
                    (.setOpaque false))
         bottom (doto (JPanel. (BorderLayout. 0 4))
@@ -346,7 +359,7 @@
                  (.add (doto (theme/scroll table)
                          (.setPreferredSize (Dimension. 691 340)))
                        BorderLayout/WEST)
-                 (.add (:panel detail) BorderLayout/CENTER))
+                 (.add tabs BorderLayout/CENTER))
         panel (doto (JPanel. (BorderLayout. 0 8))
                 (.setBackground theme/paper)
                 (.add controls BorderLayout/NORTH)
@@ -354,7 +367,9 @@
                 (.add bottom BorderLayout/SOUTH))
         show (fn []
                (when-let [row (get @rows (.getSelectedRow table))]
-                 ((:show detail) row (get-in @summary [:recent (:good row)]))))
+                 (if (zero? (.getSelectedIndex tabs))
+                   ((:show detail) row (get-in @summary [:recent (:good row)]))
+                   ((:show production) (:good row) (:current @summary)))))
         refresh
           (fn []
             (let [market (vswap! summary #(town/refresh-market @current-town %))
@@ -368,6 +383,13 @@
                   (theme/rows! table (mapv overview-row @rows))
                   (.setRowSelectionInterval table index index)))))
         group (ButtonGroup.)]
+    (.addChangeListener tabs
+                        (reify
+                          ChangeListener
+                            (stateChanged [_ _]
+                              (.setVisible bottom
+                                           (zero? (.getSelectedIndex tabs)))
+                              (show))))
     (doseq [n [7 30 90]]
       (let [button (theme/control (JToggleButton. (str n " days") (= n 7))
                                   #(do (vreset! period n) (refresh)))]

@@ -5,12 +5,26 @@
             [learning-lord.town.files :as files]
             [learning-lord.town.learning :as learning]
             [learning-lord.town.market-volumes :as volumes]
+            [learning-lord.town.production :as production]
             [learning-lord.town.pricing :as pricing]
             [learning-lord.town.simulation :as sim])
   (:import (java.nio.file Files StandardCopyOption)
            (java.nio.file.attribute FileAttribute)))
 
 (def market-goods (vec (sort (keys pricing/starting-prices))))
+
+(defn production-inputs
+  "Return distinct consumed input sets for methods that produce a good."
+  [good]
+  (second (reduce (fn [[seen methods] method]
+                    (let [inputs (vec (sort (keys (:inputs (production/recipes
+                                                             method)))))]
+                      (if (contains? seen inputs)
+                        [seen methods]
+                        [(conj seen inputs)
+                         (conj methods {:method method, :inputs inputs})])))
+            [#{} []]
+            (get production/methods-by-good good))))
 
 (def ^:private empty-day {:units 0, :coins 0, :failures {}})
 

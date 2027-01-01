@@ -14,6 +14,8 @@
 (def russet (Color. 0x883F28))
 (def gold (Color. 0xD6AE6C))
 (def rule (Color. 0xCBAE81))
+(def available-color (Color. 101 123 72))
+(def unfulfilled-color (Color. 151 57 32))
 (defn amount
   [value]
   (let [symbols (java.text.DecimalFormatSymbols/getInstance

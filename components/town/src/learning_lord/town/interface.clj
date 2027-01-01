@@ -114,6 +114,7 @@
 (def market-days inspection/market-days)
 (def completed-days inspection/completed-days)
 (def dump-town! inspection/dump-town!)
+(def production-inputs inspection/production-inputs)
 
 (def plots land/grants)
 (def grant land/grant)

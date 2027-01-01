@@ -40,7 +40,11 @@ A household can counter once, starting from the baseline project value and addin
 
 Furniture sits on a half-meter grid with a meter of walking clearance. If an indoor object will not fit, Thomas can add an adjoining room or build a separate building nearby. Residents use doors to move between rooms and outdoors. The household still needs the original object after the extra space is ready.
 
-Open **Market** to compare goods over 7, 30 or 90 completed days plus today. The overview shows sales for the selected period alongside current available stock and unfulfilled orders. Select a good to see daily prices and quantities, failed attempts by reason and the five most recent sales in that period. Available stock appears above zero. Below zero, each day’s sales are stacked with the units still owed on active orders. Goods set aside for collection count as sold. Stock and unfulfilled orders are measured at midnight for completed days and live for today. Empty price slots mean no sales. **Dump town** overwrites `town-dump.edn` at the repository root with the current database, including citizen memories and the trade ledger.
+Open **Market** to compare goods over 7, 30 or 90 completed days plus today. The overview shows sales for the selected period alongside current available stock and unfulfilled orders. Select a good to see daily prices and quantities, failed attempts by reason and the five most recent sales in that period. Available stock appears above zero. Below zero, each day’s sales are stacked with the units still owed on active orders. Goods set aside for collection count as sold. Stock and unfulfilled orders are measured at midnight for completed days and live for today. Empty price slots mean no sales.
+
+Select **Production chain** to trace a good back to its ingredients. Arrows point to inputs, and OR marks alternative ways to produce a good. Each traded good shows live available stock in green and unfulfilled orders in red, regardless of the history period.
+
+**Dump town** overwrites `town-dump.edn` at the repository root with the current database, including citizen memories and the trade ledger.
 
 Use **Pause**, **1×**, **5×** or **10×** above the map to control playback. FF advances a second at a time. FFF batches one-second steps for about 10 milliseconds. Both run on a separate simulation thread.
 
