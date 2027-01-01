@@ -385,6 +385,96 @@
     (is (zero? (advance/expected checked (resident checked :edith) :cloth)))
     (is (= [12 0 181] ((juxt :fulfilled :collected :paid) (order checked))))))
 
+(deftest idle-checks-retry-unreachable-orders-after-a-day
+  (let [db (advance/accept (sim/initial-town)
+                           (assoc terms :deadline-ms (* 2 calendar/day-ms))
+                           0)
+        at (* 4 3600000)
+        task (advance/idle-check db (resident db :edith) at)
+        blocked (d/db-with db [[:db/retractEntity (:db/id (chest db))]])
+        [checked _]
+          (advance/visit blocked (resident blocked :edith) task at (inc at) nil)
+        retry #(advance/idle-check checked (resident checked :edith) %)
+        tomorrow (+ at calendar/day-ms)]
+    (is (nil? (retry (dec tomorrow))))
+    (is (= task (retry tomorrow)))))
+
+(deftest proximity-does-not-reveal-a-delivery
+  (let [db (-> (sim/initial-town)
+               (advance/accept terms 0)
+               (at-chest :alice {:citizen/inventory {:cloth 3}})
+               (fulfil {})
+               (at-chest :edith {}))
+        id (:id (order db))
+        known (advance/observe db id 3600000)
+        collect #(advance/collection %1 (resident %1 :edith) %2)]
+    (is (nil? (collect db 3600000)))
+    (is (= id (:order (collect known 3600000))))
+    (is (= id (:order (collect db (:deadline-ms terms)))))))
+
+(deftest idle-checks-wait-four-hours-after-acceptance-or-observation
+  (let [db (-> (sim/initial-town)
+               (advance/accept terms 0)
+               (at-chest :edith {}))
+        wait (* 4 3600000)
+        check #(advance/idle-check %1 (resident %1 :edith) %2)
+        task (check db wait)
+        id (:id (order db))
+        [empty-visit]
+          (advance/visit db (resident db :edith) task wait (inc wait) nil)
+        supplied (-> db
+                     (at-chest :alice {:citizen/inventory {:cloth 3}})
+                     (fulfil {}))
+        [partial] (advance/visit supplied
+                                 (resident supplied :edith)
+                                 task
+                                 wait
+                                 (inc wait)
+                                 nil)]
+    (is (nil? (check db (dec wait))))
+    (is (= id (:order task)))
+    (is (= task (check supplied wait)))
+    (is (= 3 (:collected (order partial))))
+    (doseq [checked [empty-visit partial (advance/observe db id wait)]]
+      (is (nil? (check checked (dec (* 2 wait)))))
+      (is (= id (:order (check checked (* 2 wait))))))))
+
+(deftest a-final-report-on-the-way-only-ends-an-empty-trip
+  (let [db (advance/accept (sim/initial-town) terms 0)
+        time (:deadline-ms terms)
+        task (advance/idle-check db (resident db :edith) (dec time))
+        walking (d/db-with db [{:citizen/id :edith, :citizen/action task}])
+        resume (fn [town]
+                 (let [heard (-> town
+                                 (advance/expire time)
+                                 (advance/observe (:order task) time))]
+                   (advance/visit heard
+                                  (resident heard :edith)
+                                  task
+                                  time
+                                  (inc time)
+                                  (fn [b _ _ _ end] [b end]))))
+        [stopped at] (resume walking)
+        [continuing until] (resume
+                             (advance/settle walking (:order task) 1 1000))]
+    (is (nil? (:citizen/action (resident stopped :edith))))
+    (is (= time at))
+    (is (= task (:citizen/action (resident continuing :edith))))
+    (is (= (inc time) until))))
+
+(deftest idle-checks-prefer-the-earliest-eligible-deadline
+  (let [db (-> (sim/initial-town)
+               (advance/accept (update terms :deadline-ms inc) 0)
+               (advance/accept terms 0)
+               (advance/accept terms 0))
+        [later first-due second-due] (sort-by :id (advance/orders db))
+        check #(:order (advance/idle-check % (resident % :edith) (* 4 3600000)))
+        checked (advance/observe db (:id first-due) 3600000)]
+    (is (= (:id first-due) (check db)))
+    (is (= (:id second-due) (check checked)))
+    (is (= (:id later)
+           (check (advance/observe checked (:id second-due) 3600000))))))
+
 (deftest acceptance-checks-room-across-housemates
   (let [db (advance/accept (sim/initial-town)
                            (assoc terms

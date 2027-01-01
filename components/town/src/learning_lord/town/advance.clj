@@ -7,7 +7,6 @@
             [learning-lord.town.goods :as goods]
             [learning-lord.town.food :as food]
             [learning-lord.town.household :as home]
-            [learning-lord.town.navigation :as navigation]
             [learning-lord.town.production :as production]
             [learning-lord.town.report :as report]
             [learning-lord.town.tax :as tax]))
@@ -118,13 +117,17 @@
             (home/record-payment customer (- coins))))
       town)))
 
+(defn- collection-complete?
+  [{:keys [final? collected seen]}]
+  (and final? (= collected seen)))
+
 (defn- revise
   [town {:keys [id status], :as o}]
   (d/db-with town
              (cond-> [[:db/add id :advance/order (dissoc o :id)]]
                (not= status :active) (conj [:db/retract id :advance/due])
-               (and (:final? o) (= (:collected o) (:seen o)))
-                 (conj [:db/retract id :advance/waiting]))))
+               (collection-complete? o) (conj [:db/retract id
+                                               :advance/waiting]))))
 
 (defn portion [{:keys [coins quantity]} n] (quot (*' coins n) quantity))
 
@@ -355,7 +358,8 @@
         fixture (d/entity town [:place/id (:chest o)])
         approach (home/collection-position town buyer fixture)
         clear #(d/db-with town [[:db/retract (:db/id buyer) :citizen/action]])]
-    (cond (not= (:buyer o) (:citizen/id buyer)) [(clear) time]
+    (cond (or (not= (:buyer o) (:citizen/id buyer)) (collection-complete? o))
+            [(clear) time]
           (or (nil? approach)
               (and (= :sheep (:good o)) (nil? (home/home-point town buyer))))
             [(revise (clear)
@@ -367,23 +371,18 @@
               [(pickup db buyer fixture (order db id)) time])
           :else (move-towards town buyer approach time end))))
 
-(defn collection
-  [town buyer time]
+(defn- select-visit
+  [town buyer time idle?]
   (some (fn [{:keys [id good seen collected checked-ms accepted-ms deadline-ms
                      position final? unreachable?]}]
           (let [due? (and (not final?) (>= time deadline-ms))
-                near? (and position
-                           (< (navigation/distance position
-                                                   (:citizen/position buyer))
-                              12))
-                retry? (or (not unreachable?)
-                           (>= (- time checked-ms) calendar/day-ms))
-                check? (and near?
-                            (not final?)
-                            (>= (- time (or checked-ms accepted-ms)) 3600000))]
-            (when
-              (and retry?
-                   (or due? (> seen collected) check? (and unreachable? near?)))
+                known? (> seen collected)
+                elapsed (- time (or checked-ms accepted-ms))
+                retry? (or (not unreachable?) (>= elapsed calendar/day-ms))]
+            (when (and retry?
+                       (if idle?
+                         (and (not final?) (>= elapsed (* 4 3600000)))
+                         (or due? known?)))
               (if (or due? (pos? (goods/pack-space buyer good)))
                 {:kind :check-order,
                  :activity :collecting,
@@ -392,3 +391,7 @@
                  :position position}
                 (home/unload town buyer)))))
         (sort-by (juxt :deadline-ms :id) (pending town buyer))))
+
+(defn collection [town buyer time] (select-visit town buyer time false))
+
+(defn idle-check [town buyer time] (select-visit town buyer time true))

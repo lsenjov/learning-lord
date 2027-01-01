@@ -559,11 +559,16 @@
         home-memory (get discovered-places home)
         managed? (household/managed? town citizen)
         provision? (provisioning? town citizen time)
+        can-collect? (and (:citizen/household citizen)
+                          (not provision?)
+                          (not (urgent? town citizen time)))
         farm (delay (when (:citizen/household citizen)
                       (farm-job town citizen time false)))
+        check (delay (when can-collect? (advance/idle-check town citizen time)))
         fallback (fn []
                    (or (when-let [job @farm] [(:activity job) job])
                        (duty town citizen time :low)
+                       (when-let [job @check] [(:activity job) job])
                        (spare-time town citizen home-memory time)))]
     (or
       (when sleep-due?
@@ -612,59 +617,60 @@
         (when-let [delivery (household/unload-food town citizen)]
           [(:activity delivery) delivery]))
       (if (:citizen/household citizen)
-        (or
-          (when-let [task (when-not (or (urgent? town citizen time) provision?)
-                            (advance/collection town citizen time))]
-            [(:activity task) task])
-          (market-choice town citizen time)
-          (when provision?
-            (if-let [job (farm-job town citizen time true)]
-              [(:activity job) job]
-              (when (farming-only? town)
-                (forage-decision town citizen position))))
-          (when-let [job (when-not provision?
-                           (or (when-not (farming-only? town)
-                                 (or
-                                   (repairs/decision town citizen time)
-                                   (economy/clothing-action town citizen time)))
-                               (planning/work town citizen time)
-                               (construction/decision town citizen)))]
-            [(:activity job) job])
-          (when-let [{:keys [activity questions], :as choice}
-                       (when-not (farming-only? town)
-                         (economy/decision town
-                                           citizen
-                                           time
-                                           provision?
-                                           (when-not provision? @farm)))]
-            (let [action (dissoc choice :questions)]
-              (conj
-                (or (when (and (not provision?)
-                               (#{:explore-forest :explore-commerce} activity))
-                      (when-let [job @farm] [(:activity job) job]))
-                    (case activity
-                      :forage (or (forage-decision town citizen position)
-                                  (fallback))
-                      :explore-forest
-                        (if-let [target
-                                   (exploration/target town citizen position)]
-                          [:exploring (assoc target :purpose :work-travel)]
-                          (fallback))
-                      :explore-commerce
-                        (or (when-let [target (exploration/target town
-                                                                  citizen
-                                                                  position)]
-                              [:exploring
-                               (assoc target
-                                 :purpose (:purpose action)
-                                 :looking-for (mapv :good questions))])
-                            (when (= :forage (:fallback action))
-                              (forage-decision town citizen position))
+        (or (when-let [task (when can-collect?
+                              (advance/collection town citizen time))]
+              [(:activity task) task])
+            (market-choice town citizen time)
+            (when provision?
+              (if-let [job (farm-job town citizen time true)]
+                [(:activity job) job]
+                (when (farming-only? town)
+                  (forage-decision town citizen position))))
+            (when-let [job (when-not provision?
+                             (or (when-not (farming-only? town)
+                                   (or (repairs/decision town citizen time)
+                                       (economy/clothing-action town
+                                                                citizen
+                                                                time)))
+                                 (planning/work town citizen time)
+                                 (construction/decision town citizen)))]
+              [(:activity job) job])
+            (when-let [{:keys [activity questions], :as choice}
+                         (when-not (farming-only? town)
+                           (economy/decision town
+                                             citizen
+                                             time
+                                             provision?
+                                             (when-not provision? @farm)))]
+              (let [action (dissoc choice :questions)]
+                (conj
+                  (or (when (and (not provision?)
+                                 (#{:explore-forest :explore-commerce} activity)
+                                 (or @farm @check))
+                        (fallback))
+                      (case activity
+                        :forage (or (forage-decision town citizen position)
+                                    (fallback))
+                        :explore-forest
+                          (if-let [target
+                                     (exploration/target town citizen position)]
+                            [:exploring (assoc target :purpose :work-travel)]
                             (fallback))
-                      (if (and managed? provision? (= :trade (:kind action)))
-                        [:shopping-for-home action]
-                        [activity action])))
-                questions))))
+                        :explore-commerce
+                          (or (when-let [target (exploration/target town
+                                                                    citizen
+                                                                    position)]
+                                [:exploring
+                                 (assoc target
+                                   :purpose (:purpose action)
+                                   :looking-for (mapv :good questions))])
+                              (when (= :forage (:fallback action))
+                                (forage-decision town citizen position))
+                              (fallback))
+                        (if (and managed? provision? (= :trade (:kind action)))
+                          [:shopping-for-home action]
+                          [activity action])))
+                  questions))))
         (when (< (food/carried-kcal (:citizen/inventory citizen {}))
                  food/provision-kcal)
           (forage-decision town citizen position)))
