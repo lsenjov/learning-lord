@@ -26,11 +26,11 @@
                      :let [plan (:memory/commitment memory)]
                      :when (< time (:commitment/deadline-ms plan))]
                  (:commitment/spec plan))
-        promises (into {}
-                       (for [{:keys [goal target]} active
-                             :when (production/recipes goal)]
-                         [goal
-                          (if (= goal :bowl) (- target installed) target)]))
+        promises
+          (into {}
+                (for [{:keys [goal target task]} active
+                      :when (or (= :material task) (production/recipes goal))]
+                  [goal (if (= goal :bowl) (- target installed) target)]))
         order (when (knowledge/known? citizen :carpentry)
                 (construction/assigned-order town citizen))
         materials (if order (construction/required-materials town order) {})

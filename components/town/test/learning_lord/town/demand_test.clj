@@ -41,20 +41,21 @@
     (let [hungry (d/db-with db [{:citizen/id :joan, :citizen/inventory {}}])]
       (is (= 4800 (household/food-needed hungry (person hungry :joan)))))))
 
-(deftest a-material-errand-still-needs-potatoes-when-food-is-plentiful
+(deftest material-errands-still-count-when-food-is-plentiful
   (let [db (d/db-with (town/initial-town)
-                      [{:citizen/id :alice, :citizen/inventory {:roots 10000}}
+                      [{:citizen/id :alice, :citizen/inventory {:salad 11000}}
                        {:conversation/start-ms 0}])
         people (mapv #(person db %) [:alice :hugh])
-        conversation (:e (first (d/datoms db :aevt :conversation/start-ms)))
-        spec {:goal :potatoes,
-              :task :material,
-              :requester :hugh,
-              :target 4400,
-              :intent "buy potatoes"}
-        db (plans/accept db people :alice spec conversation 0)
-        context (demand/context db (person db :alice) 0)]
-    (is (= 4400 (get-in context [:needs :potatoes])))))
+        conversation (:e (first (d/datoms db :aevt :conversation/start-ms)))]
+    (doseq [good [:potatoes :roots]]
+      (let [spec {:goal good,
+                  :task :material,
+                  :requester :hugh,
+                  :target 4400,
+                  :intent (str "buy " (name good))}
+            agreed (plans/accept db people :alice spec conversation 0)
+            context (demand/context agreed (person agreed :alice) 0)]
+        (is (= 4400 (get-in context [:needs good])) (name good))))))
 
 (deftest sales-and-eating-do-not-claim-the-same-food
   (let [targets #'demand/food-targets
