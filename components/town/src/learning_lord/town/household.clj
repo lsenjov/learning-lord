@@ -1433,16 +1433,27 @@
                      clear-deposit? (clear-deposit citizen))))
       (d/db-with town [clear]))))
 
-(defn food-reserve
-  [town citizen]
+(defn- reserve-with
+  [town citizen storage]
   (let [shared? (managed? town citizen)
         target (* food/reserve-kcal (if shared? (member-count town citizen) 1))
-        known (if shared?
-                (planning-stock town citizen)
-                (with-collection (:citizen/inventory citizen {}) citizen))]
-    {:target target, :missing (requirement/shortfall :food target known)}))
+        pack (:citizen/inventory citizen {})
+        stock (if shared?
+                (merge-with + pack (storage town citizen :chest/inventory))
+                pack)]
+    {:target target,
+     :missing
+       (requirement/shortfall :food target (with-collection stock citizen))}))
 
+(defn food-reserve
+  [town citizen]
+  (reserve-with town citizen known-storage-total))
 (defn food-needed [town citizen] (:missing (food-reserve town citizen)))
+
+(defn actual-food-needed
+  "Only for validating a payment at settlement."
+  [town citizen]
+  (:missing (reserve-with town citizen storage-total)))
 
 (defn restocking?
   [citizen {:keys [target missing]}]

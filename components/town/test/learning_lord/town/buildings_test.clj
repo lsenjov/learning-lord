@@ -1,5 +1,6 @@
 (ns learning-lord.town.buildings-test
-  (:require [clojure.test :refer [deftest is testing]]
+  (:require [learning-lord.town.construction-fixture :as fixture]
+            [clojure.test :refer [deftest is testing]]
             [datascript.core :as d]
             [learning-lord.town.buildings :as buildings]
             [learning-lord.town.construction :as construction]
@@ -12,9 +13,7 @@
 
 (defn- citizen [db id] (d/entity db [:citizen/id id]))
 (defn- customer [db] (d/entity db [:household/id :alice]))
-(defn- commission
-  [db time]
-  (construction/commission db (citizen db :alice) time))
+(defn- commission [db time] (fixture/commission db (citizen db :alice) time))
 
 (defn- tiny-home
   []
@@ -155,8 +154,7 @@
 
 (defn- construct
   [db site]
-  (let [quote (town/estate-quote db site)
-        ordered (town/accept-estate-quote db quote)
+  (let [ordered (fixture/estate db site)
         order (town/estate-status ordered)
         ;; Supply the accepted job in pack-sized loads and exercise actual
         ;; deliveries, walking, labour and handover without simulating a
@@ -174,9 +172,9 @@
               (if (:carpenter (town/estate-status after))
                 (recur after stop (inc loads))
                 [after stop])))]
-    (is (= :thomas (:carpenter quote)))
+    (is (= :thomas (:carpenter order)))
     (is (= (:position site) (:position order)))
-    (is (= (- (estate-coins db) (:coins quote)) (estate-coins ordered)))
+    (is (= (- (estate-coins db) (:coins order)) (estate-coins ordered)))
     (is (nil? (town/estate-status finished)))
     (is (> time (town/time-ms ordered)))
     (is (empty? (:town/construction-stockpiles (d/entity finished
@@ -215,35 +213,24 @@
            (- (:household/coins (carpenter furnished))
               (:household/coins (carpenter db)))))))
 
-(deftest estate-rechecks-the-quote-before-reserving-coins
+(deftest estate-request-checks-the-site-and-defers-payment
   (let [db (town/expanded-town 4)
         site (first (town/estate-sites db :building))
-        quote (town/estate-quote db site)
-        accept #(town/accept-estate-quote % quote)
+        request #(town/request-estate % site 4000)
         obstruction {:place/id :rock,
                      :place/kind :rock,
                      :place/position (get-in site [:shell :door])}]
     (is (empty? (town/estate-sites (town/initial-town) :bed)))
-    (is (thrown?
-          clojure.lang.ExceptionInfo
-          (town/estate-quote db (assoc-in site [:shell :bounds] [0 0 8 6]))))
     (is (thrown? clojure.lang.ExceptionInfo
-                 (town/accept-estate-quote db (assoc quote :coins 1))))
-    (doseq [change [obstruction
-                    {:household/id :lord, :household/coins (dec (:coins quote))}
-                    {:citizen/id :thomas, :citizen/carpentry-rate 100}
-                    {:household/id :alice,
-                     :household/bed-order {:carpenter :thomas}}]]
-      (is (thrown? clojure.lang.ExceptionInfo
-                   (accept (d/db-with db [change])))))
-    (is (thrown? clojure.lang.ExceptionInfo (accept (accept db))))
-    (is (= 10000 (estate-coins db)))))
+                 (request (d/db-with db [obstruction]))))
+    (is (thrown? clojure.lang.ExceptionInfo (town/request-estate db site 0)))
+    (is (thrown? clojure.lang.ExceptionInfo (request (request db))))
+    (is (= 10000 (estate-coins (request db))))))
 
 (deftest cancelling-estate-work-keeps-deliveries-and-refunds-once
   (let [db (town/expanded-town 4)
         site (first (town/estate-sites db :bed))
-        quote (town/estate-quote db site)
-        ordered (town/accept-estate-quote db quote)
+        ordered (fixture/estate db site)
         loaded (d/db-with ordered
                           [{:citizen/id :thomas,
                             :citizen/inventory {:planks 2}}])
@@ -263,15 +250,14 @@
 (deftest a-blocked-estate-order-fails-without-moving-the-project
   (let [db (town/expanded-town 4)
         site (last (town/estate-sites db :building))
-        ordered (town/accept-estate-quote db (town/estate-quote db site))
+        ordered (fixture/estate db site)
         blocked (d/db-with ordered
                            [{:place/id :rock,
                              :place/kind :rock,
                              :place/position (get-in site [:shell :door])}])
         [failed _] (build blocked 0)
         retry (first (town/estate-sites failed :building))
-        next-order (town/accept-estate-quote failed
-                                             (town/estate-quote failed retry))]
+        next-order (fixture/estate failed retry)]
     (is (string? (:failure (town/estate-status failed))))
     (is (= (estate-coins db) (estate-coins failed)))
     (is (= (town/room-layout db :lord-home)
@@ -282,8 +268,7 @@
 (deftest exhausted-search-releases-a-reservation-but-a-shortage-can-wait
   (let [db (town/expanded-town 0)
         site (first (town/estate-sites db :bed))
-        quote (town/estate-quote db site)
-        ordered (town/accept-estate-quote db quote)
+        ordered (fixture/estate db site)
         isolated {:citizen/id :thomas,
                   :citizen/position [20.0 20.0],
                   :citizen/discovered-places {},
@@ -322,15 +307,10 @@
         loaded (d/db-with ordered
                           [(assoc isolated :citizen/inventory {:planks 2})])
         [failed _] (build (d/db-with ordered [isolated]) 0)]
-    (is (thrown? clojure.lang.ExceptionInfo
-                 (town/accept-estate-quote (d/db-with db [isolated]) quote)))
-    (is (thrown? clojure.lang.ExceptionInfo
-                 (town/estate-quote
-                   (d/db-with db
-                              [(assoc isolated :citizen/inventory {:planks 2})])
-                   site)))
-    (is (thrown? clojure.lang.ExceptionInfo
-                 (town/estate-quote (d/db-with db [non-supplier]) site)))
+    (is (:carpenter (town/estate-status
+                      (fixture/estate (d/db-with db [isolated]) site))))
+    (is (:carpenter (town/estate-status
+                      (fixture/estate (d/db-with db [non-supplier]) site))))
     (is (:failure (town/estate-status refunded)))
     (is (= (estate-coins db) (estate-coins refunded)))
     (is (nil? (construction/decision waiting (citizen waiting :thomas))))

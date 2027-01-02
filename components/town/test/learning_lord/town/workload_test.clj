@@ -1,5 +1,6 @@
 (ns learning-lord.town.workload-test
-  (:require [learning-lord.town.knowledge :as knowledge]
+  (:require [learning-lord.town.construction-fixture :as fixture]
+            [learning-lord.town.knowledge :as knowledge]
             [clojure.test :refer [deftest is testing]]
             [datascript.core :as d]
             [learning-lord.town.pricing :as pricing]
@@ -108,8 +109,7 @@
                         :citizen/inventory {:planks 6, :roots 4800},
                         :citizen/costs {:planks 60}}
                        {:household/id :alice, :household/needs-bed? true}])
-        ordered
-          (construction/commission db (d/entity db [:citizen/id :alice]) start)
+        ordered (fixture/commission db (d/entity db [:citizen/id :alice]) start)
         working (d/db-with ordered
                            [{:citizen/id :thomas,
                              :citizen/action {:kind :build-bed,
@@ -133,8 +133,14 @@
                             {:citizen/id id,
                              :citizen/wake-ms (+ midnight-ms hour-ms)}))
                [{:town/id :town, :town/time-ms start}
+                {:place/id :alice-chest, :chest/inventory {:salad 10000}}
                 {:citizen/id :hugh, :citizen/wake-ms (+ midnight-ms hour-ms)}
                 {:citizen/id buyer,
+                 :citizen/home :alice-home,
+                 :citizen/position [539.0 506.5],
+                 :citizen/last-bedtime-ms start,
+                 :citizen/energy-deadline-ms (+ midnight-ms hour-ms),
+                 :citizen/inventory {:salad 600},
                  :citizen/household :alice,
                  :citizen/profession :weaver,
                  :citizen/knowledge (knowledge/initial :weaver),
@@ -142,6 +148,12 @@
                  :citizen/wake-ms midnight-ms,
                  :citizen/hydration [900 start]}
                 {:citizen/id carpenter,
+                 :citizen/home :thomas-home,
+                 :citizen/position [539.0 506.5],
+                 :citizen/hydration [900 start],
+                 :citizen/last-bedtime-ms start,
+                 :citizen/energy-deadline-ms (+ midnight-ms hour-ms),
+                 :citizen/idle-until-ms (+ midnight-ms hour-ms),
                  :citizen/household :thomas,
                  :citizen/profession :carpenter,
                  :citizen/knowledge (knowledge/initial :carpenter),

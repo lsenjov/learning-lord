@@ -3,7 +3,6 @@
             [datascript.core :as d]
             [learning-lord.town.decision :as decision]
             [learning-lord.town.simulation :as simulation]
-            [learning-lord.town.construction :as construction]
             [learning-lord.town.advance :as advance]
             [learning-lord.town.economy :as economy]
             [learning-lord.town.calendar :as calendar]
@@ -77,7 +76,7 @@
         (is (= job (second (#'simulation/decision db buyer (* 5 3600000)))))))))
 
 (deftest shortage-and-work-choice-share-only-an-unchanged-snapshot
-  (doseq [change [nil :shortage :commission]]
+  (doseq [change [nil :shortage]]
     (let [town (d/db-with (d/empty-db) [{:db/id 1, :citizen/id :joan}])
           calls (atom 0)
           compute (fn [_ _ _] (swap! calls inc))
@@ -89,10 +88,6 @@
                       (fn [db c time]
                         (decision/reuse db c time compute)
                         (revise db :shortage))
-                    construction/commission (fn [db c _]
-                                              (is (identical? db
-                                                              (d/entity-db c)))
-                                              (revise db :commission))
                     simulation/work-choice
                       (fn [db c time]
                         (is (identical? db (d/entity-db c)))

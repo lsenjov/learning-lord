@@ -205,34 +205,63 @@
 
 (defn- order-details
   [home order state]
-  (let [{:keys [kind carpenter materials coins]} order
-        delivery (theme/label "")
-        work (theme/label "")
+  (let [details (theme/label "")
         panel (doto (JPanel. (BorderLayout. 8 8))
                 (.add (preview home (volatile! order)) BorderLayout/CENTER)
-                (.add (form [["Order"
-                              (theme/label (str (display-name kind)
-                                                " - "
-                                                (site-label home order)))]
-                             ["Carpenter"
-                              (theme/label (town/citizen-name (:db @state)
-                                                              carpenter))]
-                             ["Reserved" (theme/label (str coins " coins"))]
-                             ["Materials required"
-                              (theme/label (quantities materials))]
-                             ["Stockpiled" delivery] ["Work remaining" work]])
-                      BorderLayout/SOUTH))
+                (.add details BorderLayout/SOUTH))
         refresh
           (fn []
-            (let [{:keys [delivered remaining-ms object failure]}
-                    (town/estate-status (:db @state))]
-              (if (= (:object order) object)
-                (let [minutes (long (Math/ceil (/ remaining-ms 60000.0)))]
-                  (.setText delivery
-                            (if (seq delivered) (quantities delivered) "None"))
+            (let [db (:db @state)
+                  {:keys [kind carpenter materials coins delivered remaining-ms
+                          failure status limit estimate]}
+                    (town/estate-status db)]
+              (if kind
+                (do
                   (.setText
-                    work
-                    (str (quot minutes 60) " h " (mod minutes 60) " min"))
+                    details
+                    (str "<html>"
+                         (display-name kind)
+                         " - "
+                         (site-label home order)
+                         "<br>"
+                         (if carpenter
+                           (let [minutes (long (Math/ceil (/ remaining-ms
+                                                             60000.0)))]
+                             (str "Carpenter: "
+                                  (town/citizen-name db carpenter)
+                                  "<br>Reserved: "
+                                  coins
+                                  " coins"
+                                  "<br>Materials required: "
+                                  (quantities materials)
+                                  "<br>Stockpiled: "
+                                  (if (seq delivered)
+                                    (quantities delivered)
+                                    "None")
+                                  "<br>Work remaining: "
+                                  (quot minutes 60)
+                                  " h "
+                                  (mod minutes 60)
+                                  " min"))
+                           (str "Estimate: "
+                                estimate
+                                " coins"
+                                "<br>Spending limit: "
+                                limit
+                                " coins"
+                                "<br>"
+                                (case status
+                                  :seeking "Looking for a carpenter"
+                                  :busy "Carpenter busy"
+                                  :searching "Asking about carpenters"
+                                  :missed "Couldn't reach a carpenter"
+                                  :unavailable "Carpenter unavailable"
+                                  :unreachable "Carpenter can't reach the site"
+                                  :unfunded "Insufficient funds"
+                                  :declined "Couldn't agree on a price"
+                                  :blocked "Site blocked"
+                                  "Pending")))
+                         "</html>"))
                   true)
                 (do (.removeAll panel)
                     (.add panel (theme/label (or failure "Order completed.")))
@@ -242,63 +271,43 @@
     (refresh)
     {:panel panel, :refresh refresh}))
 
-(defn- quote-text
-  [db {:keys [carpenter materials hours material-coins labour-coins coins]}]
-  (str "<html>"
-       (town/citizen-name db carpenter)
-       "<br>"
-       (quantities materials)
-       " for "
-       material-coins
-       " coins"
-       "<br>"
-       hours
-       " hours of labour for "
-       labour-coins
-       " coins"
-       "<br><b>"
-       coins
-       " coins including tax</b></html>"))
-
 (defn- estate-form
   [db home]
   (let [kind (choice town/estate-kinds)
         site (JComboBox.)
         sites (volatile! [])
         selected (volatile! nil)
-        quote (volatile! nil)
         plan (preview home selected)
-        details (doto (theme/label "") (.setPreferredSize (Dimension. 460 94)))
-        show-quote (fn []
-                     (let [candidate (get @sites (.getSelectedIndex site))]
-                       (vreset! selected candidate)
-                       (vreset! quote nil)
-                       (.setText
-                         details
-                         (if candidate
-                           (try (quote-text db
-                                            (vreset!
-                                              quote
-                                              (town/estate-quote db candidate)))
-                                (catch clojure.lang.ExceptionInfo e
-                                  (str "<html>" (.getMessage e) "</html>")))
-                           "No valid sites for this project."))
-                       (.repaint plan)))
+        estimate (theme/label "")
+        limit (JTextField.)
+        show-site (fn []
+                    (vreset! selected (get @sites (.getSelectedIndex site)))
+                    (.repaint plan))
         show-sites
           (fn []
             (let [choices (town/estate-sites db
                                              (town/estate-kinds
-                                               (.getSelectedIndex kind)))]
+                                               (.getSelectedIndex kind)))
+                  terms (when (seq choices)
+                          (town/estate-estimate db (first choices)))]
               (vreset! sites choices)
               (.setModel site
                          (DefaultComboBoxModel.
                            (to-array (map #(site-label home %) choices))))
-              (show-quote)))
+              (.setText estimate
+                        (if terms
+                          (str (:estimate terms) " coins")
+                          "No valid sites for this project."))
+              (.setText limit (str (:limit terms)))
+              (.setEnabled limit (boolean terms))
+              (show-site)))
         panel (doto (JPanel. (BorderLayout. 8 8))
                 (.add (form [["Project" kind] ["Site" site]])
                       BorderLayout/NORTH)
                 (.add plan BorderLayout/CENTER)
-                (.add details BorderLayout/SOUTH))]
+                (.add (form [["Estimate" estimate]
+                             ["Spending limit (coins)" limit]])
+                      BorderLayout/SOUTH))]
     (.addActionListener kind
                         (reify
                           ActionListener
@@ -306,17 +315,17 @@
     (.addActionListener site
                         (reify
                           ActionListener
-                            (actionPerformed [_ _] (show-quote))))
+                            (actionPerformed [_ _] (show-site))))
     (show-sites)
-    {:panel panel, :quote quote}))
+    {:panel panel, :selected selected, :limit limit}))
 
 (defn- estate-choice
-  [frame title {:keys [panel refresh quote]} action]
+  [frame title {:keys [panel refresh selected]} action]
   (let [pane (JOptionPane. panel
                            JOptionPane/PLAIN_MESSAGE
                            JOptionPane/DEFAULT_OPTION
                            nil
-                           (to-array (if quote
+                           (to-array (if selected
                                        [action "Designate warehouse" "Close"]
                                        [action "Close"]))
                            "Close")
@@ -373,24 +382,29 @@
         home (first (filter #(= town/estate-id (:owner %))
                       (town/room-layouts db)))
         status (town/estate-status db)]
-    (cond
-      (nil? home) (JOptionPane/showMessageDialog frame
-                                                 "This town has no estate.")
-      (:carpenter status) (when (estate-choice frame
-                                               "Estate order"
-                                               (order-details home status state)
-                                               "Cancel order")
-                            (change! frame state town/cancel-estate-order))
-      :else
-        (let [{:keys [quote], :as selection} (estate-form db home)]
-          (when-let [failure (:failure status)]
-            (JOptionPane/showMessageDialog frame
-                                           failure
-                                           "Estate order failed"
-                                           JOptionPane/WARNING_MESSAGE))
-          (case
-            (estate-choice frame "Estate construction" selection "Accept quote")
-            :warehouse (designate-warehouse! frame state home)
-            true (when @quote
-                   (change! frame state town/accept-estate-quote @quote))
-            nil)))))
+    (cond (nil? home) (JOptionPane/showMessageDialog frame
+                                                     "This town has no estate.")
+          (:kind status) (when (estate-choice frame
+                                              "Estate order"
+                                              (order-details home status state)
+                                              "Cancel order")
+                           (change! frame state town/cancel-estate-order))
+          :else (let [{:keys [selected limit], :as selection}
+                        (estate-form db home)]
+                  (when-let [failure (:failure status)]
+                    (JOptionPane/showMessageDialog frame
+                                                   failure
+                                                   "Estate order failed"
+                                                   JOptionPane/WARNING_MESSAGE))
+                  (case (estate-choice frame
+                                       "Estate construction"
+                                       selection
+                                       "Request construction")
+                    :warehouse (designate-warehouse! frame state home)
+                    true (when @selected
+                           (change! frame
+                                    state
+                                    town/request-estate
+                                    @selected
+                                    (parse-long (str/trim (.getText limit)))))
+                    nil)))))

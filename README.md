@@ -10,6 +10,8 @@ Open **Taxes** to see all rules and how many households each covers. Search by n
 
 Socage sends a share of all or selected harvests, gathered goods and crafted goods to the warehouse. Wealth tax takes a share of available household coins every 14 calendar days. Revenue tax comes out of sales and commissions at the rate in force when they finish. Changing the rate leaves existing quotes in place. Fractional amounts accumulate per household until a whole unit is due. Open **Treasury** to inspect collections or give coins and goods to a household.
 
+In **Estate**, select a project and site. The lord estimates materials and labour from remembered prices and standard rates. The spending limit defaults to 15% above that estimate. You can change it before submitting the request. Only the lord can arrange estate construction, using the Hiring duty. Open **Estate** again to check progress or cancel.
+
 In **Estate**, choose **Designate warehouse** to assign one finished room that is empty or contains only empty, unreserved chests and wardrobes. Each chest holds 100 kg and each wardrobe holds 150 kg. Only goods in those stores are available for grants. **Treasury** lists excess levies by payer until space opens. Sheep remain pending because neither container can hold livestock. Household supplies stay separate.
 
 Use **Estate staff** to request a hire and set priorities for hiring and refilling the estate jug. The lord starts with both duties. Recruiters read requests at the estate and need a sighting or a remembered location to approach a candidate. They negotiate one shift for the next day from 8 am to noon. The estate pays the agreed wage to the worker’s household when they agree. Workers read duty changes at the estate. Personal needs and prior commitments take precedence.
@@ -35,6 +37,8 @@ Residents can check the shared purse and stores at home. Away from home, they re
 Each loom and sawbench serves one worker at a time. When a household loses more than 20% of its working time to a shortage of fields or equipment over seven days, it can add four fields for the farmer who lost the most time or commission another workstation. If fewer than four fields fit, the household keeps its shortage history and checks again the next day. Households prefer separate rooms for sleeping, work, storage and shared meals.
 
 Residents carry up to 25 kg. Chests hold 100 kg of shared goods and wardrobes hold 150 kg. Buyers collect paid goods from the seller's storage or receive carried stock directly. Builders can deliver materials in several trips. Public objects are available to everyone, and private objects belong to one household. Repeated shortages of storage, water or workstations can prompt a paid order. Households set aside money for food before ordering.
+
+A household member or the lord looks for a carpenter in person. They can visit a known workshop, follow a remembered location or ask someone nearby for a lead. A missed visit or unsuccessful negotiation leaves the request open. Only an agreement reserves coins.
 
 The carpenter estimates the materials and adds an hourly rate for the planned hours. Carpenters value their planks at cost and estimate missing ones from their last purchase, then the latest supplier quote they heard, then the baseline price. Their rate starts at 40 coins per hour. At midnight they adjust it by up to 10% based on how much of their available time they spent sourcing materials and building over the last seven days. It can fall to 20 coins per hour.
 

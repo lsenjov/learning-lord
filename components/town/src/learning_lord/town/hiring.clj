@@ -110,6 +110,10 @@
                    :citizen/reported-ms time,
                    :citizen/estate-orders
                      {:duties (assigned citizen),
+                      :construction (when (= household/estate-id
+                                             (:citizen/id citizen))
+                                      (:household/construction-request
+                                        (household/purse town citizen))),
                       :request (when (= :pending (:status order)) order)}}]))
     town))
 

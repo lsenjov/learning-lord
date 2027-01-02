@@ -33,6 +33,7 @@
     [datascript.core :as d]
     [learning-lord.town.woodland :as woodland]
     [learning-lord.town.construction :as construction]
+    [learning-lord.town.commissioning :as commissioning]
     [learning-lord.town.conversation :as conversation]
     [learning-lord.town.food :as food]
     [learning-lord.town.learning :as learning]
@@ -579,7 +580,10 @@
                                              estate-position))
                   {:position estate-position, :activity :reporting-for-work})
               :else (or (when (= rank (hiring/priority citizen :hiring time))
-                          (hiring/target town citizen time))
+                          (or (hiring/target town citizen time)
+                              (when (= household/estate-id
+                                       (:citizen/id citizen))
+                                (commissioning/target town citizen time))))
                         (when (= rank (hiring/priority citizen :water time))
                           (estate-water town citizen))))]
       (when target [(:activity target) target]))))
@@ -688,7 +692,11 @@
                                                                 citizen
                                                                 time)))
                                  (planning/work town citizen time)
-                                 (construction/decision town citizen)))]
+                                 (construction/decision town citizen)
+                                 (when (and (not= household/estate-id
+                                                  (:citizen/household citizen))
+                                            (not (urgent? town citizen time)))
+                                   (commissioning/target town citizen time))))]
               [(:activity job) job])
             (when-let [{:keys [activity questions], :as choice}
                          (when-not (or (farming-only? town)
@@ -1600,7 +1608,7 @@
                 (and fetch (= :materials (report/purchase-kind fetch))))
           :travel
           :personal)
-      (:buying-planks :buying-material :work-travel) :travel
+      (:commission :buying-planks :buying-material :work-travel) :travel
       :personal)))
 
 (defn- track-time
@@ -1704,7 +1712,7 @@
   [town citizen time]
   (let [id (:db/id citizen)
         checked (record-object-shortage town citizen time)
-        updated (construction/commission checked (d/entity checked id) time)]
+        updated (construction/remember-plan checked (d/entity checked id))]
     (if (identical? town updated)
       [town citizen (work-choice town citizen time)]
       (let [current (d/entity updated id)]
@@ -1746,6 +1754,7 @@
                (:citizen/clothing-until-ms citizen)
                (:citizen/preparing-until citizen)]
               (vals (:citizen/repair-retries citizen))
+              (vals (:citizen/construction-retries citizen))
               (for [[_ suppliers] (:citizen/availability citizen)
                     [_ evidence] suppliers]
                 (:wait-until evidence))
@@ -1986,6 +1995,14 @@
                     :market (market-step town citizen action time end)
                     :draw (draw-step town citizen action end)
                     :estate-jug (estate-jug-step town citizen action time end)
+                    :commission (commissioning/approach
+                                  town
+                                  citizen
+                                  action
+                                  time
+                                  (next-decision town citizen time end)
+                                  move-towards
+                                  urgent?)
                     :recruit (hiring/approach
                                town
                                citizen
@@ -2061,7 +2078,7 @@
             ;; Replay both parties to the first change before crediting
             ;; time.
             (when (and boundary
-                       (= :recruit (:kind action))
+                       (#{:recruit :commission} (:kind action))
                        (not (:arrived? action))
                        (get-in (d/entity next-town entity-id)
                                [:citizen/action :arrived?]))
@@ -2194,8 +2211,8 @@
                        time
                        (conj instant-actions :market))
               (#{:repair :farm :trade :dress :craft :install-ware :water-run
-                 :recruit :work-water :abandon :take-water :household-stock
-                 :fulfil :check-order :build-bed :build-object}
+                 :recruit :commission :work-water :abandon :take-water
+                 :household-stock :fulfil :check-order :build-bed :build-object}
                (:kind target))
                 (recur (update-citizen town
                                        citizen
@@ -2439,6 +2456,7 @@
                                            stop)
                  (not midnight?) (start-draws stop))
         served (hiring/progress served stop urgent?)
+        served (commissioning/progress served stop urgent?)
         served (advance/expire served stop)
         served (availability/restocks town served stop)
         town (if (and (> stop start) (not midnight?))

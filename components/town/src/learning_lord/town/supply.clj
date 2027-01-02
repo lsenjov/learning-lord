@@ -86,11 +86,10 @@
     (household/food-needed town citizen)
     0))
 
-(defn forecast
-  "Forecast the citizen's carried, stored, and committed supply."
-  [town citizen time]
+(defn forecast-from
+  [town citizen time stock]
   (let [members [citizen]
-        anticipated (with-orders town citizen (household/stock town citizen))
+        anticipated (with-orders town citizen stock)
         incoming (concat (deliveries members time)
                          (passive-output town citizen)
                          (farming/expected-harvests town members time))]
@@ -110,3 +109,8 @@
       (sort-by first
                (filter #(<= (first %) (+ time (* 4 calendar/day-ms)))
                  incoming)))))
+
+(defn forecast
+  "Forecast the citizen's carried, stored, and committed supply."
+  [town citizen time]
+  (forecast-from town citizen time (household/stock town citizen)))

@@ -173,11 +173,7 @@
                                  :household/needs-bed? true}])
           ruler (person needs-bed household/estate-id)]
       (is (= [:bed] (household/needs (household/purse needs-bed ruler))))
-      (is (some? (#'construction/available-offer
-                  needs-bed
-                  (household/known-purse needs-bed ruler)
-                  ruler)))
-      (is (identical? needs-bed (construction/commission needs-bed ruler 0))))))
+      (is (nil? (construction/household-requests needs-bed ruler))))))
 
 (deftest ordinary-settlements-do-not-create-a-ruler
   (let [db (settlement/settle (sim/initial-town) (site) :tailor 1)]

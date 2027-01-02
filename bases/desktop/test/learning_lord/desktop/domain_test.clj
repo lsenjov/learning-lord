@@ -29,28 +29,35 @@
     (is (town/caravan-allowed? (:db @state) nil :onions :import))
     (is (town/caravan-allowed? (:db @state) nil :charcoal :export))))
 
-(deftest estate-preview-and-quote-follow-the-selection
+(deftest estate-preview-and-limit-follow-the-selection
   (let [db (town/expanded-town 4)
         home (town/room-layout db :lord-home)
-        {:keys [panel quote]} (#'domain/estate-form db home)
+        {:keys [panel selected limit]} (#'domain/estate-form db home)
         [controls preview] (.getComponents panel)
         [_ kind _ site] (.getComponents controls)
         image (BufferedImage. 440 290 BufferedImage/TYPE_INT_RGB)
         g (.createGraphics image)]
     (try (.setSize preview 440 290)
+         (is (= "4094" (.getText limit)))
+         (.setText limit "3789")
          (.setSelectedIndex site 1)
+         (is (= "3789" (.getText limit)))
          (is (= (second (town/estate-sites db :building))
-                (select-keys @quote [:kind :position :shell])))
+                (select-keys @selected [:kind :position :shell])))
          (.paint preview g)
          (.setSelectedItem kind "Extension")
-         (is (nil? @quote))
+         (is (nil? @selected))
          (.setSelectedItem kind "Chest")
-         (is (= :chest (:kind @quote)))
+         (is (= :chest (:kind @selected)))
          (.paint preview g)
          (let [state (atom {:db db})]
-           (with-redefs [domain/estate-choice (fn [_ _ _ _] true)]
+           (with-redefs [domain/estate-choice (fn [_ _ form _]
+                                                (when-let [field (:limit form)]
+                                                  (.setText field "3800"))
+                                                true)]
              (domain/estate! nil state)
              (is (= :building (:kind (town/estate-status (:db @state)))))
+             (is (= 3800 (:limit (town/estate-status (:db @state)))))
              (domain/estate! nil state)
              (is (nil? (town/estate-status (:db @state))))
              (is (= (town/treasury db) (town/treasury (:db @state))))))
@@ -59,8 +66,8 @@
 (deftest progress-follows-the-active-order
   (let [db (town/expanded-town 4)
         home (town/room-layout db :lord-home)
-        quote (town/estate-quote db (first (town/estate-sites db :chest)))
-        ordered (town/accept-estate-quote db quote)
+        ordered
+          (town/request-estate db (first (town/estate-sites db :chest)) 1400)
         state (atom {:db ordered})
         {:keys [refresh panel]}
           (#'domain/order-details home (town/estate-status ordered) state)]

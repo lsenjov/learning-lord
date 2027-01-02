@@ -3,7 +3,8 @@
             [datascript.core :as d]
             [learning-lord.town.construction :as construction]
             [learning-lord.town.interface :as town]
-            [learning-lord.town.construction-fixture :refer [legacy-bed]]
+            [learning-lord.town.construction-fixture :as fixture :refer
+             [legacy-bed]]
             [learning-lord.town.trade :as trade]))
 
 (defn- citizen [db id] (d/entity db [:citizen/id id]))
@@ -109,9 +110,9 @@
     (is (= 10000 (:household/coins (household after :thomas))))
     (is (:household/needs-bed? (household after :alice)))
     (is (identical? after
-                    (construction/commission after
-                                             (citizen after :alice)
-                                             (town/time-ms after))))))
+                    (fixture/commission after
+                                        (citizen after :alice)
+                                        (town/time-ms after))))))
 
 (deftest searching-for-suppliers-waits-until-the-order-is-placed
   (let [pending (legacy-bed-order 0 500)
@@ -188,7 +189,7 @@
   (let [db (-> (town/initial-town)
                (d/db-with [{:household/id :alice, :household/needs-bed? true}])
                (town/set-policy [:profession :carpenter] :revenue {:rate 20}))
-        ordered (construction/commission db (citizen db :alice) 0)
+        ordered (fixture/commission db (citizen db :alice) 0)
         quote (:household/bed-order (household ordered :alice))]
     (is (= 1075 (:asked-coins quote)))
     (is (= 860 (:coins quote)))

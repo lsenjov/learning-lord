@@ -46,6 +46,7 @@
    :subject (case kind
               :breakfast "Breakfast"
               :hiring "Estate employment"
+              :construction "Construction"
               :instruction (str (first (knowledge/catalogue (:good subject)))
                                 " lesson")
               (if (#{:request :outcome} (:kind subject))
