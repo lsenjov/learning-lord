@@ -17,6 +17,12 @@
 
 (defn- label [id] (str/capitalize (str/replace (name id) "-" " ")))
 
+
+
+(defn- good-label
+  [good]
+  (if (town/meal? good) (town/meal-label {:good good}) (label good)))
+
 (defn clock-text
   [elapsed-ms]
   (let [second (quot (town/civil-time-ms elapsed-ms) 1000)]
@@ -132,7 +138,12 @@
                          RenderingHints/KEY_ANTIALIASING
                          RenderingHints/VALUE_ANTIALIAS_ON)
       (.setColor g theme/ink)
-      (.drawString g "Price (coins per unit)" plot-left 20)
+      (.drawString g
+                   (if (town/meal? (:good (first days)))
+                     "Price (coins per 600 kcal)"
+                     "Price (coins per unit)")
+                   plot-left
+                   20)
       (.setColor g range-color)
       (.drawString g "Min to max" plot-left 40)
       (.setColor g average-color)
@@ -214,9 +225,15 @@
                        (get @days index)]
                  (when day
                    (str (day-label day (= index (dec (count @days))))
-                        (when available (str " | Available: " available))
+                        (when available
+                          (str " | Available: "
+                               available
+                               (if (town/meal? (:good (first @days)))
+                                 " portions"
+                                 "")))
                         " | Sold: "
                         units
+                        (when (town/meal? (:good (first @days))) " portions")
                         (when unfulfilled (str " | Unfulfilled: " unfulfilled))
                         (if average
                           (str " | Min: "
@@ -225,7 +242,9 @@
                                (theme/amount high)
                                " | Weighted average: "
                                (theme/amount average)
-                               " coins per unit")
+                               (if (town/meal? (:good (first @days)))
+                                 " coins per 600 kcal"
+                                 " coins per unit"))
                           " | No sales"))))))))
     (.setToolTipText "")
     (.setBackground theme/paper)
@@ -273,33 +292,58 @@
   (let [days (conj (town/completed-days summary good length)
                    (peek (town/market-days summary good)))
         units (reduce + (map :units days))
-        failed (apply merge-with + (map :failures days))]
+        failed (apply merge-with + (map :failures days))
+        scale (if (town/meal? good) 600.0 1)
+        days (mapv (fn [day]
+                     (if (town/meal? good)
+                       (-> day
+                           (assoc :good good)
+                           (update :units #(/ % 600.0))
+                           (update :available
+                                   #(some-> %
+                                            (/ 600.0)))
+                           (update :unfulfilled
+                                   #(some-> %
+                                            (/ 600.0)))
+                           (update :low
+                                   #(some-> %
+                                            (* 600.0)))
+                           (update :high
+                                   #(some-> %
+                                            (* 600.0)))
+                           (update :average
+                                   #(some-> %
+                                            (* 600.0))))
+                       (assoc day :good good)))
+               days)]
     {:good good,
      :days days,
-     :units units,
+     :units (/ units scale),
      :failed failed,
-     :average (when (pos? units) (/ (reduce + (map :coins days)) units)),
+     :average (when (pos? units)
+                (* scale (/ (reduce + (map :coins days)) units))),
      :available (:available (peek days)),
      :unfulfilled (:unfulfilled (peek days))}))
 
 (defn- overview-row
   [{:keys [good days units average available unfulfilled failed]}]
-  [(label good) days (when average (theme/amount average)) units available
+  [(good-label good) days (when average (theme/amount average)) units available
    unfulfilled (reduce + 0 (vals failed))])
 
 (defn- sale-row
-  [{:keys [time-ms quantity coins buyer seller]}]
+  [good {:keys [time-ms quantity coins buyer seller]}]
   [(clock-text time-ms)
    (some-> buyer
            label)
    (some-> seller
-           label) quantity (theme/amount (/ coins quantity)) coins])
+           label) (if (town/meal? good) (/ quantity 600.0) quantity)
+   (theme/amount (* (if (town/meal? good) 600 1) (/ coins quantity))) coins])
 
 (defn- market-detail
   [days]
   (let [title (doto (theme/label "") (.setFont (theme/font 21)))
-        trades (theme/table ["Time" "Buyer" "Seller" "Units" "Unit price"
-                             "Coins"])
+        trades (theme/table ["Time" "Buyer" "Seller" "Portions / units"
+                             "Price per 600 kcal / unit" "Coins"])
         reasons (theme/table ["Failed haggles" "Count"])
         chart (market-chart days)
         lower (doto (JPanel. (BorderLayout. 8 0))
@@ -320,12 +364,12 @@
      :lower lower,
      :show (fn [{:keys [good failed], series :days} recent]
              (vreset! days series)
-             (.setText title (label good))
+             (.setText title (good-label good))
              (theme/rows! reasons
                           (mapv (fn [[k text]] [text (get failed k 0)])
                             failures))
              (theme/rows! trades
-                          (mapv sale-row
+                          (mapv #(sale-row good %)
                             (filter #(>= (town/calendar-day (:time-ms %))
                                          (:day (first series)))
                               recent)))
@@ -337,8 +381,9 @@
         rows (volatile! [])
         period (volatile! 7)
         prior (volatile! nil)
-        table (theme/table ["Good" "Price trend" "Avg. price" "Sold" "Available"
-                            "Unfulfilled" "Failed"])
+        table (theme/table ["Good" "Price trend"
+                            "Avg. price per 600 kcal / unit" "Portions / units"
+                            "Available" "Unfulfilled" "Failed"])
         detail (market-detail (volatile! []))
         production (chain/panel)
         tabs (doto (JTabbedPane.)

@@ -1,7 +1,8 @@
 (ns learning-lord.town.treasury-test
   (:require [clojure.test :refer [deftest is]]
             [datascript.core :as d]
-            [learning-lord.town.interface :as town]))
+            [learning-lord.town.interface :as town]
+            [learning-lord.town.treasury :as treasury]))
 
 (deftest tariff-receipt-totals-survive-grants
   (let [db (d/db-with
@@ -35,3 +36,14 @@
                  (town/give delivered :alice :coins 41)))
     (is (thrown? clojure.lang.ExceptionInfo (town/give db :alice :coins -1)))
     (is (= {:coins 40, :planks 2} (town/treasury delivered)))))
+
+(deftest root-stock-grants-use-the-physical-meal-weight
+  (let [batch {:good :salad,
+               :ingredients {:roots 120000},
+               :kcal 600,
+               :grams 120000,
+               :prepared-ms 1}
+        db (treasury/receive (town/initial-town) :caravan :salad 600 [batch])]
+    (is (= 600 (:salad (town/treasury db))))
+    (is (thrown? clojure.lang.ExceptionInfo (town/give db :joan :salad 600)))
+    (is (= 600 (:salad (town/treasury db))))))

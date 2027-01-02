@@ -1,5 +1,7 @@
 (ns learning-lord.town.warehouse-test
-  (:require [clojure.test :refer [deftest is]]
+  (:require [learning-lord.town.goods :as goods]
+            [learning-lord.town.treasury :as treasury]
+            [clojure.test :refer [deftest is]]
             [datascript.core :as d]
             [learning-lord.town.buildings :as buildings]
             [learning-lord.town.household :as household]
@@ -188,3 +190,49 @@
     (is (= {:previous-balance {:logs 1}} (:pending (town/warehouse db))))
     (is (= 1 (:logs (town/treasury stored))))
     (is (empty? (:pending (town/warehouse stored))))))
+
+(deftest granting-part-of-a-warehouse-batch-preserves-composition
+  (let [db (-> (town/expanded-town 0)
+               empty-estate-room
+               (town/designate-warehouse :warehouse-room)
+               (chest-in-room :warehouse-room :warehouse-chest))
+        lot {:good :salad,
+             :kcal 600,
+             :grams 750,
+             :ingredients {:potatoes 750},
+             :prepared-ms 17}
+        taxed (treasury/receive db :alice :salad 600 [lot])
+        granted (town/give taxed :lord :salad 400)
+        delivered (first
+                    (filter #(= 17 (:prepared-ms %))
+                      (mapcat #(goods/meal-lots (:chest/inventory %) :salad)
+                        (household/stores granted (person granted :lord)))))
+        store (d/entity granted [:place/id :warehouse-chest])
+        remaining (first (goods/meal-lots (:chest/inventory store) :salad))]
+    (is (= (assoc lot
+             :kcal 400
+             :grams 500
+             :ingredients {:potatoes 500})
+           delivered))
+    (is (= (assoc lot
+             :kcal 200
+             :grams 250
+             :ingredients {:potatoes 250})
+           remaining))))
+
+(deftest mixed-receipts-fill-an-empty-warehouse-in-one-delivery
+  (let [lot {:good :salad,
+             :kcal 20,
+             :grams 25,
+             :ingredients {:potatoes 25},
+             :prepared-ms 12}
+        db (-> (town/expanded-town 0)
+               (treasury/receive :alice :salad 10)
+               (treasury/receive :alice :salad 20 [lot])
+               empty-estate-room
+               (town/designate-warehouse :warehouse-room)
+               (chest-in-room :warehouse-room :warehouse-chest))
+        stock (:chest/inventory (d/entity db [:place/id :warehouse-chest]))]
+    (is (= 30 (:salad stock)))
+    (is (empty? (:pending (town/warehouse db))))
+    (is (some #{lot} (goods/meal-lots stock :salad)))))

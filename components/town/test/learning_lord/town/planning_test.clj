@@ -22,11 +22,11 @@
     [{:household/id :alice, :household/jug? true, :household/water-ml 0}
      {:citizen/id :alice,
       :citizen/position [541.0 507.0],
-      :citizen/inventory {:flax 200, :roots 600},
+      :citizen/inventory {:flax 200, :salad 600},
       :citizen/costs {:flax 16}}
      {:citizen/id :hugh,
       :citizen/position [541.0 507.0],
-      :citizen/inventory {:flax 200, :roots 600},
+      :citizen/inventory {:flax 200, :salad 600},
       :citizen/costs {:flax 16},
       :citizen/skills {}}]))
 
@@ -123,7 +123,7 @@
   (let [db (d/db-with (dry-home)
                       [{:household/id :alice, :household/water-ml 3000}
                        {:citizen/id :alice,
-                        :citizen/inventory {:flax 24399, :roots 601},
+                        :citizen/inventory {:flax 24399, :salad 601},
                         :citizen/knowledge {:potatoes {:state :known},
                                             :forage {:state :known}},
                         :citizen/fields {:crop {:position [541.0 507.0],
@@ -144,8 +144,8 @@
     (dry-home)
     [{:conversation/start-ms 0}
      {:place/id :alice-chest,
-      :chest/inventory {:roots 11000},
-      :chest/costs {:roots 50}}
+      :chest/inventory {:salad 11000},
+      :chest/costs {:salad 50}}
      {:household/id :alice, :household/water-ml 3000, :household/bowls 2}
      {:citizen/id :alice,
       :citizen/hydration [900 0],
@@ -171,7 +171,7 @@
   (let [db (d/db-with (supplied-home)
                       [{:household/id :alice, :household/bowls 1}
                        {:citizen/id :hugh,
-                        :citizen/inventory {:roots 600, :bowl 1}}])
+                        :citizen/inventory {:salad 600, :bowl 1}}])
         db (agree db :hugh :bowl)
         end (town/advance db 60000)]
     (is (= :install-ware (:kind (planning/work db (person db :hugh) 0))))
@@ -185,7 +185,7 @@
               {:citizen/id :hugh,
                :citizen/skills (learning-lord.town.skills/initial :tailor),
                :citizen/knowledge {:garment {:state :known}},
-               :citizen/inventory {:roots 600, :clothing-block 6, :thread 1},
+               :citizen/inventory {:salad 600, :clothing-block 6, :thread 1},
                :citizen/costs {:clothing-block 12, :thread 1}}])
         db (agree db :hugh :garment)
         job (planning/work db (person db :hugh) 0)
@@ -197,7 +197,7 @@
 (deftest a-production-shortage-can-be-met-from-a-volunteers-pack
   (let [db (d/db-with (supplied-home)
                       [{:citizen/id :alice,
-                        :citizen/inventory {:roots 600, :flax 120}}])
+                        :citizen/inventory {:salad 600, :flax 120}}])
         db (d/db-with db
                       (questions/raise (person db :alice)
                                        :supplier :flax
@@ -225,9 +225,9 @@
 
 (deftest a-material-errand-budgets-the-remembered-quote
   (let [db (d/db-with (supplied-home)
-                      [{:citizen/id :alice, :citizen/inventory {:roots 600}}
+                      [{:citizen/id :alice, :citizen/inventory {:salad 600}}
                        {:citizen/id :hugh,
-                        :citizen/inventory {:roots 600},
+                        :citizen/inventory {:salad 600},
                         :citizen/trade-memory
                           {:people {:will {:position [375.0 144.0],
                                            :profession :farmer}},
@@ -304,7 +304,7 @@
         job (planning/work db hugh 0)
         extra (d/db-with db
                          [{:citizen/id :hugh,
-                           :citizen/inventory {:potatoes 1000, :roots 200}}])
+                           :citizen/inventory {:potatoes 1000, :salad 200}}])
         helper (person extra :hugh)
         delivery (planning/work extra helper 0)]
     (is (= 1800 (get-in bid [:action :wanted])))
@@ -395,7 +395,7 @@
         loom (d/entity db [:place/id :alice-loom])
         db (d/db-with db
                       [{:citizen/id :alice,
-                        :citizen/inventory {:roots 600, :thread 6},
+                        :citizen/inventory {:salad 600, :thread 6},
                         :citizen/discovered-places
                           {:alice-loom {:id :alice-loom,
                                         :kind :loom,
@@ -447,7 +447,7 @@
                          0)
         carried (d/db-with db
                            [{:citizen/id :alice,
-                             :citizen/inventory {:roots 9000}}])
+                             :citizen/inventory {:salad 9000}}])
         result (fn [db]
                  (:status (first (town/plans
                                    (planning/reconcile db (person db :hugh) 100)
@@ -485,8 +485,8 @@
 (deftest sleep-adjusts-only-the-volunteers-future-bids
   (let [db (d/db-with (supplied-home)
                       [{:household/id :alice, :household/water-ml 0}
-                       {:citizen/id :alice, :citizen/inventory {:roots 600}}
-                       {:citizen/id :hugh, :citizen/inventory {:roots 600}}])
+                       {:citizen/id :alice, :citizen/inventory {:salad 600}}
+                       {:citizen/id :hugh, :citizen/inventory {:salad 600}}])
         {:keys [owner spec]} (planning/topic db (pair db) 0)
         other (if (= owner :alice) :hugh :alice)
         db (agree db owner :water)
@@ -546,7 +546,7 @@
 
 (deftest material-errands-follow-only-the-original-shortage
   (let [db (d/db-with (supplied-home)
-                      [{:citizen/id :alice, :citizen/inventory {:roots 600}}])
+                      [{:citizen/id :alice, :citizen/inventory {:salad 600}}])
         ask (fn [db time type]
               (d/db-with db
                          (questions/raise (person db :alice)
@@ -631,7 +631,7 @@
 (deftest a-helper-sources-only-the-shortfall-in-shared-storage
   (let [db (d/db-with (supplied-home)
                       [{:place/id :alice-chest,
-                        :chest/inventory {:thread 3, :roots 11000}}
+                        :chest/inventory {:thread 3, :salad 11000}}
                        {:citizen/id :alice, :citizen/inventory {:thread 4}}
                        {:citizen/id :hugh, :citizen/inventory {:flax 200}}])
         spec {:goal :thread, :task :material, :requester :alice, :target 5}]

@@ -13,7 +13,8 @@
      {:purpose :cultivate, :skill :cultivation, :hours 20.0, :life-units 100},
    :shears
      {:purpose :shear-animals, :skill :shearing, :hours 20.0, :life-units 100},
-   :knife {:purpose :cut, :skill :cooking, :hours 20.0, :life-units 100},
+   :knife
+     {:purpose :cut, :skill :food-preparation, :hours 20.0, :life-units 100},
    :hammer
      {:purpose :build, :skill :blacksmithing, :hours 20.0, :life-units 100},
    :candle {:purpose :light, :hours 1.0, :life-units 6},

@@ -21,7 +21,7 @@
                    (<= (or complete-ms time) (+ time calendar/day-ms)))
           (if (= kind :collect)
             [[(or complete-ms time) member good quantity :paid]]
-            (for [[output n] (production/outputs good)]
+            (for [[output n] (production/finishing-outputs member)]
               [(+ complete-ms
                   (* 3600000 (:passive-hours (production/recipes good) 0)))
                member output n])))))

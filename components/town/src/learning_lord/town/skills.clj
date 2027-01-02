@@ -74,6 +74,23 @@
     (:multiplier (get records skill novice))
     1))
 
+(defn stage-ms
+  [method hours]
+  (let [duration (max 1 (hours-ms hours))]
+    (if (= :salad method) (min duration 300000) duration)))
+
+(defn staged-hours
+  [citizen method stages]
+  (let [[elapsed _]
+          (reduce (fn [[elapsed held] {:keys [technique hours]}]
+                    (let [base (* hours (skill-multiplier citizen technique))
+                          [duration remaining]
+                            (tools/estimate held technique base)]
+                      [(+ elapsed (stage-ms method duration)) remaining]))
+            [0 (tools/held-tools citizen)]
+            stages)]
+    (/ elapsed hour-ms)))
+
 (defn- work-hours
   [citizen skill base]
   (tools/hours citizen skill (* base (skill-multiplier citizen skill))))
@@ -374,8 +391,15 @@
   [town citizen-id]
   (let [citizen (d/entity town [:citizen/id citizen-id])
         time (:town/time-ms (d/entity town [:town/id :town]) 0)
-        active (when-let [work (:citizen/practice citizen)]
-                 (experience work time))
+        action (:citizen/action citizen)
+        work (if (:project? action)
+               {:skill (:technique action),
+                :activity (:good action),
+                :mode (if (:experiment? action) :experimentation :independent),
+                :start-ms (:started-ms action),
+                :complete-ms (:complete-ms action)}
+               (:citizen/practice citizen))
+        active (when work (experience work time))
         entries (for [memory (:practice/_detail-for citizen)]
                   (assoc (:practice/data memory)
                     :pending? (boolean (:practice/pending? memory))))

@@ -1,6 +1,7 @@
 (ns learning-lord.town.tax
   (:require [datascript.core :as d]
             [learning-lord.town.goods :as goods]
+            [learning-lord.town.lots :as lots]
             [learning-lord.town.household :as household]
             [learning-lord.town.report :as report]
             [learning-lord.town.treasury :as treasury]))
@@ -74,7 +75,7 @@
 (defn- split-tax
   [amount retained carry]
   (let [due (+ carry (* amount (- 1 retained)))
-        tax (long due)]
+        tax (min amount (long due))]
     [tax (- due tax)]))
 
 (defn forecast-output
@@ -88,23 +89,30 @@
         [(assoc carry good remainder) (- quantity tax)]))))
 
 (defn- collect
-  [town payer kind good amount retained]
-  (when (neg? amount) (throw (ex-info "Negative taxable amount" {})))
-  (if (or (zero? amount) (= retained 1))
-    [town amount]
-    (let [lord (d/entity town [:town/id :town])
-          path (cond-> [(owner payer) kind] good (conj good))
-          carries (:town/tax-carry lord {})
-          ;; Carry fractional coins and units across batches and household
-          ;; members.
-          [tax remainder] (split-tax amount retained (get-in carries path 0))
-          tx (cond-> [{:db/id (:db/id lord),
-                       :town/tax-carry (assoc-in carries path remainder)}]
-               (and (pos? tax) (nil? good)) (conj (treasury/coin-change town
-                                                                        tax)))]
-      [(cond-> (d/db-with town tx)
-         (and (pos? tax) good) (treasury/receive (owner payer) good tax))
-       (- amount tax)])))
+  ([town payer kind good amount retained]
+   (collect town payer kind good amount retained nil))
+  ([town payer kind good amount retained physical-lots]
+   (when (neg? amount) (throw (ex-info "Negative taxable amount" {})))
+   (if (or (zero? amount) (= retained 1))
+     [town amount]
+     (let [lord (d/entity town [:town/id :town])
+           path (cond-> [(owner payer) kind] good (conj good))
+           carries (:town/tax-carry lord {})
+           ;; Carry fractional coins and units across batches and household
+           ;; members.
+           [tax remainder] (split-tax amount retained (get-in carries path 0))
+           tx (cond-> [{:db/id (:db/id lord),
+                        :town/tax-carry (assoc-in carries path remainder)}]
+                (and (pos? tax) (nil? good)) (conj (treasury/coin-change town
+                                                                         tax)))]
+       [(cond-> (d/db-with town tx)
+          (and (pos? tax) good) (treasury/receive
+                                  (owner payer)
+                                  good
+                                  tax
+                                  (when (seq physical-lots)
+                                    (first (lots/split physical-lots tax)))))
+        (- amount tax)]))))
 
 (defn collect-revenue
   [town citizen gross]
@@ -123,12 +131,18 @@
     [town (- gross net)]))
 
 (defn collect-output
-  [town citizen good quantity]
-  (let [share (output-share (effective town citizen :socage) good)
-        [after kept] (collect town citizen :socage good quantity share)]
-    [(if (identical? town after)
-       town
-       (household/observe-socage after citizen good)) kept]))
+  ([town citizen good quantity] (collect-output town citizen good quantity nil))
+  ([town citizen good quantity physical-lots]
+   (let [share (output-share (effective town citizen :socage) good)
+         [after kept]
+           (collect town citizen :socage good quantity share physical-lots)
+         tax-quantity (- quantity kept)
+         taxed (when (seq physical-lots)
+                 (first (lots/split physical-lots tax-quantity)))
+         after (if (identical? town after)
+                 after
+                 (household/observe-socage after citizen good))]
+     (if (seq physical-lots) [after kept taxed] [after kept]))))
 
 (defn- levy
   [town {:keys [e]}]

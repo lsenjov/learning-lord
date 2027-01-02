@@ -186,44 +186,24 @@
 
 (defn- experiment
   [town pupil recipe time available?]
-  (when (and (seq (:inputs (production/recipes recipe)))
-             (or (get (knowledge/records pupil) recipe)
+  (when (and (or (get (knowledge/records pupil) recipe)
                  (get (:citizen/ideas pupil) recipe))
+             (not (knowledge/known? pupil recipe))
              (<= (count (knowledge/missing-techniques pupil recipe)) 1)
-             (not (get-in pupil [:citizen/experiments recipe :success?]))
-             (empty? (production/missing-inputs recipe
-                                                (household/stock town pupil))))
-    (when-let [site (available? town pupil recipe)]
-      (let [inventory (:citizen/inventory pupil {})
-            missing (production/missing-inputs recipe inventory)
-            target (if (seq missing)
-                     (some (fn [[good n]] (household/fetch town pupil good n))
-                           missing)
-                     site)]
-        (cond (nil? target) nil
-              (or (seq missing)
-                  (not= (:position site) (:citizen/position pupil)))
-                (d/db-with town
-                           [[:db/retract (:db/id pupil) :citizen/idle-until-ms]
-                            [:db/retract (:db/id pupil) :citizen/idle-since-ms]
-                            {:db/id (:db/id pupil),
-                             :citizen/activity :preparing-experiment,
-                             :citizen/action (assoc target
-                                               :kind :experiment-trip
-                                               :recipe recipe)}])
-              :else (let [[stock costs] (production/commit-inputs
-                                          inventory
-                                          (:citizen/costs pupil {})
-                                          recipe)]
-                      (reserve
-                        (d/db-with town
-                                   [{:db/id (:db/id pupil),
-                                     :citizen/inventory stock,
-                                     :citizen/costs costs}])
-                        pupil
-                        recipe
-                        time
-                        {:mode :experiment, :site site, :duration hour})))))))
+             (zero? (knowledge/pending pupil recipe)))
+    (when-let [target (available? town pupil recipe)]
+      (d/db-with town
+                 [[:db/retract (:db/id pupil) :citizen/idle-until-ms]
+                  [:db/retract (:db/id pupil) :citizen/idle-since-ms]
+                  {:db/id (:db/id pupil),
+                   :citizen/activity :preparing-experiment,
+                   :citizen/action (cond-> (assoc target
+                                             :started-ms time
+                                             :recipe recipe
+                                             :experiment? true)
+                                     (and (= :household-stock (:kind target))
+                                          (:fetch target))
+                                       (assoc :kind :experiment-trip))}]))))
 
 (defn- personal-contacts
   [pupil]

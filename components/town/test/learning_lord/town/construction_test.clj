@@ -60,14 +60,13 @@
       (is (identical? ordered (commission ordered :alice))))))
 
 (deftest a-multi-material-station-commission-quotes-and-delivers-each-input
-  (let [ready (d/db-with
-                (town/initial-town)
-                [{:household/id :alice,
-                  :household/needs #{:oven},
-                  :household/coins 100000}
-                 {:citizen/id :thomas,
-                  :citizen/inventory
-                    {:roots 8000, :berries 8000, :planks 15, :bricks 24}}])
+  (let [ready (d/db-with (town/initial-town)
+                         [{:household/id :alice,
+                           :household/needs #{:oven},
+                           :household/coins 100000}
+                          {:citizen/id :thomas,
+                           :citizen/inventory
+                             {:salad 16000, :planks 15, :bricks 24}}])
         ordered (construction/commission ready (citizen ready :alice) 0)
         project (:household/order (purse ordered :alice))
         position (:position project)
@@ -95,7 +94,7 @@
            (:asked-coins project)))
     (let [loaded (d/db-with ordered
                             [{:citizen/id :thomas,
-                              :citizen/inventory {:bricks 8, :roots 10000}}])]
+                              :citizen/inventory {:bricks 8, :salad 10000}}])]
       (is (= :delivering-material
              (:activity (construction/decision loaded
                                                (citizen loaded :thomas))))))
@@ -208,9 +207,8 @@
         meeting [576.0 550.0]
         town (d/db-with town
                         [{:place/id :thomas-chest,
-                          :chest/inventory {:roots 7400, :berries 8000},
-                          :chest/costs {:roots (/ 7400 15),
-                                        :berries (/ 8000 30)}}])]
+                          :chest/inventory {:salad 11400},
+                          :chest/costs {:salad (+ (/ 7400 15) (/ 8000 30))}}])]
     (d/db-with town
                (concat (for [id [:joan :will :edith :robert]]
                          {:citizen/id id, :citizen/wake-ms 10000000})
@@ -219,8 +217,8 @@
                        [{:citizen/id :agnes,
                          :citizen/position meeting,
                          :citizen/idle-until-ms 10000000,
-                         :citizen/inventory {:roots 600, :planks 2},
-                         :citizen/costs {:roots 40, :planks 10}}
+                         :citizen/inventory {:salad 600, :planks 2},
+                         :citizen/costs {:salad 40, :planks 10}}
                         {:citizen/id :thomas,
                          :citizen/position [576.0 525.0],
                          :citizen/home-memory
@@ -228,14 +226,14 @@
                          :citizen/trade-memory
                            {:people {:agnes {:position meeting,
                                              :profession :woodcutter}}},
-                         :citizen/inventory {:roots 600},
-                         :citizen/costs {:roots 40}}]))))
+                         :citizen/inventory {:salad 600},
+                         :citizen/costs {:salad 40}}]))))
 
 (deftest an-affordable-bed-need-triggers-a-plank-purchase
   (let [stocked (d/db-with (ready-market)
                            [{:place/id :agnes-chest,
-                             :chest/inventory {:planks 4, :roots 5000},
-                             :chest/costs {:planks 20, :roots 333}}])
+                             :chest/inventory {:planks 4, :salad 5000},
+                             :chest/costs {:planks 20, :salad 333}}])
         ready (d/db-with stocked
                          [{:citizen/id :agnes,
                            :citizen/home-memory (household/home-memory
@@ -381,7 +379,12 @@
     (is (empty? (:household/needs customer)))
     (is (= {:table 1} (:household/shortages customer)))
     (is (nil? (:household/order customer)))
-    (is (= 10430 (:household/coins (purse result :thomas))))
+    (let [sales (filter #(and (= :thomas (:seller %))
+                              (= :accepted (:outcome %))
+                              (= :salad (:good %)))
+                  (town/ledger result))]
+      (is (= (+ 10430 (reduce + 0 (map :coins sales)))
+             (:household/coins (purse result :thomas)))))
     (is (zero? (planks result)))))
 
 (deftest quotes-use-the-carpenters-own-rate-and-the-project-hours
@@ -503,10 +506,10 @@
                (for [id [:alice :hugh]]
                  {:citizen/id id,
                   :citizen/knowledge (knowledge/initial :carpenter),
-                  :citizen/inventory {:planks 1, :roots 600},
+                  :citizen/inventory {:planks 1, :salad 600},
                   :citizen/hydration [900 0]})
                [{:citizen/id :alice, :citizen/position [537.0 509.0]}
-                {:place/id :alice-chest, :chest/inventory {:roots 12000}}]))
+                {:place/id :alice-chest, :chest/inventory {:salad 12000}}]))
         needs (fn [db]
                 (mapv (fn [id]
                         (let [c (citizen db id)]
@@ -524,7 +527,7 @@
     (is (= [1 1] (needs db)))
     (let [shared (d/db-with db
                             [{:place/id :alice-chest,
-                              :chest/inventory {:planks 1, :roots 12000}}])
+                              :chest/inventory {:planks 1, :salad 12000}}])
           purchase
             #(construction/plank-purchase shared (citizen shared %) 0 10000)]
       (is (= [0 0] (needs shared)))
@@ -555,7 +558,7 @@
   (let [db (d/db-with (town/expanded-town 1)
                       [{:household/id :alice, :household/needs #{:mill}}
                        {:citizen/id :thomas,
-                        :citizen/inventory {:planks 4, :stone 4, :roots 8000}}])
+                        :citizen/inventory {:planks 4, :stone 4, :salad 8000}}])
         quarry [{:place/id :stone-quarry,
                  :place/kind :quarry,
                  :place/position [850 390]}]

@@ -23,7 +23,7 @@
        (resident 240000.0 0.0 0.5)
        {:citizen/id :joan,
         :citizen/hydration [900 0],
-        :citizen/inventory {:roots 4800},
+        :citizen/inventory {:salad 4800},
         :citizen/discovered-places
           {:joan-home {:id :joan-home, :kind :home, :position [90.0 144.0]},
            :dry-well {:id :dry-well, :kind :well, :position [180.0 144.0]}}})]))
@@ -81,7 +81,7 @@
 (deftest discretionary-time-retains-lost-capacity
   (let [db (-> (town/initial-town)
                (d/db-with [{:citizen/id :alice,
-                            :citizen/inventory {:thread 6, :roots 4800},
+                            :citizen/inventory {:thread 6, :salad 4800},
                             :citizen/costs {:thread 30}}
                            {:citizen/id :hugh,
                             :citizen/action {:kind :craft,
@@ -124,7 +124,7 @@
                           {:household/id :joan, :household/coins 0}
                           {:citizen/id :joan,
                            :citizen/household :joan,
-                           :citizen/inventory {:roots 4800, :garment 1},
+                           :citizen/inventory {:salad 4800, :garment 1},
                            :citizen/clothing-until-ms 320000}])
           later (nth (iterate #(town/advance % 1000) due) seconds)]
       (is (> (:citizen/clothing-until-ms (joan later)) 360000))

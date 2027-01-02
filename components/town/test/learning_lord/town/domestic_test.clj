@@ -105,7 +105,7 @@
                         :citizen/hydration [900 0],
                         :citizen/clothing-until-ms 0,
                         :citizen/inventory
-                          {:roots 8000, :thread 1, :clothing-block 6}}
+                          {:salad 8000, :thread 1, :clothing-block 6}}
                        {:household/id :edith, :household/coins 0}])
         working (town/advance db 1)
         done (town/advance working 10800000)
@@ -132,7 +132,7 @@
                       [{:citizen/id :edith,
                         :citizen/hydration [900 0],
                         :citizen/clothing-until-ms 0,
-                        :citizen/inventory {:roots 8000, :thread 7, :cloth 6},
+                        :citizen/inventory {:salad 8000, :thread 7, :cloth 6},
                         :citizen/costs {:thread 14, :cloth 60}}
                        {:household/id :edith,
                         :household/economy {:rolling {:effective-rate 1}}}])

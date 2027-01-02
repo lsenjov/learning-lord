@@ -625,7 +625,11 @@
                    (>= amount (:minimum action))
                    (>= seller-price (:minimum-net action)))
               (and buyer-purse
-                   (<= quantity (goods/pack-space buyer good))
+                   (<= quantity
+                       (goods/pack-space buyer
+                                         good
+                                         (goods/meal-lots (:stock source)
+                                                          good)))
                    (<= cost (:household/coins buyer-purse))))
             (or importing? seller-purse)
             (not (same-household? buyer seller))
@@ -766,13 +770,25 @@
                               (or (remembered-price buyer :buy good)
                                   (pricing/baseline good))))
                     costs)
-            [buyer-stock buyer-costs]
-              (goods/add-stock (inventory buyer) costs good quantity cost)
-            [seller-stock seller-costs] (when seller
-                                          (goods/remove-stock (:stock source)
-                                                              (:costs source)
-                                                              good
-                                                              quantity))
+            [seller-stock seller-costs _ physical-lots] (when seller
+                                                          (goods/remove-stock
+                                                            (:stock source)
+                                                            (:costs source)
+                                                            good
+                                                            quantity))
+            physical-lots (if (and importing? (some #{good} food/prepared))
+                            [{:good good,
+                              :kcal quantity,
+                              :grams (* quantity (goods/grams good)),
+                              :ingredients {},
+                              :prepared-ms time}]
+                            physical-lots)
+            [buyer-stock buyer-costs] (goods/add-stock (inventory buyer)
+                                                       costs
+                                                       good
+                                                       quantity
+                                                       cost
+                                                       physical-lots)
             buyer-update (when buyer
                            {:db/id (:db/id buyer),
                             :citizen/inventory buyer-stock,
@@ -784,35 +800,39 @@
                                         [(if exporting? :exports :imports) good]
                                         (fnil + 0)
                                         quantity)))
-            transfers
-              (cond
-                importing? [buyer-update visit-update]
-                (and chest (not (:market? action)))
-                  [{:db/id (:db/id fixture),
-                    :chest/inventory seller-stock,
-                    :chest/costs seller-costs,
-                    :chest/reserved-grams (+ (:chest/reserved-grams fixture 0)
-                                             (* quantity (goods/grams good)))}
-                   {:db/id (:db/id buyer),
-                    :citizen/costs costs,
-                    :citizen/action (merge (select-keys action
-                                                        [:domestic :recipe
-                                                         :production-target])
-                                           {:kind :collect,
-                                            :chest chest,
-                                            :position pickup,
-                                            :good good,
-                                            :quantity quantity,
-                                            :coins amount}),
-                    :citizen/activity :collecting}]
-                (and chest (:market? action)) [{:db/id (:db/id fixture),
-                                                :chest/inventory seller-stock,
-                                                :chest/costs seller-costs}
-                                               (or buyer-update visit-update)]
-                :else [buyer-update
-                       {:db/id (:db/id seller),
-                        :citizen/inventory seller-stock,
-                        :citizen/costs seller-costs}])]
+            transfers (cond importing? [buyer-update visit-update]
+                            (and chest (not (:market? action)))
+                              [{:db/id (:db/id fixture),
+                                :chest/inventory seller-stock,
+                                :chest/costs seller-costs,
+                                :chest/reserved-grams
+                                  (+ (:chest/reserved-grams fixture 0)
+                                     (if (seq physical-lots)
+                                       (reduce + (map :grams physical-lots))
+                                       (* quantity (goods/grams good))))}
+                               {:db/id (:db/id buyer),
+                                :citizen/costs costs,
+                                :citizen/action
+                                  (merge (select-keys action
+                                                      [:domestic :recipe
+                                                       :production-target])
+                                         {:kind :collect,
+                                          :chest chest,
+                                          :position pickup,
+                                          :good good,
+                                          :quantity quantity,
+                                          :coins amount,
+                                          :physical-lots physical-lots}),
+                                :citizen/activity :collecting}]
+                            (and chest (:market? action))
+                              [{:db/id (:db/id fixture),
+                                :chest/inventory seller-stock,
+                                :chest/costs seller-costs}
+                               (or buyer-update visit-update)]
+                            :else [buyer-update
+                                   {:db/id (:db/id seller),
+                                    :citizen/inventory seller-stock,
+                                    :citizen/costs seller-costs}])]
         (let [payments (when (not= (:db/id buyer-purse) (:db/id seller-purse))
                          (cond-> []
                            buyer (conj (report/payment (homes/purse town buyer)
@@ -941,7 +961,11 @@
                                           time
                                           (:market? action)))
         stock (:available source 0)
-        offered (min wanted stock (goods/pack-space buyer good))
+        offered (min wanted
+                     stock
+                     (goods/pack-space buyer
+                                       good
+                                       (goods/meal-lots (:stock source) good)))
         sell-unit (when seller (expected-price seller :sell good))
         buy-unit (when buyer (expected-price buyer :buy good))
         action
@@ -1640,8 +1664,9 @@
                   stop]))))))))
 
 (defn collect
-  [town buyer {:keys [good quantity coins chest position], :as action} time end
-   move-towards]
+  [town buyer
+   {:keys [good quantity coins chest position physical-lots], :as action} time
+   end move-towards]
   (let [store (d/entity town [:place/id chest])
         approach (homes/collection-position town buyer store)]
     (cond (:leading? action)
@@ -1650,7 +1675,8 @@
                                                    (:citizen/costs buyer {})
                                                    good
                                                    quantity
-                                                   coins)]
+                                                   coins
+                                                   physical-lots)]
                 [(d/db-with town
                             [[:db/retract (:db/id buyer) :citizen/action]
                              {:db/id (:db/id buyer),
@@ -1666,14 +1692,16 @@
                                     :leading? true
                                     :position (homes/home-point town buyer))}]
                               (experience/collection buyer time))) time]
-          (or (nil? approach) (> quantity (goods/pack-space buyer good))) [town
-                                                                           end]
+          (or (nil? approach)
+              (> quantity (goods/pack-space buyer good physical-lots)))
+            [town end]
           (= approach (:citizen/position buyer))
             (let [[stock costs] (goods/add-stock (inventory buyer)
                                                  (:citizen/costs buyer {})
                                                  good
                                                  quantity
-                                                 coins)]
+                                                 coins
+                                                 physical-lots)]
               (let [town (d/db-with
                            town
                            (into [[:db/retract (:db/id buyer) :citizen/action]
@@ -1683,7 +1711,9 @@
                                   {:db/id (:db/id store),
                                    :chest/reserved-grams
                                      (- (:chest/reserved-grams store)
-                                        (* quantity (goods/grams good)))}]
+                                        (if (seq physical-lots)
+                                          (reduce + (map :grams physical-lots))
+                                          (* quantity (goods/grams good))))}]
                                  (experience/collection buyer time)))]
                 [town time]))
           :else (move-towards town buyer approach time end))))

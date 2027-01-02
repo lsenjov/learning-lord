@@ -52,7 +52,7 @@
 (deftest the-first-natural-wake-can-bring-breakfast-forward-by-an-hour
   (doseq [order [members (reverse members)]]
     (let [[early late] order
-          db (d/db-with (ready {:roots 600} {:roots 600} {})
+          db (d/db-with (ready {:salad 600} {:salad 600} {})
                         [{:citizen/id early, :citizen/wake-ms dawn-ms}
                          {:citizen/id late,
                           :citizen/wake-ms (+ dawn-ms hour-ms)}])
@@ -70,10 +70,10 @@
       (is (= {} (:citizen/inventory (d/entity alone [:citizen/id early])))))))
 
 (deftest unavailable-breakfast-leaves-the-other-resident-asleep
-  (doseq [db [(ready {:roots 600} {:roots 599} {})
-              (d/db-with (ready {} {} {:roots 1200})
+  (doseq [db [(ready {:salad 600} {:salad 599} {})
+              (d/db-with (ready {} {} {:salad 1200})
                          [{:place/id :alice-chest, :place/owner :joan}])
-              (d/db-with (ready {:roots 1200} {} {})
+              (d/db-with (ready {:salad 1200} {} {})
                          [{:citizen/id :hugh,
                            :citizen/position [541.0 525.0]}])]]
     (let [awake (town/advance db 1)]
@@ -81,7 +81,7 @@
       (is (= [nil (+ dawn-ms hour-ms)] (field awake :citizen/wake-ms))))))
 
 (deftest breakfast-starts-on-arrival-and-lasts-fifteen-minutes
-  (let [db (d/db-with (unfurnished (ready {:roots 1200} {} {}))
+  (let [db (d/db-with (unfurnished (ready {:salad 1200} {} {}))
                       [{:citizen/id :hugh, :citizen/position [545.5 507.0]}])
         ;; Hugh starts 4.5 meters from the meeting point and walks at 1.4
         ;; m/s.
@@ -90,7 +90,7 @@
         fine (town/advance (nth (iterate town/tick db) 32) 16)
         last-ms (town/advance served (dec (* 15 minute-ms)))
         finished (town/advance last-ms 1)]
-    (is (= [{:roots 1200} {}] (field walking :citizen/inventory)))
+    (is (= [{:salad 1200} {}] (field walking :citizen/inventory)))
     (is (= [:gathering-for-breakfast :gathering-for-breakfast]
            (field walking :citizen/activity)))
     (doseq [meal [served fine last-ms]]
@@ -104,18 +104,18 @@
     (is (not (breakfast? finished)))))
 
 (deftest breakfast-uses-the-chest-only-at-its-access-point
-  (let [db (ready {:roots 600} {} {:onions 2000})
+  (let [db (ready {:salad 600} {} {:vegetable-soup 800})
         walking (town/advance db 1000)
         served (town/advance db 60000)
         chest #(d/entity % [:place/id :alice-chest])]
-    (is (= {:onions 2000} (:chest/inventory (chest walking))))
+    (is (= {:vegetable-soup 800} (:chest/inventory (chest walking))))
     (is (= #{:alice-chair :hugh-chair}
            (set (map :chair (field served :citizen/action)))))
     (is (apply not= (field served :citizen/position)))
     (is (= [{} {}]
            (field served :citizen/inventory)
            (field served :citizen/costs)))
-    (is (= {:onions 500}
+    (is (= {:vegetable-soup 200}
            (:chest/inventory (chest served))
            (:chest/costs (chest served))))
     (is (= (repeat 2 (food/initial-deadline dawn-ms))
@@ -123,9 +123,9 @@
 
 (deftest shortages-require-two-real-meals-and-standing-is-allowed
   (doseq [[kind db]
-            [[:table (unfurnished (ready {:roots 1800} {:roots 1800} {}))]
+            [[:table (unfurnished (ready {:salad 1800} {:salad 1800} {}))]
              [:chair
-              (d/db-with (ready {:roots 1800} {:roots 1800} {})
+              (d/db-with (ready {:salad 1800} {:salad 1800} {})
                          [[:db/retractEntity [:place/id :hugh-chair]]])]]]
     (let [first-meal (town/advance db minute-ms)
           needs #(get-in (town/inspect-citizen % :alice) [:household :needs])
@@ -152,15 +152,15 @@
              (count (keep :chair (field first-meal :citizen/action))))))))
 
 (deftest breakfast-can-draw-from-two-reachable-stores
-  (let [db (-> (ready {} {} {:roots 400})
+  (let [db (-> (ready {} {} {:salad 400})
                (town/add-object :alice :wardrobe :wardrobe [540.0 505.0])
                (d/db-with [{:place/id :wardrobe,
-                            :chest/inventory {:roots 800},
-                            :chest/costs {:roots 800}}]))
+                            :chest/inventory {:salad 800},
+                            :chest/costs {:salad 800}}]))
         private (d/db-with db [{:place/id :wardrobe, :place/owner :will}])
         served (town/advance db 120000)]
     (is (not (breakfast? (town/advance private 1))))
-    (is (= {:roots 1200}
+    (is (= {:salad 1200}
            (get-in (town/inspect-citizen db :hugh) [:household :inventory])))
     (is (= [:eating-breakfast :eating-breakfast]
            (field served :citizen/activity)))
@@ -173,7 +173,7 @@
            (get-in (town/inspect-citizen served :alice) [:household :costs])))))
 
 (deftest breakfast-conversation-starts-at-service-and-costs-no-extra-time
-  (let [base (ready {:roots 1200} {} {:roots 9600})
+  (let [base (ready {:salad 1200} {} {:salad 9600})
         db (d/db-with base
                       [{:db/id "interaction", :trade/entry {:time-ms 1}}
                        {:memory/type :trade,
@@ -246,7 +246,7 @@
              (plans/production-plans (second (people heard)) 30000))))))
 
 (deftest a-turn-finishing-as-breakfast-ends-is-complete
-  (let [base (ready {:roots 1200} {} {:roots 9600})
+  (let [base (ready {:salad 1200} {} {:salad 9600})
         alice (:db/id (first (people base)))
         db (d/db-with base
                       (mapcat (fn [time]
@@ -276,13 +276,13 @@
 
 (deftest a-bowl-for-each-diner-shortens-shared-breakfast
   (doseq [[n minutes] [[1 15] [2 12]]]
-    (let [db (d/db-with (ready {:roots 600} {:roots 600} {})
+    (let [db (d/db-with (ready {:salad 600} {:salad 600} {})
                         [{:household/id :alice, :household/bowls n}])
           meal (first (field (town/advance db 1) :citizen/action))]
       (is (= (* minutes minute-ms) (- (:complete-ms meal) (:serve-ms meal)))))))
 
 (deftest only-the-completed-promise-creates-a-task
-  (let [base (ready {:roots 1200} {} {})
+  (let [base (ready {:salad 1200} {} {})
         first-step (town/advance base 1)
         serve (:serve-ms (first (field first-step :citizen/action)))
         asked (town/advance base (- (+ serve 19999) (town/time-ms base)))
@@ -305,7 +305,7 @@
     (is (every? seq (vals (:learned transcript))))))
 
 (deftest the-volunteer-actually-refills-the-jug
-  (let [db (d/db-with (ready {:roots 1200} {} {:roots 9600})
+  (let [db (d/db-with (ready {:salad 1200} {} {:salad 9600})
                       [{:household/id :alice,
                         :household/jug? true,
                         :household/water-ml 600}])

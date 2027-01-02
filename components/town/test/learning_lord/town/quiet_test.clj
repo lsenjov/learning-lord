@@ -14,7 +14,7 @@
              [[:db/retractEntity [:citizen/id :will]]
               {:citizen/id :joan,
                :citizen/hydration [900 0],
-               :citizen/inventory {:roots 4800},
+               :citizen/inventory {:salad 4800},
                :citizen/activity :idle}]))
 
 (defn- seconds [db n] (nth (iterate #(town/advance % 1000) db) n))
@@ -107,7 +107,7 @@
                              :citizen/inventory {},
                              :citizen/hydration [900 start],
                              :citizen/energy-deadline-ms (+ bedtime 60000)}])]
-    (is (= 4200 (get-in hungry [:citizen/inventory :roots])))
+    (is (= 4200 (get-in hungry [:citizen/inventory :salad])))
     (is (= :seeking-water (:citizen/activity thirsty)))
     (is (= :seeking-food (:citizen/activity (joan (town/advance evening 999)))))
     (is (= :going-home
@@ -211,10 +211,10 @@
                              :citizen/energy-deadline-ms (+ bedtime 10000)}])]
     (is (= 4800
            (get-in (joan (town/advance hungry 2499))
-                   [:citizen/inventory :roots])))
+                   [:citizen/inventory :salad])))
     (is (= 4200
            (get-in (joan (town/advance hungry 2500))
-                   [:citizen/inventory :roots])))
+                   [:citizen/inventory :salad])))
     (is (= :idle (:citizen/activity (joan (seconds evening 2)))))
     (is (= :sleeping (:citizen/activity (joan (seconds evening 3)))))))
 
@@ -271,7 +271,7 @@
                           {:household/id :joan, :household/coins 0}
                           {:citizen/id :joan,
                            :citizen/household :joan,
-                           :citizen/inventory {:roots 4800, :garment 1},
+                           :citizen/inventory {:salad 4800, :garment 1},
                            :citizen/clothing-until-ms 4000}])
         before (seconds ready 299)
         dressed (town/advance before 1000)]
@@ -296,7 +296,7 @@
                            :citizen/position pos,
                            :citizen/activity :idle,
                            :citizen/hydration [900 0],
-                           :citizen/inventory {:roots 4800},
+                           :citizen/inventory {:salad 4800},
                            :citizen/fields {:joan-section-1 {:position pos,
                                                              :state state}}}
                           [:db/retractEntity e]))))

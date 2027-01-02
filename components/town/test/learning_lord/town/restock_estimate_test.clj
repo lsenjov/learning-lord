@@ -46,7 +46,7 @@
         db (d/db-with (sim/initial-town)
                       [{:citizen/id :joan,
                         :citizen/fields {:joan-section-1 section},
-                        :citizen/inventory {:roots 4800}}])
+                        :citizen/inventory {:salad 4800}}])
         at (estimate db :joan :potatoes)
         hungry (d/db-with db [{:citizen/id :joan, :citizen/inventory {}}])
         dry (d/db-with db
@@ -160,7 +160,7 @@
         dry (d/db-with
               db
               [{:citizen/id :matilda,
-                :citizen/inventory {:flour 1400, :firewood 1, :roots 8000},
+                :citizen/inventory {:flour 1400, :firewood 1, :salad 8000},
                 :citizen/discovered-places
                   (dissoc (:citizen/discovered-places baker) :dry-well)}])
         wet (d/db-with dry
@@ -197,20 +197,20 @@
     (is (= 4500000 (estimate wet :matilda :bread)))
     (is (nil? (iron-at nil 0)))
     (is (nil? (iron-at 4000 0)))
-    (is (nil? (iron-at 8000 22000 {:roots 100000})))
-    (is (nil? (iron-at 8000 16000 {:roots 100000})))
+    (is (nil? (iron-at 8000 22000 {:salad 100000})))
+    (is (nil? (iron-at 8000 16000 {:salad 100000})))
     (is (= (* 14 3600000) (iron-at 8000 22000)))
     (is (= (* 14 3600000) (iron-at 8000 0)))))
 
 (deftest water-collection-counts-only-actual-loads
   (let [town (settlement/expanded 4)
-        bread-at (fn [berries]
+        bread-at (fn [provisions]
                    (estimate (d/db-with town
                                         [{:citizen/id :matilda,
                                           :citizen/inventory {:flour 1400,
                                                               :firewood 1,
-                                                              :berries
-                                                                berries}}])
+                                                              :salad
+                                                                provisions}}])
                              :matilda
                              :bread))]
     (is (= (+ 4500000 (* 3 120000)) (bread-at 21300)))
@@ -219,13 +219,13 @@
 (deftest a-workshop-uses-the-same-input-recipe-as-its-estimate
   (let [town (d/db-with (settlement/expanded 4)
                         [{:citizen/id :francis,
-                          :citizen/inventory {:firewood 1, :net 1, :roots 8000},
+                          :citizen/inventory {:firewood 1, :net 1, :salad 8000},
                           :citizen/demand-sales-started {:fish 0,
                                                          :net-fishing 0}}])
         db (equipment/equip town (d/entity town [:citizen/id :francis]) :net)
         fisher (d/entity db [:citizen/id :francis])]
     (is (= :fish (:good (economy/decision db fisher 0 false))))
-    (is (= 9000000 (estimate db :francis :smoked-fish)))))
+    (is (= 9000000 (estimate db :francis :smoked-meat)))))
 
 (deftest one-shearing-cannot-supply-two-batches
   (let [db (settlement/expanded 4)

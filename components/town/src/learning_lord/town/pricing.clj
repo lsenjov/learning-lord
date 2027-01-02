@@ -55,9 +55,12 @@
           jobs plan
           maximum 0]
      (if (and (pos? remaining) (seq jobs))
-       (let [{:keys [good missing owned-costs labour-hours]} (first jobs)
-             {:keys [inputs hours], output-quantity :quantity}
-               (production/recipes good)
+       (let [{:keys [good missing owned-costs labour-hours quantity], :as job}
+               (first jobs)
+             buy-prices (merge buy-prices (:quotes job))
+             recipe (production/recipes good)
+             hours (:hours recipe)
+             inputs (:inputs job (:inputs recipe))
              shortfall (get missing material 0)
              allocated (min remaining shortfall)
              value (if (pos? allocated)
@@ -78,9 +81,11 @@
                                         (* needed unit-price)))))
                                0
                                inputs)
-                           margin (- (production/proceeds good
-                                                          (merge starting-prices
-                                                                 sell-prices))
+                           prices (merge starting-prices sell-prices)
+                           margin (- (if quantity
+                                       (* quantity
+                                          (prices (production/output good)))
+                                       (production/proceeds good prices))
                                      other-cost
                                      (* (or labour-hours hours)
                                         production/minimum-hourly-return))]

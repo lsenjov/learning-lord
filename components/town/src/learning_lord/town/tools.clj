@@ -39,26 +39,32 @@
                            (equipment/assigned? citizen item))]
             [(:good item) (:remaining item)]))))
 
-(defn- held-tools
+(defn held-tools
   [citizen]
   (or (:tools citizen)
       (when (and (:citizen/household citizen) (not (map? citizen)))
         (equipped (d/entity-db citizen) citizen))))
 
+(defn estimate
+  "Forecast a stage and the tool life available for the following stage."
+  [held skill base]
+  (reduce
+    (fn [[hours tools] good]
+      (if-let [left (get tools good)]
+        (let [assisted (* (factor good) hours)
+              units (if (= good :rope) 1 (min assisted left))
+              duration (if (= good :rope)
+                         assisted
+                         (max assisted (- hours (saved-hours good left))))]
+          [duration
+           (if (< units left) (update tools good - units) (dissoc tools good))])
+        [hours tools]))
+    [base held]
+    (by-skill skill)))
+
 (defn hours
   [citizen skill base]
-  (if-let [tools (by-skill skill)]
-    (let [held (held-tools citizen)]
-      (reduce (fn [hours good]
-                (if-let [left (get held good)]
-                  (let [rate (factor good)]
-                    (if (= good :rope)
-                      (* rate hours)
-                      (max (* rate hours) (- hours (saved-hours good left)))))
-                  hours))
-        base
-        tools))
-    base))
+  (if (by-skill skill) (first (estimate (held-tools citizen) skill base)) base))
 
 (defn base-hours
   "Return base work represented by real hours, reversing current tool savings."
@@ -76,25 +82,37 @@
         (reverse tools)))
     elapsed))
 
-(defn work
-  [town citizen skill hours]
-  ;; Undo the reductions in reverse order so each item gets credit only for
-  ;; its own savings.
+(defn work-segment
+  [town citizen skill hours pending paused?]
+  ;; Undo reductions in reverse order. A use-based tool stays in service
+  ;; until the stage ends, when its savings count as a single observation.
   (loop [db town
          remaining hours
+         pending pending
          [good & more] (reverse (by-skill skill))]
     (if good
       (if-let [item (equipment/active db citizen good)]
         (let [per-use? (= :uses (:unit item))
               assisted (if per-use? remaining (min remaining (:remaining item)))
-              units (if per-use? 1 assisted)
               saved (saved-hours good assisted)
-              used (-> db
-                       (equipment/wear citizen good units)
-                       (benefits/record-use (d/entity db (:db/id citizen))
-                                            good
-                                            saved
-                                            units))]
-          (recur used (+ remaining saved) more))
-        (recur db remaining more))
-      db)))
+              units (if per-use? 1 assisted)
+              defer? (and per-use? paused?)
+              total (+ saved (get pending good 0))
+              used (if defer?
+                     db
+                     (-> db
+                         (equipment/wear citizen good units)
+                         (benefits/record-use (d/entity db (:db/id citizen))
+                                              good
+                                              total
+                                              units)))]
+          (recur used
+                 (+ remaining saved)
+                 (if defer? (assoc pending good total) (dissoc pending good))
+                 more))
+        (recur db remaining pending more))
+      [db pending])))
+
+(defn work
+  [town citizen skill hours]
+  (first (work-segment town citizen skill hours nil false)))

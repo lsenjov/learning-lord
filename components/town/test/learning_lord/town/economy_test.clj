@@ -155,7 +155,7 @@
   (let [db (d/db-with (town/initial-town :economy)
                       [{:citizen/id :edith,
                         :citizen/hydration [900 0],
-                        :citizen/inventory {:garment 2, :roots 8000},
+                        :citizen/inventory {:garment 2, :salad 8000},
                         :citizen/costs {:garment 80},
                         :citizen/clothing-until-ms 0}])
         tailor (citizen (town/advance db 100) :edith)]
@@ -168,7 +168,7 @@
         stocked (fn [qty]
                   (d/db-with db
                              [{:citizen/id :alice,
-                               :citizen/inventory {:roots qty}}]))
+                               :citizen/inventory {:salad qty}}]))
         action (fn [qty]
                  (:citizen/action (citizen (town/advance (stocked qty) 1)
                                            :alice)))]

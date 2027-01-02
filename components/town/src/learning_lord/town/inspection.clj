@@ -106,7 +106,8 @@
                                         (make-array FileAttribute 0))]
     (try (with-open [writer (io/writer (.toFile temporary) :encoding "UTF-8")]
            (binding [*print-length* nil
-                     *print-level* nil]
+                     *print-level* nil
+                     *print-meta* true]
              (pprint/pprint {:schema (d/schema town),
                              :datoms (mapv (fn [{:keys [e a v tx]}] [e a v tx])
                                        (d/datoms town :eavt))}

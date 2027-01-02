@@ -15,7 +15,8 @@
                   :clothing-block {:state :learning, :source :observation})
         db (d/db-with db [{:citizen/id :alice, :citizen/knowledge records}])
         worker (citizen db :alice)]
-    (is (= #{:water :forage :gather-firewood :thread :cloth :garment}
+    (is (= #{:water :forage :gather-firewood :salad :roasted-vegetables :thread
+             :cloth :garment}
            (knowledge/known worker)))
     (is (not (knowledge/known? (citizen db :hugh) :garment)))
     (is (some #(= :learning (:state %)) (town/knowledge db :alice)))
@@ -37,7 +38,7 @@
                         :citizen/trade-memory
                           {:expected {:sell {:thread {:quantity 1,
                                                       :coins 100}}}},
-                        :citizen/inventory {:roots 8000, :flax 200}}])
+                        :citizen/inventory {:salad 8000, :flax 200}}])
         after (town/advance db 1000)
         working (d/entity after [:citizen/id :edith])]
     (is (= :tailor (:citizen/profession working)))

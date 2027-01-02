@@ -1,5 +1,6 @@
 (ns learning-lord.town.discovery
-  (:require [learning-lord.town.knowledge :as knowledge]
+  (:require [learning-lord.town.kitchen :as kitchen]
+            [learning-lord.town.knowledge :as knowledge]
             [learning-lord.town.personality :as personality]
             [learning-lord.town.production :as production]
             [learning-lord.town.techniques :as tech]))
@@ -43,9 +44,10 @@
 
 (defn- candidate
   [citizen method {:keys [products equipment witnessed recent practised]}]
-  (let [{:keys [inputs workstation requires water-ml]} (production/recipes
-                                                         method)
-        materials (cond-> (into (set (keys inputs))
+  (let [{:keys [workstation requires water-ml]} (production/recipes method)
+        materials (cond-> (into (set (kitchen/materials (production/recipes
+                                                          method)
+                                                        products))
                                 (keys (production/outputs method)))
                     water-ml (conj :water))
         fixtures (set (remove nil? [workstation requires]))
@@ -111,7 +113,7 @@
           (for [[method {:keys [reinforced-ms]}] (:citizen/ideas citizen)
                 :let [recipe (production/recipes method)
                       good (production/output method)
-                      {:keys [failures last-ms success?], :or {failures 0}}
+                      {:keys [failures last-ms], :or {failures 0}}
                         (get (:citizen/experiments citizen) method)
                       trade? (= (:profession recipe)
                                 (:citizen/profession citizen))
@@ -121,7 +123,6 @@
                       curious? (> (+ openness boredom) 1.25)]
                 :when (and recipe
                            (not (knowledge/known? citizen method))
-                           (not success?)
                            (< (- time reinforced-ms) day)
                            (or (nil? last-ms) (> reinforced-ms last-ms))
                            (or trade? need? curious?))]

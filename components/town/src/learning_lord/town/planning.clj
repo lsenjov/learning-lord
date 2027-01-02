@@ -27,6 +27,7 @@
         members (household/member-count town citizen)
         {:keys [target missing], :as reserve} (household/food-reserve town
                                                                       citizen)
+        prepared (household/prepared-reserve town citizen)
         ml (:household/water-ml purse 0)]
     (cond-> []
       (and (:household/jug? purse) (< ml (min water/capacity (* members 600))))
@@ -37,6 +38,15 @@
                :reason "There isn't enough water for everyone to have a drink.",
                :progress (str ml " ml left"),
                :target water/capacity})
+      (:needed? prepared)
+        (conj {:goal :prepare-meals,
+               :shared? true,
+               :title "Prepare meals",
+               :intent "prepare meals",
+               :reason "We need more food ready to eat.",
+               :progress
+                 (str (:ready prepared) " of " (:target prepared) " kcal"),
+               :target (:target prepared)})
       (household/restocking? citizen reserve)
         (conj {:goal :food,
                :shared? true,
@@ -228,6 +238,8 @@
                                  (* 2 (walk home (:position well))))]
                    {:hours (+ (/ metres (* 1.4 3600))
                               (/ water/jug-ms 3600000))}))))
+    :prepare-meals (when-let [a (economy/prepare-food town person time)]
+                     (select-keys a [:hours]))
     :food (food-route town person time)
     (when-let [{:keys [action hours expenses]}
                  (supply-choice town person spec time :bid)]
@@ -368,6 +380,7 @@
           (plans/note plan
                       (case goal
                         :water "Fetching water."
+                        :prepare-meals "Preparing meals."
                         :food "Gathering provisions."
                         (str "Getting " (speech/goods goal nil) "."))))
       town)))
@@ -384,6 +397,7 @@
         purse (household/known-purse town citizen)]
     (case goal
       :water (:household/water-ml purse 0)
+      :prepare-meals (:ready (household/prepared-reserve town citizen))
       :food (delivered-food town citizen)
       :bowl (:household/bowls purse 0)
       :water-jug (if (:household/jug? purse) 1 0)
@@ -398,6 +412,7 @@
 (defn- enough
   [goal]
   (case goal
+    :prepare-meals "There are enough meals ready to eat."
     :food "The household has enough food."
     :water "The jug is full."
     :water-jug "The water jug is in place."
@@ -411,6 +426,10 @@
           (when-not (and (:household/jug? (household/known-purse town citizen))
                          (estimate town citizen spec time))
             "I couldn't refill the jug. I can't reach a well with water.")
+        (= goal :prepare-meals)
+          (when-not (or (:citizen/project citizen)
+                        (economy/prepare-food town citizen time))
+            "I have nothing I can prepare.")
         (= goal :food) (when-not (or (household/unload-food town citizen)
                                      (food-route town citizen time))
                          "I couldn't find a way to bring home more food.")
@@ -436,7 +455,7 @@
        " of "
        target
        (case goal
-         :food " kcal"
+         (:food :prepare-meals) " kcal"
          :water " ml"
          "")))
 

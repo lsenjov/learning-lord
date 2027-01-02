@@ -160,12 +160,31 @@
   (let [context {:sale-floor-kcal 4800,
                  :sales {:potatoes {:sales 3000}, :onions {:sales 7500}},
                  :resale {:potatoes 4/5, :onions 2/5}}]
-    (is (= -600
+    (is (= -800
            (production/hourly-return nil
-                                     :vegetable-stew
+                                     :vegetable-soup
                                      {:potatoes 3000, :onions 7500}
                                      {:potatoes 0, :onions 0}
                                      {}
                                      {}
                                      0
                                      context)))))
+
+(deftest staged-commercial-rates-price-each-technique
+  (let [worker {:citizen/skills {:food-preparation {:multiplier 1},
+                                 :roasting {:multiplier 3}}}
+        recipe (production/recipes :roasted-vegetables)
+        rate (production/hourly-return worker
+                                       :roasted-vegetables
+                                       {}
+                                       {}
+                                       {}
+                                       {:roasted-vegetables 10}
+                                       0)]
+    (is (= 1 (production/batch-hours worker :roasted-vegetables recipe)))
+    (is (= (* 10 (:quantity recipe)) rate))))
+
+(deftest soup-stages-share-the-knifes-remaining-life
+  ;; A quarter hour of assisted work saves 1/16 h, all in preparation.
+  (is (= (- 3/4 1/16)
+         (production/good-hours {:tools {:knife 1/4}} :vegetable-soup))))

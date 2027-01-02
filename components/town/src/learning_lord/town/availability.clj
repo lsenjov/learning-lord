@@ -62,10 +62,16 @@
         next-inputs (when (and production-target (not= batch production-target))
                       (:inputs (production/recipes production-target)))]
     ;; The next step may need more of the same input as the current one.
-    (merge-with +
-                (or (when-not started? (:inputs (production/recipes batch)))
-                    keep)
-                next-inputs)))
+    (if-let [project (:citizen/project seller)]
+      (apply merge-with
+        +
+        {}
+        (map :inputs (drop (:index project) (:stages project))))
+      (merge-with +
+                  (or (:keep-inputs action)
+                      (when-not started? (:inputs (production/recipes batch)))
+                      keep)
+                  next-inputs))))
 
 (defn- stored-stock
   [town seller stores good source time market-time]

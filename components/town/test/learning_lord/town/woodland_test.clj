@@ -180,7 +180,8 @@
         together (d/db-with both [{:citizen/id :will, :citizen/position a}])
         memory #(get-in (person %1 %2) [:citizen/woodland :timber])
         stale (d/db-with together
-                         [{:citizen/id :agnes,
+                         [[:db/retract [:citizen/id :agnes] :citizen/project]
+                          {:citizen/id :agnes,
                            :citizen/action (:citizen/action (person db
                                                                     :agnes))}])
         miss (work stale :agnes day day)

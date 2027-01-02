@@ -24,15 +24,20 @@
       :coins (get account attr 0))))
 
 (defn receive
-  [town payer good amount]
-  (if (d/entity town [:household/id household/estate-id])
-    (warehouse/receive town payer good amount)
-    (let [root (d/entity town [:town/id :town])]
-      (d/db-with
-        town
-        [{:db/id (:db/id root),
-          :town/warehouse
-            (update (:town/warehouse root {}) good (fnil + 0) amount)}]))))
+  ([town payer good amount] (receive town payer good amount nil))
+  ([town payer good amount physical-lots]
+   (if (d/entity town [:household/id household/estate-id])
+     (warehouse/receive town payer good amount physical-lots)
+     (let [root (d/entity town [:town/id :town])]
+       (d/db-with town
+                  [{:db/id (:db/id root),
+                    :town/warehouse (first (goods/add-stock
+                                             (:town/warehouse root)
+                                             {}
+                                             good
+                                             amount
+                                             0
+                                             physical-lots))}])))))
 
 (defn tariff-receipts
   [town]
@@ -49,19 +54,26 @@
 (defn- grant-stock
   [town purse good amount]
   (let [recipient (first (household/members town (:household/id purse)))
-        [tx left]
-          (warehouse/distribute (household/stores town recipient) good amount)]
+        estate? (some? (d/entity town [:household/id household/estate-id]))
+        source (:town/warehouse (d/entity town [:town/id :town]) {})
+        physical-lots (if estate?
+                        (warehouse/stock-lots town good)
+                        (goods/meal-lots source good))
+        [tx left] (warehouse/distribute (household/stores town recipient)
+                                        good
+                                        amount
+                                        physical-lots)]
     (when (pos? left)
       (throw (ex-info "The household lacks storage space for this grant" {})))
-    (if (d/entity town [:household/id household/estate-id])
+    (if estate?
       (warehouse/retry-pending
         (d/db-with town (into tx (warehouse/withdraw town good amount))))
-      (let [stock (:town/warehouse (d/entity town [:town/id :town]))
-            remaining (if (= amount (stock good))
-                        (dissoc stock good)
-                        (update stock good - amount))]
-        (d/db-with town
-                   (conj tx {:town/id :town, :town/warehouse remaining}))))))
+      (d/db-with town
+                 (conj tx
+                       {:town/id :town,
+                        :town/warehouse
+                          (first
+                            (goods/remove-stock source {} good amount))})))))
 
 (defn give
   [town owner good amount]

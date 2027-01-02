@@ -20,7 +20,7 @@
           [{:citizen/id id,
             :citizen/inventory (assoc (:inputs recipe)
                                  :firewood 2
-                                 :roots 5000),
+                                 :roots 12000),
             :citizen/knowledge (select-keys (:citizen/knowledge c)
                                             [good :gather-firewood :water
                                              :forage]),
@@ -49,7 +49,7 @@
             context (economy/production-context db c 0)
             action (economy/decision db c 0 false)]
         (is (> (get-in context [:sales :firewood :sales]) 2))
-        (is (= [:craft good] ((juxt :kind :good) action)))))))
+        (is (= [:take-water good] ((juxt :kind :recipe) action)))))))
 
 (deftest a-baker-can-sell-spare-fuel-and-keeps-the-next-batch
   (let [db (bakers)
@@ -101,7 +101,7 @@
         context (economy/production-context low c 0)
         available
           (production/input-stock context :meat-pie (:tomorrow context))]
-    (is (zero? (:onions available)))
+    (is (zero? (:roots available)))
     (is (= 2 (:firewood available)))
     (is (not= :meat-pie (:good (economy/decision low c 0 false))))))
 
@@ -142,7 +142,7 @@
                   :resale {:onions 1})
         cost (fn [n]
                (- (production/hourly-return nil
-                                            :vegetable-stew
+                                            :vegetable-soup
                                             {:onions n}
                                             {:onions 0}
                                             {}
@@ -150,8 +150,8 @@
                                             0
                                             context)))]
     (is (zero? (cost 7500)))
-    (is (= 500 (cost 12500)))
-    (is (= 1500 (cost 14500)))))
+    (is (= 2000/3 (cost 12500)))
+    (is (= 10000/3 (cost 14500)))))
 
 (deftest a-pack-sale-cannot-take-the-fuel-on-its-way-to-the-oven
   (let [db (d/db-with (bakers)

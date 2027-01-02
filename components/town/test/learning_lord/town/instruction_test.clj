@@ -3,6 +3,7 @@
             [datascript.core :as d]
             [learning-lord.town.instruction :as instruction]
             [learning-lord.town.interface :as town]
+            [learning-lord.town.economy :as economy]
             [learning-lord.town.knowledge :as knowledge]
             [learning-lord.town.learning :as learning]))
 
@@ -119,14 +120,14 @@
                                         (constantly {:position [541.0 507.0]}))
         observing (schedule db)
         observed (instruction/finish observing 2100000)
-        experimenting (schedule
-                        (d/db-with
-                          db
-                          [{:citizen/id :edith, :citizen/position [20.0 20.0]}
-                           {:citizen/id :alice,
-                            :citizen/inventory {:thread 1, :clothing-block 6},
-                            :citizen/knowledge {:garment {:state :aware}}}]))
-        finished (instruction/finish experimenting 3900000)]
+        experiment-db (d/db-with
+                        db
+                        [{:citizen/id :alice,
+                          :citizen/inventory {:thread 1, :clothing-block 6},
+                          :citizen/knowledge {:garment {:state :aware}}}])
+        experiment (economy/experiment-location experiment-db
+                                                (person experiment-db :alice)
+                                                :garment)]
     (let [later (town/advance observing 1000)]
       (doseq [id [:alice :edith]]
         (is (pos? (get-in (town/inspect-citizen later id)
@@ -135,10 +136,11 @@
                             [:motivation :partners])))))
     (is (= action (:citizen/action (person observed :edith))))
     (is (= 450000 (knowledge/pending (person observed :alice) :garment)))
-    (is (zero? (get (:citizen/inventory (person finished :alice))
-                    :clothing-block
-                    0)))
-    (is (= 1800000 (knowledge/pending (person finished :alice) :garment)))))
+    (is (= :craft (:kind experiment)))
+    (is (true? (:experiment? experiment)))
+    (is (= :garment (:recipe experiment)))
+    (is (= {:thread 1, :clothing-block 6}
+           (:citizen/inventory (person experiment-db :alice))))))
 
 (deftest a-wealthy-household-can-start-an-external-carpentry-course
   (let [db (d/db-with (together)
@@ -159,14 +161,81 @@
                         :citizen/knowledge {:garment {:state :aware}}}
                        {:place/id :alice-chest,
                         :chest/inventory {:thread 1, :clothing-block 6}}])
-        preparing (town/advance db 1)
-        done (town/advance preparing 3800000)]
-    (is (= :experiment-trip
-           (:kind (:citizen/action (person preparing :alice)))))
-    (is (= 1800000 (knowledge/pending (person done :alice) :garment)))
-    (is (empty? (select-keys (:chest/inventory
-                               (d/entity done [:place/id :alice-chest]))
-                             [:thread :clothing-block])))))
+        experiment (economy/experiment-location db (person db :alice) :garment)]
+    (let [ready (#'instruction/experiment
+                 db
+                 (person db :alice)
+                 :garment
+                 300000
+                 economy/experiment-location)
+          reached (loop [town ready
+                         trips 0]
+                    (let [action (:citizen/action (person town :alice))]
+                      (if (and (< trips 3) (= :experiment-trip (:kind action)))
+                        (let [arrived (d/db-with town
+                                                 [{:citizen/id :alice,
+                                                   :citizen/position
+                                                     (:position action)}])]
+                          (recur (first (instruction/approach
+                                          arrived
+                                          (person arrived :alice)
+                                          action
+                                          300000
+                                          300001
+                                          nil
+                                          (constantly false)
+                                          economy/experiment-location))
+                                 (inc trips)))
+                        (person town :alice))))]
+      (is (= :craft (:kind (:citizen/action reached))))
+      (is (true? (:experiment? (:citizen/action reached))))
+      (is (= {:thread 1, :clothing-block 6}
+             (select-keys (:citizen/inventory reached)
+                          [:thread :clothing-block]))))
+    (is (= :household-stock (:kind experiment)))
+    (is (nil? (:citizen/project (person db :alice))))
+    (is (= {:thread 1, :clothing-block 6}
+           (select-keys (:chest/inventory (d/entity db
+                                                    [:place/id :alice-chest]))
+                        [:thread :clothing-block])))))
+
+(deftest failed-experiment-consumes-inputs-and-credits-only-time-worked
+  (let [base (d/db-with (together)
+                        [{:citizen/id :alice,
+                          :citizen/inventory {:thread 1, :clothing-block 6},
+                          :citizen/knowledge {:garment {:state :aware}}}])
+        start (first (filter #(> (mod (bit-and 0x7fffffff
+                                               (hash [:alice :garment %]))
+                                      1000000)
+                                 600000)
+                       (range 300000 10000000 1000)))
+        action (economy/experiment-location base (person base :alice) :garment)
+        at-site (d/db-with base
+                           [{:citizen/id :alice,
+                             :citizen/action action,
+                             :citizen/position (:position action)}])
+        [started _] (economy/step at-site
+                                  (person at-site :alice)
+                                  action
+                                  start
+                                  (+ start 100000000)
+                                  (fn [db _ _ time _] [db time]))
+        work (:citizen/action (person started :alice))
+        [failed end] (economy/step started
+                                   (person started :alice)
+                                   work
+                                   start
+                                   (+ start 100000000)
+                                   (fn [db _ _ time _] [db time]))
+        pupil (person failed :alice)
+        study (first (:study/_pending-for pupil))]
+    (is (false? (get-in pupil [:citizen/experiments :garment :success?])))
+    (is (= 1 (get-in pupil [:citizen/experiments :garment :failures])))
+    (is (= end (get-in pupil [:citizen/experiments :garment :last-ms])))
+    (is (empty? (:citizen/inventory pupil)))
+    (is (= :experiment-failure (:study/mode study)))
+    (is (= (/ (- end start) 2) (:study/progress-ms study)))
+    (is (= :garment (:study/recipe study)))))
 
 (deftest an-inbound-trade-prevents-teaching
   (let [db (d/db-with (together)

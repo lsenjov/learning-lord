@@ -18,8 +18,8 @@
                        :citizen/knowledge
                          (dissoc (knowledge/initial :woodcutter) :firewood),
                        :citizen/hydration [900 0],
-                       :citizen/inventory {:roots 600},
-                       :citizen/costs {:roots 40}}
+                       :citizen/inventory {:salad 600},
+                       :citizen/costs {:salad 40}}
                       {:place/id :agnes-chest,
                        :chest/inventory {:roots 4200},
                        :chest/costs {:roots 280}}]
@@ -217,11 +217,11 @@
 (deftest food-only-triggers-a-logging-trip-home-when-the-log-would-not-fit
   (let [db (ready)
         forest {:id :forest, :kind :forest, :position [576.0 1005.0]}
-        start (fn [roots]
+        start (fn [salad]
                 (town/advance (d/db-with db
                                          [{:citizen/id :agnes,
                                            :citizen/position (:position forest),
-                                           :citizen/inventory {:roots roots},
+                                           :citizen/inventory {:salad salad},
                                            :citizen/discovered-places
                                              (assoc (:citizen/discovered-places
                                                       (agnes db))
@@ -232,7 +232,7 @@
     (is (= :cutting-logs (:citizen/activity (agnes (start 5000)))))
     (is (= :agnes-chest (get-in (agnes full) [:citizen/action :chest])))
     (is (= :cutting-logs (:citizen/activity (agnes back))))
-    (is (= {:roots 600} (:citizen/inventory (agnes back))))))
+    (is (= {:salad 600} (:citizen/inventory (agnes back))))))
 
 (deftest a-chest-can-take-food-even-when-it-cannot-fit-the-pending-firewood
   (let [db (ready)
@@ -240,7 +240,7 @@
         ready (d/db-with db
                          [{:citizen/id :agnes,
                            :citizen/position (:position forest),
-                           :citizen/inventory {:roots 3500, :firewood 1},
+                           :citizen/inventory {:salad 3500, :firewood 1},
                            :citizen/deposit :firewood,
                            :citizen/discovered-places
                              (assoc (:citizen/discovered-places (agnes db))
@@ -249,9 +249,9 @@
                            :chest/inventory {:roots 99000}}])
         working (town/advance ready 360000)]
     (is (= :cutting-logs (:citizen/activity (agnes working))))
-    (is (= {:roots 2500, :firewood 1} (:citizen/inventory (agnes working))))
+    (is (= {:salad 2500, :firewood 1} (:citizen/inventory (agnes working))))
     (is (= :firewood (:citizen/deposit (agnes working))))
-    (is (= {:roots 100000}
+    (is (= {:roots 99000, :salad 1000}
            (:chest/inventory (d/entity working [:place/id :agnes-chest]))))))
 
 (deftest splitting-needs-room-for-the-firewood-and-bark

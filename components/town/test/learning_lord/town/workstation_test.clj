@@ -21,11 +21,11 @@
                                    :position (:place/position loom)})
                     (dissoc knowledge :alice-loom))]
     (d/db-with db
-               [{:place/id :alice-chest, :chest/inventory {:roots 9600}}
+               [{:place/id :alice-chest, :chest/inventory {:salad 9600}}
                 {:citizen/id :alice,
                  :citizen/hydration [900 0],
-                 :citizen/inventory {:thread 6, :roots 600},
-                 :citizen/costs {:thread 12, :roots 50},
+                 :citizen/inventory {:thread 6, :salad 600},
+                 :citizen/costs {:thread 12, :salad 50},
                  :citizen/discovered-places knowledge}])))
 
 (deftest cloth-work-uses-a-reachable-loom-approach
@@ -82,7 +82,7 @@
         finished (town/advance started (- complete-ms 60000))]
     (is (= :weaving-cloth (:citizen/activity alice)))
     (is (= position (:citizen/position alice)))
-    (is (= {:roots 600} (:citizen/inventory alice)))
+    (is (= {:salad 600} (:citizen/inventory alice)))
     (is (= 2 (:cloth (:citizen/inventory (citizen finished :alice)))))
     (is (= 32 (:cloth (:citizen/costs (citizen finished :alice)))))))
 
@@ -106,8 +106,8 @@
                           {:citizen/id :hugh,
                            :citizen/position position,
                            :citizen/discovered-places hugh-knowledge,
-                           :citizen/inventory {:thread 6, :roots 4800},
-                           :citizen/costs {:thread 12, :roots 400},
+                           :citizen/inventory {:thread 6, :salad 4800},
+                           :citizen/costs {:thread 12, :salad 400},
                            :citizen/action shared-action}])
         after (town/advance ready 1)
         alice-action (:citizen/action (citizen after :alice))
@@ -120,9 +120,11 @@
     (is (nil? (economy/missing-workstation after (citizen after :hugh))))
     (let [finishing (d/db-with ready
                                [{:citizen/id :alice,
+                                 :citizen/project (:citizen/project
+                                                    (citizen after :alice)),
                                  :citizen/action (assoc alice-action
                                                    :complete-ms 500),
-                                 :citizen/inventory {:roots 4800}}])
+                                 :citizen/inventory {:salad 4800}}])
           result (town/advance finishing 1000)]
       (is (= 3600500
              (:complete-ms (:citizen/action (citizen result :hugh))))))))
@@ -148,8 +150,8 @@
                                          :kind :loom,
                                          :position (:place/position loom)}
                             :hugh-loom second-loom),
-                        :citizen/inventory {:thread 6, :roots 4800},
-                        :citizen/costs {:thread 12, :roots 400}}])
+                        :citizen/inventory {:thread 6, :salad 4800},
+                        :citizen/costs {:thread 12, :salad 400}}])
         action (economy/decision db (citizen db :hugh) 0 false)]
     (let [free (d/db-with db
                           [[:db/retract [:citizen/id :alice] :citizen/action]])]
@@ -183,7 +185,7 @@
                       (d/db-with (loom-town true)
                                  [[:db/retractEntity [:place/id :alice-chest]]
                                   {:citizen/id :alice,
-                                   :citizen/inventory {:roots 5000}}])]
+                                   :citizen/inventory {:salad 5000}}])]
                      [:well
                       (d/db-with (town/initial-town)
                                  [[:db/retractEntity [:place/id :chapel-well]]

@@ -17,7 +17,8 @@
                :citizen/hydration [900 0],
                :citizen/inventory {:onions 2998,
                                    :potatoes 1,
-                                   :berries 19872,
+                                   :berries 18672,
+                                   :salad 1200,
                                    :thread 8,
                                    :clothing-block 4,
                                    :cloth 8},
@@ -195,7 +196,7 @@
         ready (d/db-with db
                          [{:citizen/id :joan,
                            :citizen/discovered-places known,
-                           :citizen/inventory {:roots 600},
+                           :citizen/inventory {:salad 600},
                            :citizen/energy-deadline-ms 0}
                           {:place/id :joan-chest,
                            :chest/inventory {:roots 6000}}])
@@ -203,8 +204,8 @@
         joan (person away :joan)]
     (is (= :seeking-water (:citizen/activity joan)))
     (is (= (* 6 3600000) (:citizen/energy-deadline-ms joan)))
-    (is (= {:roots 600} (:citizen/inventory joan)))
-    (is (= {:roots 5400}
+    (is (= {} (:citizen/inventory joan)))
+    (is (= {:roots 6000}
            (:chest/inventory (d/entity away [:place/id :joan-chest]))))))
 
 (deftest a-blocked-deposit-does-not-recall-a-fed-resident-for-a-refill
@@ -214,7 +215,7 @@
                         :citizen/deposit :bowl,
                         :citizen/inventory {:bowl 1}}
                        {:place/id :edith-chest,
-                        :chest/inventory {:roots 100000}}])
+                        :chest/inventory {:salad 100000}}])
         db (d/db-with db
                       [{:citizen/id :edith,
                         :citizen/home-memory

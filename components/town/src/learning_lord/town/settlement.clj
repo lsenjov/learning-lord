@@ -1,5 +1,6 @@
 (ns learning-lord.town.settlement
-  (:require [learning-lord.town.flock :as flock]
+  (:require [learning-lord.town.kitchen :as kitchen]
+            [learning-lord.town.flock :as flock]
             [learning-lord.town.equipment :as equipment]
             [learning-lord.town.resources :as resources]
             [learning-lord.town.industry :as industry]
@@ -52,8 +53,8 @@
    :citizen/traits (personality/traits seed id),
    :citizen/profession profession,
    :citizen/position position,
-   :citizen/inventory {:roots 8000, :berries 8000},
-   :citizen/costs {:roots (/ 8000 15), :berries (/ 8000 30)},
+   :citizen/inventory (kitchen/starter-stock time),
+   :citizen/costs {:roots 480, :berries 240, :salad 80},
    :citizen/clothing-until-ms (+ time (* 15 86400000)),
    :citizen/energy-deadline-ms (food/initial-deadline time),
    :citizen/hydration [300 time],

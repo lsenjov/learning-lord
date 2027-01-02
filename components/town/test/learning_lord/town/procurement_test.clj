@@ -27,9 +27,11 @@
               asleep
               [{:citizen/id :thomas,
                 :citizen/hydration [900 0],
-                :citizen/inventory
-                  (cond-> (assoc (:citizen/inventory thomas) :roots 8000)
-                    (pos? owned-planks) (assoc :planks owned-planks)),
+                :citizen/inventory (cond-> (-> (:citizen/inventory thomas)
+                                               (dissoc :roots :berries)
+                                               (assoc :salad 8000))
+                                     (pos? owned-planks) (assoc :planks
+                                                           owned-planks)),
                 :citizen/costs (cond-> (:citizen/costs thomas)
                                  (pos? owned-planks) (assoc :planks
                                                        (* owned-planks 14))),
@@ -125,9 +127,9 @@
 
 (deftest a-new-commission-waits-for-the-next-idle-check
   (let [ready (d/db-with (legacy-bed-order 0 5000)
-                         [{:citizen/id :thomas, :citizen/inventory {:roots 600}}
+                         [{:citizen/id :thomas, :citizen/inventory {:salad 600}}
                           {:place/id :thomas-chest,
-                           :chest/inventory {:roots 4200}}])
+                           :chest/inventory {:salad 4200}}])
         before (nth (iterate #(town/advance % 1000) ready) 299)
         ordered (town/advance before 1000)]
     (is (= :idle (:citizen/activity (citizen before :thomas))))
@@ -139,7 +141,7 @@
                          [{:citizen/id :thomas, :citizen/position [576.0 880.0]}
                           [:db/retract [:citizen/id :agnes] :citizen/wake-ms]
                           {:citizen/id :agnes,
-                           :citizen/inventory {:roots 4800, :planks 2}}
+                           :citizen/inventory {:salad 4800, :planks 2}}
                           {:place/id :agnes-chest,
                            :chest/inventory {:planks 16},
                            :chest/costs {:planks 224}}])

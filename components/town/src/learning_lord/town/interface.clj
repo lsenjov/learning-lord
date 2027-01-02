@@ -16,6 +16,7 @@
             [learning-lord.town.household :as household]
             [learning-lord.town.hiring :as hiring]
             [learning-lord.town.industry :as industry]
+            [learning-lord.town.kitchen :as kitchen]
             [learning-lord.town.inspection :as inspection]
             [learning-lord.town.learning :as learning]
             [learning-lord.town.memory :as memory]
@@ -34,6 +35,8 @@
 (def dimensions simulation/dimensions)
 (def places simulation/places)
 (def stations industry/stations)
+(def meal? (set (keys industry/meals)))
+(def meal-label kitchen/label)
 (def label industry/label)
 (def room-layout household/room-layout)
 (def room-layouts household/room-layouts)

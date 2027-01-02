@@ -43,7 +43,7 @@
                         :citizen/deposit :potatoes,
                         :citizen/inventory {}}
                        {:place/id :joan-chest,
-                        :chest/inventory {:potatoes 3000}}])
+                        :chest/inventory {:potatoes 3000, :salad 600}}])
         action (household/stock-target db (d/entity db [:citizen/id :joan]))
         ready (d/db-with db [{:citizen/id :joan, :citizen/action action}])
         tracked (#'simulation/track-time

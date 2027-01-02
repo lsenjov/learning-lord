@@ -114,3 +114,14 @@
                 (.getRGB @#'inspection/sold-color)))
          (is (= (.getRGB @#'inspection/unfulfilled-color) (color 350 359)))
          (finally (.dispose g)))))
+
+(deftest meal-history-shows-one-portion-per-six-hundred-calories
+  (let [db (d/db-with (town/initial-town)
+                      [{:citizen/id :joan, :citizen/inventory {:salad 1800}}
+                       (assoc-in (sale 0 1200 30) [:trade/entry :good] :salad)])
+        {:keys [units average available days]}
+          (#'inspection/history (town/refresh-market db nil) :salad 7)]
+    (is (== 2 units))
+    (is (== 15 average))
+    (is (pos? available))
+    (is (== (:available (peek days)) available))))

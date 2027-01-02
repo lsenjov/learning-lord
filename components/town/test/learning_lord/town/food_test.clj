@@ -107,12 +107,9 @@
         (is (= {:roots 150, :berries 150} (:inventory (joan before-end))))
         (is (= (joan paced-end) (joan end)))
         (is (= expect (:activity (joan end))))
-        (if (= expect :seeking-water)
-          (do (is (= {:roots 200, :berries 200} (:inventory (joan end))))
-              (is (= -200/3 (:energy-kcal (joan end))))
-              (is (:thirsty? (joan end))))
-          (do (is (= {} (:inventory (joan end))))
-              (is (= 700/3 (:energy-kcal (joan end))))))
+        (is (= {:roots 200, :berries 200} (:inventory (joan end))))
+        (is (= -200/3 (:energy-kcal (joan end))))
+        (when (= expect :seeking-water) (is (:thirsty? (joan end))))
         (is (= :sleeping (:activity (joan asleep))))))))
 
 (deftest conservation-from-an-empty-pack
@@ -134,23 +131,23 @@
         working (town/advance ready 1)
         stocked (d/db-with working
                            [{:db/id citizen-id,
-                             :citizen/inventory {:roots 800, :berries 1}}])
+                             :citizen/inventory
+                               {:roots 800, :berries 1, :salad 800}}])
         done (joan (town/advance stocked (dec hour-ms)))]
     (is (= :going-home (:activity done)))
-    (is (= -399/2 (:energy-kcal done)))
-    (is (= {} (:inventory done)))
-    (is (= 0 (:carried-kcal done)))))
+    (is (= -500 (:energy-kcal done)))
+    (is (= {:roots 1000, :berries 201} (:inventory done)))
+    (is (= 2201/2 (:carried-kcal done)))))
 
 (deftest deep-hunger-is-independent-of-playback-chunks
   (let [start (-> (at-forest 0 [900 0] (- (* 1801 36000)))
                   (d/db-with [{:db/id citizen-id,
-                               :citizen/inventory {:roots 5000}}]))
+                               :citizen/inventory {:roots 5000, :salad 5000}}]))
         direct (town/advance start 1000)
         split (reduce town/advance start (repeat 10 100))]
     (is (= (joan direct) (joan split)))
-    (is (= :idle (:activity (joan direct))))
-    (is (= {:roots 2600} (:inventory (joan direct))))
-    (is (= (- 599 1/36) (:energy-kcal (joan direct))))))
+    (is (= {:roots 5000, :salad 2600} (:inventory (joan direct))))
+    (is (= 21563/36 (:energy-kcal (joan direct))))))
 
 (deftest exhaustive-legacy-snapshot
   (let [start hour-ms

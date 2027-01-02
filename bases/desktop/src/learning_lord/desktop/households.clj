@@ -43,9 +43,41 @@
 (defn- inventory-lines
   [items]
   (if (seq items)
-    (map (fn [[good quantity]] (str (title good) ": " (amount quantity)))
+    (map (fn [[good quantity]]
+           (str
+             (if (town/meal? good) (town/meal-label {:good good}) (title good))
+             ": "
+             (if (town/meal? good)
+               (str (amount (/ quantity 600.0)) " portions (" quantity " kcal)")
+               (amount quantity))))
       (sort-by key items))
     ["None"]))
+
+(defn- lot-lines
+  [lots]
+  (for [[good batches] (sort-by key lots)
+        lot batches]
+    (str (town/meal-label lot)
+         ": "
+         (String/format Locale/ROOT
+                        "%.2f"
+                        (object-array [(/ (double (:kcal lot 0)) 600.0)]))
+         " portions ("
+         (:kcal lot 0)
+         " kcal, "
+         (:grams lot 0)
+         " g)")))
+
+(defn- duration-text
+  [milliseconds]
+  (let [seconds (quot (long (max 0 milliseconds)) 1000)
+        hours (quot seconds 3600)
+        minutes (mod (quot seconds 60) 60)
+        seconds (mod seconds 60)]
+    (str (when (pos? hours) (str hours "h "))
+         (when (or (pos? hours) (pos? minutes)) (str minutes "m "))
+         seconds
+         "s")))
 
 (defn- durable-item-lines
   [items]
@@ -167,6 +199,10 @@
       (lines (map #(str "Needs a " (name %)) (remove #{:bed} needs)))
       (lines (map order-text (distinct (keep identity [order bed-order]))))
       (heading "Shared stock")
+      (lines (inventory-lines inventory))
+      (when (seq (:lots house))
+        (stack (heading "Physical portions by batch")
+               (lines (lot-lines (:lots house)))))
       (heading "Durable items")
       (lines (durable-item-lines items))
       (when-let [ml (:production-water house)]
@@ -194,7 +230,6 @@
                    (when (and lit-until-ms (pos? lit-until-ms))
                      (str " · lit until "
                           (inspection/clock-text lit-until-ms))))))
-      (lines (inventory-lines inventory))
       (when home
         (stack
           (heading "Property")
@@ -215,53 +250,102 @@
 (defn- person-lines
   [db person time]
   (let [{:keys [profession inventory needs breakfast sleep-outcome
-                floor-sleep-nights traits motivation benefits resources meals]}
+                floor-sleep-nights traits motivation benefits resources meals
+                techniques products ideas experiments project remaining-work-ms
+                meal-history lots household]}
           (town/inspect-citizen db (:name person))
         seconds (quot (long (:social-ms motivation)) 1000)]
-    (concat [(str "Profession: " (if profession (title profession) "None"))
-             (str "Activity: " (title (:activity person)))]
-            (map (fn [[key label]]
-                   (str label ": " (need-text (needs key) time)))
-              [[:thirst "Thirst"] [:hunger "Hunger"] [:clothing "Clothing"]
-               [:sleep "Sleep"]])
-            [(str "Social need: " (quot seconds 60) "m " (mod seconds 60) "s")
-             (str "Boredom: " (percent (/ (:boredom motivation) 100.0)))
-             (str "Stimulation: " (percent (:stimulation motivation)))]
-            (when breakfast
-              [(if (:chair breakfast)
-                 "Eating breakfast seated"
-                 "Eating breakfast standing")])
-            (when-let [{:keys [surface reason night-ms]} sleep-outcome]
-              [(str "Last sleep: "
-                    (title surface)
-                    (when reason (str " (" (title reason) ")"))
-                    " at "
-                    (inspection/clock-text night-ms))])
-            (when (some? floor-sleep-nights)
-              [(str "Floor nights: " floor-sleep-nights)])
-            ["Personality"]
-            (for [trait [:openness :conscientiousness :extraversion
-                         :agreeableness :neuroticism]]
-              (str (title trait) ": " (percent (traits trait))))
-            (for [[good {:keys [purpose expected-hours-saved uses]}]
-                    (sort-by key benefits)]
-              (str (title good)
-                   (if purpose
-                     (str " · "
-                          (title purpose)
-                          " · "
-                          (Math/round (double expected-hours-saved))
-                          " h saved over lifetime · "
-                          uses
-                          " uses")
-                     " · purpose unknown")))
-            (for [[site {:keys [stock time-ms]}] (sort-by key resources)]
-              (str (title site)
-                   " · " (long stock)
-                   " at " (inspection/clock-text time-ms)))
-            (when (seq meals)
-              [(str "Recent meals: " (str/join ", " (map title meals)))])
-            (cons "Carried goods" (inventory-lines inventory)))))
+    (concat
+      [(str "Profession: " (if profession (title profession) "None"))
+       (str "Activity: " (title (:activity person)))]
+      (map (fn [[key label]] (str label ": " (need-text (needs key) time)))
+        [[:thirst "Thirst"] [:hunger "Hunger"] [:clothing "Clothing"]
+         [:sleep "Sleep"]])
+      [(str "Social need: " (quot seconds 60) "m " (mod seconds 60) "s")
+       (str "Boredom: " (percent (/ (:boredom motivation) 100.0)))
+       (str "Stimulation: " (percent (:stimulation motivation)))]
+      (when breakfast
+        [(if (:chair breakfast)
+           "Eating breakfast seated"
+           "Eating breakfast standing")])
+      (when-let [{:keys [surface reason night-ms]} sleep-outcome]
+        [(str "Last sleep: "
+              (title surface)
+              (when reason (str " (" (title reason) ")"))
+              " at "
+              (inspection/clock-text night-ms))])
+      (when (some? floor-sleep-nights)
+        [(str "Floor nights: " floor-sleep-nights)])
+      ["Personality"]
+      (for [trait [:openness :conscientiousness :extraversion :agreeableness
+                   :neuroticism]]
+        (str (title trait) ": " (percent (traits trait))))
+      (for [[good {:keys [purpose expected-hours-saved uses]}]
+              (sort-by key benefits)]
+        (str (title good)
+             (if purpose
+               (str " · "
+                    (title purpose)
+                    " · "
+                    (Math/round (double expected-hours-saved))
+                    " h saved over lifetime · "
+                    uses
+                    " uses")
+               " · purpose unknown")))
+      (for [[site {:keys [stock time-ms]}] (sort-by key resources)]
+        (str (title site)
+             " · " (long stock)
+             " at " (inspection/clock-text time-ms)))
+      (when (seq meals)
+        [(str "Recent meals: " (str/join ", " (map title meals)))])
+      (when (seq meal-history)
+        (concat ["Meal history"]
+                (for [{:keys [ingredients good kcal grams prepared-ms]}
+                        meal-history]
+                  (str (town/meal-label {:good good, :ingredients ingredients})
+                       " · " kcal
+                       " kcal · " grams
+                       " g · " (inspection/clock-text prepared-ms)))))
+      (when (seq techniques)
+        (concat ["Techniques"]
+                (for [[technique {:keys [state progress-ms required-ms]}]
+                        (sort-by key techniques)]
+                  (str (title technique)
+                       ": "
+                       (title state)
+                       (when (= state :learning)
+                         (str " · " (duration-text progress-ms)
+                              " / " (duration-text required-ms)))))))
+      (when (seq products)
+        [(str "Recognised goods: "
+              (str/join ", " (map title (sort products))))])
+      (when (seq ideas)
+        (concat ["Ideas and evidence"]
+                (for [[method {:keys [missing evidence]}] (sort-by key ideas)]
+                  (str (title method)
+                       " · missing " (title (second missing))
+                       " · evidence " (str/join ", "
+                                                (map title (sort evidence)))))))
+      (when (seq experiments)
+        (concat ["Experiments"]
+                (for [[method {:keys [success? failures]}]
+                        (sort-by key experiments)]
+                  (str (title method)
+                       " · "
+                       (if success? "succeeded" "failed")
+                       (when failures (str " · " failures " failures"))))))
+      (when project
+        [(str "Project: " (title (:method project))
+              " · stage " (inc (:index project 0))
+              "/" (count (:stages project)))])
+      (when remaining-work-ms
+        [(str "Remaining work: " (duration-text remaining-work-ms))])
+      (cons "Carried goods"
+            (concat (inventory-lines inventory)
+                    (when (seq lots)
+                      (cons "Physical portions by batch" (lot-lines lots)))))
+      (when (seq (:lots household))
+        (cons "Shared portions by batch" (lot-lines (:lots household)))))))
 
 (defn- badge
   [design]

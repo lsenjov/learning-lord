@@ -9,6 +9,7 @@
             [learning-lord.town.buildings :as buildings]
             [learning-lord.town.food :as food]
             [learning-lord.town.goods :as goods]
+            [learning-lord.town.lots :as lots]
             [learning-lord.town.warehouse :as warehouse]
             [learning-lord.town.navigation :as navigation]
             [learning-lord.town.room :as room]))
@@ -572,7 +573,7 @@
     (when (:household/home purse)
       (cond-> []
         (and (some #(knowledge/known? citizen %)
-                   [:porridge :fish-stew :vegetable-stew :meat-stew])
+                   [:porridge :pottage :vegetable-soup :meat-stew])
              (not (known-equipment town citizen :cooking-pot)))
           (conj :cooking-pot)
         (and (or (knowledge/known? citizen :iron)
@@ -796,6 +797,14 @@
           id (:household/id purse)
           time (:town/time-ms (d/entity town [:town/id :town]) 0)
           pen (flock/pen-for town id)
+          lots (reduce (fn [result store]
+                         (reduce-kv
+                           (fn [lots good batch-lots]
+                             (update lots good (fnil into []) batch-lots))
+                           result
+                           (or (get (meta (:chest/inventory store)) :lots) {})))
+                 {}
+                 (stores town citizen))
           processing (for [{:keys [e v]} (d/datoms town :aevt :place/batch)
                            :when (= id (:place/owner (d/entity town e)))]
                        (select-keys v [:good :ready-ms]))]
@@ -818,6 +827,7 @@
           (assoc :lit-until-ms (:household/lit-until-ms purse))
         (:household/items purse) (assoc :items
                                    (vec (vals (:household/items purse))))
+        (seq lots) (assoc :lots lots)
         (:household/production-water purse)
           (assoc :production-water (:household/production-water purse))
         (:household/bowls purse) (assoc :bowls (:household/bowls purse))
@@ -910,7 +920,10 @@
         world (room-geometry town)
         n (count members)
         shortage (- (breakfast-kcal members)
-                    (transduce (map pack-kcal) + members))]
+                    (transduce (map #(food/prepared-kcal (:citizen/inventory
+                                                           %)))
+                               +
+                               members))]
     (when (and home
                (= home (:home layout))
                (every? #(and (= home (:citizen/home %))
@@ -933,8 +946,8 @@
          (together [point] (when point (target (repeat n {:position point}))))]
         (if (pos? shortage)
           (let [sources (for [fixture (stores town citizen)
-                              :let [kcal (food/carried-kcal (:chest/inventory
-                                                              fixture))]
+                              :let [kcal (food/prepared-kcal (:chest/inventory
+                                                               fixture))]
                               :when (pos? kcal)
                               :let [meeting (some together
                                                   (access-points layout
@@ -970,19 +983,36 @@
                 (some (comp together :citizen/position) members))))))))
 
 (defn- serve-portion
-  [stocks member]
-  ;; Give whole meals priority across packs before splitting staples.
-  (let [order (sort-by (fn [i] [(not (some #(pos? (get-in stocks [i 0 %] 0))
-                                           (keys industry/meals)))
-                                (not= i member)])
-                       (range (count stocks)))]
-    (reduce (fn [[stocks needed] i]
-              (if (pos? needed)
-                (let [[stock left] (food/portion (stocks i) needed)]
-                  [(assoc stocks i stock) left])
-                (reduced [stocks needed])))
-      [stocks food/meal-kcal]
-      order)))
+  [stocks citizen]
+  (loop [stocks stocks
+         needed food/meal-kcal
+         served []
+         citizen citizen]
+    (if-not (pos? needed)
+      [stocks needed served]
+      (let [options (for [i (range (count stocks))
+                          lot (food/meal-lots (first (stocks i)))]
+                      {:i i, :lot lot, :score (food/satisfaction citizen lot)})
+            {:keys [i lot]} (first (sort-by (fn [{:keys [lot score]}]
+                                              [(- score) (:prepared-ms lot 0)])
+                                            options))]
+        (if-not lot
+          [stocks needed served]
+          (let [quantity (min needed (:kcal lot))
+                [inventory costs _ taken] (goods/remove-stock (first (stocks i))
+                                                              (second (stocks
+                                                                        i))
+                                                              (:good lot)
+                                                              quantity
+                                                              [lot])]
+            (let [portions (if (seq taken) taken [(lots/scale lot quantity)])]
+              (recur (assoc stocks i [inventory costs])
+                     (- needed quantity)
+                     (into served portions)
+                     (update
+                       (into {} citizen)
+                       :citizen/meal-history
+                       #(reduce food/record-meal (or % []) portions))))))))))
 
 (defn breakfast-food
   [members]
@@ -990,15 +1020,20 @@
     (when (and (every? #(= (:citizen/position %)
                            (:position (:citizen/action %)))
                        members)
-               (>= (transduce (map pack-kcal) + members)
+               (>= (transduce (map #(food/prepared-kcal (:citizen/inventory %)))
+                              +
+                              members)
                    (breakfast-kcal members)))
-      (let [[stocks served]
-              (reduce (fn [[stocks served] i]
-                        (let [[stocks remaining] (serve-portion stocks i)]
-                          [stocks (conj served (- food/meal-kcal remaining))]))
-                [packs []]
-                (range (count packs)))]
+      (let [[stocks served served-lots]
+              (reduce (fn [[stocks served served-lots] citizen]
+                        (let [[stocks remaining lots] (serve-portion stocks
+                                                                     citizen)]
+                          [stocks (conj served (- food/meal-kcal remaining))
+                           (conj served-lots lots)]))
+                [packs [] []]
+                members)]
         {:served served,
+         :served-lots served-lots,
          :changes (mapv (fn [citizen [inventory costs]]
                           (cond-> {:db/id (:db/id citizen),
                                    :citizen/inventory (or inventory {})}
@@ -1081,27 +1116,33 @@
 
 (defn- can-deposit-food?
   [citizen chest extra retained]
-  (some #(pos? (storage-space chest %)) (spare-food citizen extra retained)))
+  (some #(if-let [physical (seq (goods/meal-lots (:citizen/inventory citizen)
+                                                 %))]
+           (pos? (lots/fitting physical (warehouse/free-grams chest)))
+           (pos? (storage-space chest %)))
+        (spare-food citizen extra retained)))
 
 (defn- transfer-plan
   [citizen chest]
   (let [good (pending-good citizen)
         home? (= (:fixture/home chest) (:citizen/home citizen))
-        extra (- (pack-kcal citizen) food/meal-kcal)]
+        extra (- (pack-kcal citizen) food/meal-kcal)
+        ready (food/prepared-kcal (:citizen/inventory citizen))]
     (cond (and home? good (pos? (storage-space chest good))) [:store good]
           (and home? (can-deposit-food? citizen chest extra {})) [:deposit
                                                                   extra]
-          (and (neg? extra)
-               (some #(and (pos? (get (:chest/inventory chest) % 0))
-                           (pos? (goods/pack-space citizen %)))
-                     food/edible))
-            [:withdraw (- extra)])))
+          (and (< ready food/meal-kcal)
+               (some #(pos? (lots/fitting
+                              (goods/meal-lots (:chest/inventory chest) %)
+                              (goods/free-grams citizen)))
+                     food/prepared))
+            [:withdraw (- food/meal-kcal ready)])))
 
 (defn- short-of-meals?
   [town citizen]
   (let [others (dec (member-count town citizen))]
     (and (pos? others)
-         (< (food/carried-kcal
+         (< (food/prepared-kcal
               (known-storage-total town citizen :chest/inventory))
             (* others food/meal-kcal)))))
 
@@ -1158,7 +1199,7 @@
                    (when (and (= (:fixture/home store) (:citizen/home citizen))
                               (can-deposit-food? citizen store extra retained))
                      (some-> (stock-action town citizen store)
-                             (assoc :keep retained))))
+                             (assoc :keep (or retained {})))))
                  (known-stores town citizen)))))))
 
 (defn missing-storage?
@@ -1177,54 +1218,75 @@
 (defn stock-target
   ([town citizen] (stock-target town citizen false))
   ([town citizen hungry?]
-   (let [short? (< (pack-kcal citizen) food/meal-kcal)
-         food? (or (and short? (or hungry? (at-home? town citizen)))
+   (let [short? (< (food/prepared-kcal (:citizen/inventory citizen))
+                   food/meal-kcal)
+         food? (or (and short?
+                        (or hungry? (at-home? town citizen))
+                        (pos? (food/prepared-kcal (known-storage-total
+                                                    town
+                                                    citizen
+                                                    :chest/inventory))))
                    (and (spare-food? citizen)
                         (<= (:citizen/preparing-until citizen 0)
                             (:town/time-ms (d/entity town [:town/id :town]) 0))
                         (or (at-home? town citizen)
                             (short-of-meals? town citizen))))]
-     (or (when (or food? (pending-good citizen))
-           (home-transfer town citizen food?))
-         (when short?
-           (let [here (:home (room-at town (:citizen/position citizen)))]
-             (some (fn [store]
-                     (when (and (or hungry? (= (:fixture/home store) here))
-                                (transfer-plan citizen store))
-                       (stock-action town citizen store)))
-                   (known-public-fixtures town citizen storage?))))))))
+     (when-not (< (:town/time-ms (d/entity town [:town/id :town]) 0)
+                  (:citizen/preparing-until citizen 0))
+       (or (when (or food? (pending-good citizen))
+             (home-transfer town citizen food?))
+           (when short?
+             (let [here (:home (room-at town (:citizen/position citizen)))]
+               (some (fn [store]
+                       (when (and (or hungry? (= (:fixture/home store) here))
+                                  (transfer-plan citizen store))
+                         (stock-action town citizen store)))
+                     (known-public-fixtures town citizen storage?)))))))))
 
 (defn- move-food
   ([source target direction kcal-needed space]
-   (move-food source target direction kcal-needed space {}))
+   (move-food source target direction kcal-needed space {} food/edible))
   ([source target direction kcal-needed space keep]
-   (reduce (fn [[[stock costs :as source] [target-stock target-costs :as target]
-                 remaining space] good]
-             (let [kcal (food/kcal-per-unit good)
-                   weight (goods/grams good 1)
-                   quantity
-                     (min (quot space weight)
-                          (max
-                            0
-                            (- (get stock good 0)
-                               (if (= :deposit direction) (get keep good 0) 0)))
-                          (max 0
-                               (if (= :withdraw direction)
-                                 (long (Math/ceil (double (/ remaining kcal))))
-                                 (quot remaining kcal))))]
-               (if (pos? quantity)
-                 (let [[stock costs moved-cost]
-                         (goods/remove-stock stock costs good quantity)]
-                   [[stock costs]
-                    (goods/add-stock target-stock
-                                     target-costs
-                                     good
-                                     quantity
-                                     moved-cost) (- remaining (* quantity kcal))
-                    (- space (* weight quantity))])
-                 [source target remaining space])))
-     [source target kcal-needed space]
-     food/edible)))
+   (move-food source target direction kcal-needed space keep food/edible))
+  ([source target direction kcal-needed space keep candidates]
+   (let [take? (= direction :withdraw)
+         batches (filter #(some #{(:good %)} candidates)
+                   (food/meal-lots (first source)))
+         ready (sort-by (if take? #(/ (:grams %) (:kcal %)) :prepared-ms)
+                        batches)
+         raw (when-not take?
+               (for [good food/staples
+                     :when (some #{good} candidates)]
+                 {:good good, :grams 1, :raw? true}))]
+     (reduce (fn [[source target remaining room]
+                  {:keys [good kcal grams raw?], :as lot}]
+               (let [energy (food/kcal-per-unit good)
+                     limit (if raw?
+                             (min (quot remaining energy) (quot room grams))
+                             (min remaining (lots/fitting [lot] room)))
+                     n (min limit
+                            (- (get (first source) good 0)
+                               (if take? 0 (get keep good 0))))]
+                 (if (pos? n)
+                   (let [[stock costs cost taken] (goods/remove-stock
+                                                    (first source)
+                                                    (second source)
+                                                    good
+                                                    n
+                                                    (when-not raw? [lot]))
+                         weight
+                           (if raw? (* n grams) (reduce + (map :grams taken)))]
+                     [[stock costs]
+                      (goods/add-stock (first target)
+                                       (second target)
+                                       good
+                                       n
+                                       cost
+                                       taken) (- remaining (* n energy))
+                      (- room weight)])
+                   [source target remaining room])))
+       [source target kcal-needed space]
+       (concat raw ready)))))
 
 (defn unloading-plan
   [town citizen]
@@ -1269,14 +1331,16 @@
                (storage? (:place/kind fixture))
                (usable? citizen {:owner (:place/owner fixture)})
                (some #{position} (access-points (room-geometry town) fixture))
-               (>= (food/carried-kcal (:chest/inventory fixture)) withdraw))
+               (>= (food/prepared-kcal (:chest/inventory fixture)) withdraw))
       (let [[[store basis] [pack costs]]
               (move-food [(:chest/inventory fixture) (:chest/costs fixture {})]
                          [(:citizen/inventory citizen {})
                           (:citizen/costs citizen {})]
                          :withdraw
                          withdraw
-                         (goods/pack-space citizen :roots))]
+                         (goods/pack-space citizen :roots)
+                         {}
+                         food/prepared)]
         (d/db-with
           town
           [{:db/id (:db/id fixture), :chest/inventory store, :chest/costs basis}
@@ -1321,10 +1385,16 @@
                                                            (first source))
                                   (- (get (first source) amount 0)
                                      (if take? 0 (get keep amount 0))))
+                      physical (goods/meal-lots (first source) amount)
                       n (min available
                              (if take?
-                               (min quantity (goods/pack-space citizen amount))
-                               (cond-> (storage-space fixture amount)
+                               (min quantity
+                                    (goods/pack-space citizen amount physical))
+                               (cond-> (if (seq physical)
+                                         (lots/fitting physical
+                                                       (warehouse/free-grams
+                                                         fixture))
+                                         (storage-space fixture amount))
                                  deliver (min quantity))))]
                   (if (pos? n)
                     (goods/move source target amount n)
@@ -1379,10 +1449,27 @@
   (or (> missing (/ target 2))
       (and (true? (:citizen/restocking? citizen)) (pos? missing))))
 
+(defn prepared-reserve
+  [town citizen]
+  (let [shared? (managed? town citizen)
+        target (* 1200 (if shared? (member-count town citizen) 1))
+        ready (food/prepared-kcal (if shared?
+                                    (planning-stock town citizen)
+                                    (:citizen/inventory citizen)))]
+    {:target target,
+     :ready ready,
+     :needed? (or (< ready (/ target 2))
+                  (and (:citizen/preparing-meals? citizen false)
+                       (< ready target)))}))
+
 (defn update-restocking
   [town citizen]
-  (let [needed? (restocking? citizen (food-reserve town citizen))]
-    (if (= (:citizen/restocking? citizen false) needed?)
+  (let [needed? (restocking? citizen (food-reserve town citizen))
+        meals? (:needed? (prepared-reserve town citizen))]
+    (if (and (= (:citizen/restocking? citizen false) needed?)
+             (= (:citizen/preparing-meals? citizen false) meals?))
       town
       (d/db-with town
-                 [{:db/id (:db/id citizen), :citizen/restocking? needed?}]))))
+                 [{:db/id (:db/id citizen),
+                   :citizen/restocking? needed?,
+                   :citizen/preparing-meals? meals?}]))))

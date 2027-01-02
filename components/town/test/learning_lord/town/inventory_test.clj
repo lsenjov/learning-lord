@@ -103,8 +103,11 @@
     (is (not (home/missing-storage? food (alice food) {:potatoes 3000})))))
 
 (deftest edible-ingredients-stay-in-the-pack-before-cooking
-  (let [db (at-home {:roots 600, :potatoes 3000, :onions 1500, :firewood 1})
-        job {:kind :craft, :good :vegetable-stew, :activity :cooking}]
+  (let [db (at-home {:salad 600, :potatoes 3000, :onions 2000, :firewood 1})
+        job {:kind :craft,
+             :good :vegetable-soup,
+             :activity :cooking,
+             :keep-inputs {:potatoes 3000, :onions 2000, :firewood 1}}]
     (with-redefs [economy/decision (constantly job)]
       (is (= job (second (#'sim/work-choice db (alice db) 0)))))))
 

@@ -50,7 +50,7 @@
 (defn- food-targets
   ([stock market member-count] (food-targets stock market member-count true))
   ([stock market member-count farmer?]
-   (let [crops [:potatoes :onions]
+   (let [crops (if farmer? [:potatoes :onions] food/staples)
          kcal (* (if farmer? 6 1) food/provision-kcal member-count)
          missing (requirement/shortfall :food kcal stock)
          ;; Allocate unsold food before touching goods wanted by customers.

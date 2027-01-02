@@ -75,7 +75,7 @@
 (deftest household-and-workstation-contention
   (let [db (d/db-with (town/initial-town)
                       [{:citizen/id :alice,
-                        :citizen/inventory {:thread 6, :roots 4800},
+                        :citizen/inventory {:thread 6, :salad 4800},
                         :citizen/costs {:thread 30}}
                        {:citizen/id :hugh,
                         :citizen/action {:kind :craft,
@@ -119,7 +119,7 @@
         section (get-in (citizen db :joan) [:citizen/fields :joan-section-1])
         ready (d/db-with db
                          [{:citizen/id :joan,
-                           :citizen/inventory {:roots 4800},
+                           :citizen/inventory {:salad 4800},
                            :citizen/hydration [900 0],
                            :citizen/position (:position well),
                            :citizen/discovered-places {:chapel-well well},
@@ -134,7 +134,7 @@
     (is (= :idle
            (activity (d/db-with taxed
                                 [{:citizen/id :joan,
-                                  :citizen/inventory {:roots 12000}}]))))))
+                                  :citizen/inventory {:salad 12000}}]))))))
 
 (deftest an-expanded-workshop-upgrades-once-before-adding-ordinary-capacity
   (let [db (week (town/expanded-town 4) :alice :loom 25)

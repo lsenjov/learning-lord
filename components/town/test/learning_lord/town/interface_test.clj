@@ -227,7 +227,7 @@
   [db]
   (d/db-with db
              (for [citizen [:joan :will]]
-               {:citizen/id citizen, :citizen/inventory {:roots 7200}})))
+               {:citizen/id citizen, :citizen/inventory {:salad 7200}})))
 
 (deftest water-exploration
   (let [initial (stocked (town/initial-town :exploration))

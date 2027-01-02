@@ -1,5 +1,6 @@
 (ns learning-lord.town.simulation
   (:require
+    [learning-lord.town.project :as project]
     [learning-lord.town.advance :as advance]
     [learning-lord.town.repairs :as repairs]
     [learning-lord.town.decision :as decision]
@@ -42,6 +43,7 @@
     [learning-lord.town.farming :as farming]
     [learning-lord.town.goods :as goods]
     [learning-lord.town.household :as household]
+    [learning-lord.town.techniques :as techniques]
     [learning-lord.town.hiring :as hiring]
     [learning-lord.town.economy :as economy]
     [learning-lord.town.trade :as trade]
@@ -326,12 +328,26 @@
           hunger (supply/energy-deadline town citizen)
           clothing (:citizen/clothing-until-ms citizen)
           sleep (sleep-deadline citizen time)
-          wake (:citizen/wake-ms citizen)]
+          wake (:citizen/wake-ms citizen)
+          action (:citizen/action citizen)
+          project (or (:citizen/cold-project citizen)
+                      (:citizen/project citizen))
+          assigned (construction/assigned-order town citizen)
+          techniques (into {}
+                           (for [[id record] (:citizen/techniques citizen {})]
+                             [id
+                              (assoc record
+                                :required-ms (techniques/required-ms id))]))]
       (cond-> {:profession (:citizen/profession citizen),
                :traits (personality/traits citizen),
                :activity-experience (skills/activity-experience citizen),
                :motivation (needs/current citizen time),
                :inventory (:citizen/inventory citizen {}),
+               :techniques techniques,
+               :products (:citizen/products citizen #{}),
+               :ideas (:citizen/ideas citizen {}),
+               :experiments (:citizen/experiments citizen {}),
+               :meal-history (vec (:citizen/meal-history citizen)),
                :needs
                  {:thirst
                     (if (>= time thirst) {:status :thirsty} {:due-ms thirst}),
@@ -345,6 +361,16 @@
                                (>= time sleep) {:status :needs-sleep}
                                :else {:due-ms sleep})}}
         (:citizen/company citizen) (assoc :company (:citizen/company citizen))
+        (seq (:citizen/inventory citizen))
+          (assoc :lots (or (get (meta (:citizen/inventory citizen)) :lots) {}))
+        project (assoc :project project)
+        (or (:remaining-ms action)
+            (:remaining-ms assigned)
+            (:remaining-ms project))
+          (assoc :remaining-work-ms
+            (or (:remaining-ms action)
+                (:remaining-ms assigned)
+                (:remaining-ms project)))
         (:citizen/leisure citizen) (assoc :leisure
                                      (:citizen/leisure citizen) :outcomes
                                      (:citizen/outcomes citizen {}))
@@ -508,7 +534,8 @@
 
 (defn- provisioning?
   [town citizen time]
-  (and (:citizen/restocking? citizen)
+  (and (or (:citizen/restocking? citizen)
+           (>= time (supply/energy-deadline town citizen)))
        (supply/can-provision? town citizen time)))
 
 (defn- estate-water
@@ -578,7 +605,11 @@
             [:going-home
              (household/sleep-target town citizen time home-memory)])
           [:idle nil]))
+      (when (and (not thirsty?) (< time (supply/energy-deadline town citizen)))
+        (when-let [job (economy/resume-project town citizen)]
+          [(:activity job) job]))
       (when (and (not thirsty?)
+                 (not (:citizen/project citizen))
                  (< time (supply/energy-deadline town citizen))
                  (knowledge/known? citizen :carpentry)
                  (:remaining-ms (construction/assigned-order town citizen)))
@@ -599,7 +630,7 @@
         [:fetching-water (:citizen/paused-jug citizen)])
       (duty town citizen time :high)
       ;; At home, choose the next job before putting away its ingredients.
-      (when (or (< (food/carried-kcal (:citizen/inventory citizen))
+      (when (or (< (food/prepared-kcal (:citizen/inventory citizen))
                    food/meal-kcal)
                 (not (household/at-home? town citizen)))
         (when-let [target (household/stock-target
@@ -607,11 +638,29 @@
                             citizen
                             (>= time (supply/energy-deadline town citizen)))]
           [(:activity target) target]))
+      (when (and (not thirsty?)
+                 (or (>= time (supply/energy-deadline town citizen))
+                     (and (:citizen/preparing-meals? citizen)
+                          (or (household/at-home? town citizen)
+                              (planning/own citizen :prepare-meals time))
+                          (commitments/available? citizen
+                                                  :prepare-meals
+                                                  time))))
+        (when-let [job (economy/prepare-food town citizen time)]
+          [(:activity job) job]))
+      (when (and (not thirsty?) (get-in citizen [:citizen/project :lot]))
+        (when-let [job (economy/resume-project town citizen)]
+          [(:activity job) job]))
       (when thirsty?
         (when-let [target (exploration/target town citizen position)]
           [:seeking-water target]))
       (when-let [target (when-not thirsty? (water-run town citizen time))]
         [:fetching-water target])
+      (when (and (not thirsty?)
+                 (not provision?)
+                 (not (:citizen/project citizen)))
+        (when-let [job (economy/refill-water town citizen)]
+          [(:activity job) job]))
       (when (and (commitments/expecting citizen :food time)
                  (not (:citizen/restocking? citizen)))
         (when-let [delivery (household/unload-food town citizen)]
@@ -626,7 +675,7 @@
                 [(:activity job) job]
                 (when (farming-only? town)
                   (forage-decision town citizen position))))
-            (when-let [job (when-not provision?
+            (when-let [job (when-not (or provision? (:citizen/project citizen))
                              (or (when-not (farming-only? town)
                                    (or (repairs/decision town citizen time)
                                        (economy/clothing-action town
@@ -636,7 +685,9 @@
                                  (construction/decision town citizen)))]
               [(:activity job) job])
             (when-let [{:keys [activity questions], :as choice}
-                         (when-not (farming-only? town)
+                         (when-not (or (farming-only? town)
+                                       (and (not provision?)
+                                            (:citizen/project citizen)))
                            (economy/decision town
                                              citizen
                                              time
@@ -678,7 +729,8 @@
 
 (defn- keep-for-work
   [town citizen time
-   {:keys [kind good recipe production-target deliver quantity keep]}]
+   {:keys [kind good recipe production-target deliver quantity keep
+           keep-inputs]}]
   (let [batch (or recipe (when (= :craft kind) good) production-target)
         project (when (knowledge/known? citizen :carpentry)
                   (construction/assigned-order town citizen))]
@@ -689,7 +741,7 @@
                            (seq (:citizen/inventory citizen)))
                   (economy/workshop-inputs town citizen time))
                 (when project (construction/required-materials town project))
-                (:inputs (production/recipes batch))
+                (or keep-inputs (:inputs (production/recipes batch)))
                 (cond deliver {deliver quantity}
                       (= kind :fulfil)
                         {good (get (:citizen/inventory citizen) good 0)}
@@ -700,7 +752,11 @@
   (let [[activity target problems :as result]
           (decision/reuse town citizen time decision)
         store
-          (when (and (not (#{:household-stock :fulfil} (:kind target)))
+          (when (and (not (#{:household-stock :fulfil :take-water}
+                           (:kind target)))
+                     (not (or (:batch target)
+                              (:resuming? target)
+                              (:experiment? target)))
                      (household/at-home? town citizen))
             (let [put-away (if (< time (:citizen/preparing-until citizen 0))
                              household/stow
@@ -743,33 +799,38 @@
     town))
 
 (defn- meal
-  [citizen inventory time]
-  (let [good (first (sort-by #(* (food/kcal-per-unit %)
-                                 (- (get inventory % 0)
-                                    (get (:citizen/inventory citizen) % 0)))
-                             food/edible))
-        meals (:citizen/meals citizen [])
-        variety? (and (seq meals) (not (some #{good} meals)))]
-    (when (> (get (:citizen/inventory citizen) good 0) (get inventory good 0))
-      (cond-> {:citizen/meals (vec (take-last 3 (conj meals good)))}
-        variety? (assoc :citizen/needs
-                   (-> (needs/current citizen time)
-                       (dissoc :stimulation)
-                       (update :boredom #(max 0.0 (- % 5.0)))))))))
+  [citizen eaten time]
+  (when (seq eaten)
+    (let [[history benefit] (reduce (fn [[history benefit] lot]
+                                      [(food/record-meal history lot)
+                                       (+ benefit
+                                          (* (/ (:kcal lot) food/meal-kcal)
+                                             (food/satisfaction
+                                               {:citizen/meal-history history}
+                                               lot)))])
+                              [(:citizen/meal-history citizen []) 0]
+                              eaten)]
+      {:citizen/meal-history history,
+       :citizen/meals (vec (take-last 3
+                                      (concat (:citizen/meals citizen)
+                                              (map :good eaten)))),
+       :citizen/needs (-> (needs/current citizen time)
+                          (dissoc :stimulation)
+                          (update :boredom #(max 0.0 (- % benefit))))})))
 
 (defn- eat
   [town citizen time]
   (let [deadline (supply/energy-deadline town citizen)
         stock [(:citizen/inventory citizen {}) (:citizen/costs citizen)]
-        [[inventory costs] replenished-deadline]
-          (food/eat-while-hungry stock deadline time)]
+        [[inventory costs] replenished-deadline eaten]
+          (food/eat-while-hungry citizen stock deadline time)]
     (if (= deadline replenished-deadline)
       town
       (update-citizen (if (household/at-home? town citizen)
                         (equipment/wear town citizen :bowl 1)
                         town)
                       citizen
-                      (merge (meal citizen inventory time)
+                      (merge (meal citizen eaten time)
                              (cond-> {:citizen/inventory inventory,
                                       :citizen/energy-deadline-ms
                                         replenished-deadline}
@@ -1023,6 +1084,14 @@
       (< time thirst) (min thirst)
       (< time hunger) (min hunger))))
 
+(defn- project-break
+  [town citizen action]
+  (when (:project? action)
+    (let [at (:started-ms action)
+          stop (min (next-decision town citizen at Long/MAX_VALUE)
+                    (max at (sleep-deadline citizen at)))]
+      (when (project/interruptible? citizen stop) stop))))
+
 (defn- construction-break
   [town citizen action]
   (when-let [start (:started-ms action)]
@@ -1065,6 +1134,28 @@
                  (household/leaving-home town citizen position next-position)
                  {:citizen/position next-position})) next-time])
      [town end])))
+
+(defn- craft-step
+  [town citizen action time end]
+  (let [stop (project-break town citizen action)
+        left (:started-ms action time)
+        ;; Only new needs interrupt travel. A hungry cook can still start a
+        ;; meal.
+        deadline (when-not (:complete-ms action)
+                   (min (next-decision town citizen left Long/MAX_VALUE)
+                        (sleep-deadline citizen left)))]
+    (cond (and stop (<= time stop end))
+            [(economy/advance-project town citizen stop) stop]
+          (and deadline (< left deadline) (<= deadline time))
+            [(d/db-with town [[:db/retract (:db/id citizen) :citizen/action]])
+             time]
+          :else (economy/step
+                  town
+                  citizen
+                  action
+                  time
+                  (if (and deadline (> deadline time)) (min deadline end) end)
+                  move-towards))))
 
 (defn- market-step
   [town citizen {:keys [position order close-ms complete-ms open-ms]} time end]
@@ -1403,22 +1494,22 @@
             (gather stocked residents serve-ms meal)
             (cancel-breakfast stocked residents)))
         (cancel-breakfast town residents))
-      (if-let [{:keys [served changes]} (household/breakfast-food residents)]
+      (if-let [{:keys [served served-lots changes]} (household/breakfast-food
+                                                      residents)]
         (let [places (map :citizen/action residents)
               missing (cond (not-any? :table places) :table
                             (not-every? :chair places) :chair)
-              changes (mapv (fn [attrs citizen kcal]
+              changes (mapv (fn [attrs citizen kcal portions]
                               (assoc (merge attrs
-                                            (meal citizen
-                                                  (:citizen/inventory attrs)
-                                                  serve-ms))
+                                            (meal citizen portions serve-ms))
                                 :citizen/energy-deadline-ms
                                   (food/replenish
                                     (supply/energy-deadline town citizen)
                                     kcal)))
                         changes
                         residents
-                        served)]
+                        served
+                        served-lots)]
           (-> (reduce #(equipment/wear %1 %2 :bowl 1)
                       (d/db-with town changes)
                       residents)
@@ -1797,7 +1888,7 @@
 (defn- waiting-past?
   [town citizen action end]
   (case (:kind action)
-    :craft (> (or (:complete-ms action) 0) end)
+    :craft (and (not (:project? action)) (> (or (:complete-ms action) 0) end))
     :market (and (= (:citizen/position citizen) (:position action))
                  (< end (:close-ms action))
                  (< end (or (:complete-ms action) (:open-ms action)))
@@ -1898,17 +1989,18 @@
                                move-towards
                                urgent?)
                     :hiring-talk [town end]
-                    (:experiment-trip :study-trip) (instruction/approach
-                                                     town
-                                                     citizen
-                                                     action
-                                                     time
-                                                     end
-                                                     move-towards
-                                                     urgent?
-                                                     economy/craft-location)
+                    (:experiment-trip :study-trip)
+                      (instruction/approach town
+                                            citizen
+                                            action
+                                            time
+                                            end
+                                            move-towards
+                                            urgent?
+                                            economy/experiment-location)
                     (:water-run :work-water)
                       (jug-step town citizen action time end)
+                    :craft (craft-step town citizen action time end)
                     :study [town end]
                     :breakfast (breakfast-step town citizen action time end)
                     :repair
@@ -2096,8 +2188,8 @@
                        time
                        (conj instant-actions :market))
               (#{:repair :farm :trade :dress :craft :install-ware :water-run
-                 :recruit :work-water :household-stock :fulfil :check-order
-                 :build-bed :build-object}
+                 :recruit :work-water :abandon :take-water :household-stock
+                 :fulfil :check-order :build-bed :build-object}
                (:kind target))
                 (recur (update-citizen town
                                        citizen
@@ -2298,7 +2390,7 @@
                                         citizens
                                         start
                                         urgent?
-                                        economy/craft-location)
+                                        economy/experiment-location)
         town
           (if (identical? town scheduled) town (interactions scheduled start))
         end (reduce (fn [limit {:keys [v]}] (min limit (:complete-ms v limit)))
@@ -2463,7 +2555,9 @@
             (:build-bed :build-object)
               (min (:complete-ms action start)
                    (or (construction-break town citizen action) Long/MAX_VALUE))
-            (:study :farm :craft) (:complete-ms action start)
+            (:study :farm) (:complete-ms action start)
+            :craft (or (project-break town citizen action)
+                       (:complete-ms action start))
             :breakfast (if (<= (:arrival-ms action) (:serve-ms action) start)
                          (:complete-ms action)
                          start)

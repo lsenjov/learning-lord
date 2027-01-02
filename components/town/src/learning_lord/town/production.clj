@@ -1,5 +1,6 @@
 (ns learning-lord.town.production
-  (:require [learning-lord.town.industry :as industry]
+  (:require [learning-lord.town.kitchen :as kitchen]
+            [learning-lord.town.industry :as industry]
             [learning-lord.town.knowledge :as knowledge]
             [learning-lord.town.skills :as skills]
             [learning-lord.town.food :as food]
@@ -74,6 +75,18 @@
   (let [{:keys [quantity joint]} (recipes recipe-id)]
     (merge {(output recipe-id) quantity} joint)))
 
+(defn finishing-outputs
+  "Only the final stage produces stock at its current deadline."
+  [citizen]
+  (let [{:keys [kind good complete-ms lot]} (:citizen/action citizen)
+        project (or (:citizen/cold-project citizen) (:citizen/project citizen))]
+    (when (and (= :craft kind)
+               complete-ms
+               (or (nil? project)
+                   (and (= (inc (:index project)) (count (:stages project)))
+                        (not (:experiment? project)))))
+      (if lot {(:good lot) (:kcal lot)} (outputs good)))))
+
 (defn proceeds
   [recipe-id sell-prices]
   (reduce-kv (fn [total good quantity]
@@ -144,10 +157,14 @@
 (def minimum-hourly-return 20)
 
 
-(defn good-hours
-  [citizen good]
-  (/ (skills/hours-ms (skills/good-hours citizen good (:hours (recipes good))))
-     3600000))
+(defn batch-hours
+  [citizen good batch]
+  (if-let [stages (:stages batch)]
+    (skills/staged-hours citizen good stages)
+    (/ (skills/hours-ms (skills/good-hours citizen good (:hours batch)))
+       3600000)))
+
+(defn good-hours [citizen good] (batch-hours citizen good (recipes good)))
 
 (defn stock-hours
   [good quantity]
@@ -157,7 +174,8 @@
 
 (defn workshop-good?
   [good]
-  (not (#{:farmer :woodcutter :domestic} (:profession (recipes good)))))
+  (and (not (:practice-only? (recipes good)))
+       (not (#{:farmer :woodcutter :domestic} (:profession (recipes good))))))
 
 (defn- owned-cost
   [inventory costs buy-prices good quantity]
@@ -255,6 +273,13 @@
         [{} surplus]
         goods))))
 
+(declare input-stock)
+
+(defn- projected-meal
+  [worker method stock]
+  (when-let [plan (and (:stages (recipes method)) (:ingredient-plan worker))]
+    (plan method stock)))
+
 (defn hourly-return
   ([citizen good inventory costs buy-prices sell-prices extra-hours]
    (hourly-return citizen
@@ -266,15 +291,32 @@
                   extra-hours
                   {}))
   ([citizen good inventory costs buy-prices sell-prices extra-hours context]
-   (let [values (input-costs context
+   (let [recipe (recipes good)
+         batch (when (:stages recipe)
+                 (or (projected-meal citizen
+                                     good
+                                     (input-stock context good inventory))
+                     (kitchen/resolve-batch
+                       recipe
+                       (merge-with max
+                                   inventory
+                                   (select-keys (:inputs recipe)
+                                                [:firewood :charcoal]))
+                       #(get buy-prices % 0))))
+         buy-prices (merge buy-prices (:quotes batch))
+         values (input-costs context
                              good
                              inventory
                              costs
                              buy-prices
-                             (:inputs (recipes good)))
+                             (:inputs (or batch recipe)))
          input-value (reduce + (vals values))]
-     (/ (- (proceeds good sell-prices) input-value)
-        (+ (good-hours citizen good) extra-hours)))))
+     (/ (- (if batch
+             (* (:quantity batch) (get sell-prices (output good) 0))
+             (proceeds good sell-prices))
+           input-value)
+        (+ (batch-hours citizen good (if (:stages batch) batch recipe))
+           extra-hours)))))
 
 (defn score
   "Order by purpose, then coverage per coin earned per active hour."
@@ -293,6 +335,7 @@
       (for [[good {:keys [profession quantity], :as recipe}] recipes
             :when (and (known good)
                        (:tradable? recipe true)
+                       (not (:practice-only? recipe))
                        (not= :woodcutter profession)
                        (not= good :sheep))
             :let [crop? (= :farmer profession)
@@ -365,7 +408,8 @@
 (defn next-job
   ([good inventory] (next-job (:profession (recipes good)) good inventory))
   ([worker good inventory]
-   (let [missing (missing-inputs good inventory)
+   (let [batch (projected-meal worker good inventory)
+         missing (or (:missing batch) (missing-inputs good inventory))
          intermediate (first (sort (filter
                                      #(and (knowledge/known? worker %)
                                            (or (= (:profession (recipes good))
@@ -375,7 +419,9 @@
                                      (keys missing))))]
      (if intermediate
        (next-job worker intermediate inventory)
-       {:good good, :missing missing}))))
+       (assoc batch
+         :good good
+         :missing missing)))))
 
 (defn- remove-inputs
   [inventory costs buy-prices quantities]
@@ -469,14 +515,15 @@
                      (first ranked))
            target (last score)]
        (if target
-         (let [{:keys [good missing]}
+         (let [{:keys [good missing inputs quantity], :as job}
                  (next-job worker target (input-stock context target inventory))
                recipe (recipes good)
                labour (good-hours worker good)
                hours (+ hours labour)]
            (if (> hours 12)
              plan
-             (let [owned (merge-with - (:inputs recipe) missing)
+             (let [buy-prices (merge buy-prices (:quotes job))
+                   owned (merge-with - (or inputs (:inputs recipe)) missing)
                    [stock basis actual-owned-costs]
                      (remove-inputs inventory costs buy-prices owned)
                    owned-costs (input-costs context
@@ -492,12 +539,12 @@
                                 0
                                 missing)
                    [carry retained]
-                     (reduce-kv (fn [[carry retained] output quantity]
-                                  (let [[carry kept]
-                                          (forecast carry output quantity)]
-                                    [carry (assoc retained output kept)]))
-                                [carry {}]
-                                (outputs good))
+                     (reduce-kv
+                       (fn [[carry retained] output quantity]
+                         (let [[carry kept] (forecast carry output quantity)]
+                           [carry (assoc retained output kept)]))
+                       [carry {}]
+                       (if quantity {(output good) quantity} (outputs good)))
                    [stock basis] (if (some pos? (vals retained))
                                    (complete-batch
                                      stock
@@ -516,9 +563,7 @@
                       basis
                       hours
                       (conj plan
-                            (cond-> {:good good,
-                                     :missing missing,
-                                     :owned-costs owned-costs}
+                            (cond-> (assoc job :owned-costs owned-costs)
                               (:track-purpose? context) (assoc :priority
                                                           (first score))
                               (not= labour (:hours recipe)) (assoc :labour-hours

@@ -1,5 +1,6 @@
 (ns learning-lord.town.world
-  (:require [learning-lord.town.knowledge :as knowledge]
+  (:require [learning-lord.town.kitchen :as kitchen]
+            [learning-lord.town.knowledge :as knowledge]
             [learning-lord.town.skills :as skills]
             [learning-lord.town.personality :as personality]
             [datascript.core :as d]
@@ -212,9 +213,8 @@
                                                                   section)}]))
                                  (when (= profession :farmer)
                                    (farming/sections name position)))
-                         :citizen/inventory {:roots 8000, :berries 8000}
-                         :citizen/costs {:roots (/ 8000 15),
-                                         :berries (/ 8000 30)}
+                         :citizen/inventory (kitchen/starter-stock 0)
+                         :citizen/costs {:roots 480, :berries 240, :salad 80}
                          :citizen/clothing-until-ms (* wear-days day-ms)
                          :citizen/hydration [thirsty-water-ml 0]
                          :citizen/activity :seeking-water)))]

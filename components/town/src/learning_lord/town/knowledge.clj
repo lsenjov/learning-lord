@@ -35,7 +35,7 @@
 
 (defn initial
   [profession]
-  (zipmap (concat [:forage :water :gather-firewood] (backgrounds profession))
+  (zipmap (concat tech/basic-methods (backgrounds profession))
           (repeat {:state :known, :source :background})))
 
 (defn trained

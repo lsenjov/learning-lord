@@ -37,7 +37,8 @@
                                (#{:loom :sawbench} (:place/kind %)))
                       (:place/kind %))
                    places)))
-      (is (every? #(and (= {:roots 8000, :berries 8000} (:citizen/inventory %))
+      (is (every? #(and (= {:roots 7200, :berries 7200, :salad 1200}
+                           (:citizen/inventory %))
                         (= (* 15 24 60 60 1000) (:citizen/clothing-until-ms %)))
                   residents)))))
 
@@ -140,7 +141,8 @@
       (is (= 1 (count (household/members db household/estate-id))))
       (is (= :lord (:citizen/profession ruler)))
       (is (= household/estate-id (:citizen/id ruler)))
-      (is (= #{:forage :water :gather-firewood} (knowledge/known ruler)))))
+      (is (= #{:forage :water :gather-firewood :salad :roasted-vegetables}
+             (knowledge/known ruler)))))
   (let [db (settlement/expanded 4)
         ruler (person db household/estate-id)
         home (d/entity db [:place/id :lord-home])]
@@ -152,7 +154,8 @@
     (is (= [8.0 6.0]
            (let [[left top right bottom] (:bounds (:home/room home))]
              [(- right left) (- bottom top)])))
-    (is (= {:roots 8000, :berries 8000} (:citizen/inventory ruler)))
+    (is (= {:roots 7200, :berries 7200, :salad 1200}
+           (:citizen/inventory ruler)))
     (is (= #{:bed :chest :table :chair}
            (set (map :kind (:fixtures (household/room-layout db :lord-home))))))
     (is (navigation/route (household/room-geometry db)

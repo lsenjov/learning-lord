@@ -1,5 +1,7 @@
 (ns learning-lord.town.expansion-test
-  (:require [learning-lord.town.supply :as supply]
+  (:require [learning-lord.town.simulation :as simulation]
+            [learning-lord.town.trade :as trade]
+            [learning-lord.town.supply :as supply]
             [learning-lord.town.availability :as availability]
             [learning-lord.town.flock :as flock]
             [learning-lord.town.equipment :as equipment]
@@ -20,68 +22,98 @@
     (is (= 18 (count (town/peasants db))))
     (is (= 14 (count (town/plots db))))
     (is (= 180000 (reduce + (map :v (d/datoms db :aevt :household/coins)))))
-    (is (= 225 (* 8 (pricing/baseline :bread))))
-    (is (= 4800 (food/carried-kcal {:bread 8, :flour 1400, :wheat 1600})))
+    (is (= 225 (* 4760 (pricing/baseline :bread))))
+    (is (= 4760 (food/carried-kcal {:bread 4760, :flour 1400, :wheat 1600})))
     (is (= #{:hand-grind :coarse-meal}
            (set (production/methods-by-good :coarse-meal))))
-    (is (= [[{:bread 7} {:bread 7}] 0]
-           (food/portion [{:bread 8} {:bread 8}] 600)))))
+    (is (= [[{:bread 4160} {:bread 4160}] 0]
+           (food/portion [{:bread 4760} {:bread 4760}] 600)))))
 
-(deftest baking-commits-water-and-reserves-the-oven
-  (let [db @grain-town
-        baker #(d/entity % [:citizen/id :matilda])
-        purse #(d/entity % [:household/id :matilda])
-        action (economy/craft-location db (baker db) :bread)
+(defn- at-action
+  [db id action time]
+  (let [at-site (d/db-with db
+                           [{:citizen/id id,
+                             :citizen/action action,
+                             :citizen/position (:position action)}])]
+    (first (economy/step at-site
+                         (d/entity at-site [:citizen/id id])
+                         action
+                         time
+                         (inc time)
+                         nil))))
+
+(defn- finish-stage
+  [db id]
+  (let [person (d/entity db [:citizen/id id])
+        action (:citizen/action person)]
+    (first (economy/step db
+                         person
+                         action
+                         (:started-ms action)
+                         (:complete-ms action)
+                         nil))))
+
+(defn- bake
+  [db fuel]
+  (let [baker #(d/entity % [:citizen/id :matilda])
         ready (d/db-with db
                          [{:citizen/id :matilda,
-                           :citizen/action action,
-                           :citizen/position (:position action),
-                           :citizen/inventory {:flour 1400, :firewood 1},
-                           :citizen/costs {:flour 170, :firewood 5}}])
-        bake #(first (economy/step %
-                                   (baker %)
-                                   (:citizen/action (baker %))
-                                   0
-                                   7200000
-                                   nil))
-        supplied (d/db-with ready
-                            [{:household/id :matilda,
-                              :household/production-water 900}])
-        supplied (d/db-with supplied
+                           :citizen/inventory {:flour 1400, fuel 1},
+                           :citizen/costs {:flour 170, fuel 5}}
+                          {:household/id :matilda,
+                           :household/production-water 900}])
+        water (economy/prepare-food ready (baker ready) 0)
+        fetched (at-action ready :matilda water 0)
+        knead (economy/prepare-food fetched (baker fetched) 1)
+        dough (at-action fetched :matilda knead 1)
+        t (get-in (baker dough) [:citizen/action :complete-ms])
+        formed (finish-stage dough :matilda)
+        oven (economy/resume-project formed (baker formed))
+        baking (at-action formed :matilda oven t)
+        result (finish-stage baking :matilda)]
+    (let [hungry (d/db-with dough
                             [{:citizen/id :matilda,
-                              :citizen/home-memory (household/home-memory
-                                                     supplied
-                                                     (baker supplied))}])
-        stale (d/db-with supplied
-                         [{:household/id :matilda,
-                           :household/production-water 0}])
-        checked (bake stale)
-        started (bake supplied)
-        result (bake started)]
-    (is (= :craft (:kind action)))
-    (is (nil? (:citizen/action (baker (bake ready)))))
-    (is (= 900
-           (:household/production-water (household/known-purse stale
-                                                               (baker stale)))))
-    (is (= 0
-           (:household/production-water
-             (household/known-purse checked (baker checked)))))
-    (is (= (:citizen/inventory (baker stale))
-           (:citizen/inventory (baker checked))))
-    (is (= 100 (:household/production-water (purse started))))
+                              :citizen/energy-deadline-ms 1000,
+                              :citizen/hydration [900 0]}])]
+      (is (= 1000 (#'simulation/waiting-until hungry 2 (baker hungry)))))
+    (let [lost (d/db-with formed
+                          (cons {:citizen/id :matilda, :citizen/inventory {}}
+                                (for [{:keys [e]} (d/datoms formed
+                                                            :aevt
+                                                            :chest/inventory)]
+                                  {:db/id e, :chest/inventory {}})))
+          discard (economy/resume-project lost (baker lost))
+          discarded (at-action lost :matilda discard t)]
+      (is (= :abandon (:kind discard)))
+      (is (nil? (:citizen/project (baker discarded))))
+      (is (empty? (:citizen/inventory (baker discarded)))))
+    (is (= :take-water (:kind water)))
     (is (= 100
-           (:household/production-water
-             (household/known-purse started (baker started)))))
-    (is (empty? (:citizen/inventory (baker started))))
-    (is (nil? (economy/craft-location started
-                                      (d/entity started [:citizen/id :simon])
+           (:household/production-water (d/entity fetched
+                                                  [:household/id :matilda]))))
+    (is (= {:flour 1400, fuel 1} (:citizen/inventory (baker fetched))))
+    (is (= {fuel 1} (:citizen/inventory (baker dough))))
+    (is (nil? (production/finishing-outputs (baker dough))))
+    (is (nil? (economy/restock-estimate dough (baker dough) :bread 2)))
+    (is (= {:bread 4760} (production/finishing-outputs (baker baking))))
+    (is (= :dough-making (get-in (baker dough) [:citizen/action :technique])))
+    (is (nil? (get-in (baker dough) [:citizen/project :workstation])))
+    (is (some? (:workstation oven)))
+    (is (empty? (:citizen/inventory (baker baking))))
+    (is (nil? (economy/craft-location baking
+                                      (d/entity baking [:citizen/id :simon])
                                       :bread)))
-    (is (= {:bread 8} (:citizen/inventory (baker result))))
-    (is (pos? (:place/released-ms
-                (d/entity result [:place/id (:workstation action)]))))))
+    (is (= {:bread 4760} (:citizen/inventory (baker result))))
+    (is (nil? (:citizen/project (baker result))))
+    (is (pos? (:place/released-ms (d/entity result
+                                            [:place/id (:workstation oven)]))))
+    result))
 
-(deftest breakfast-allocates-whole-loaves-before-dividing-roots
-  (let [meal (household/breakfast-food [{:citizen/inventory {:bread 2}}
+(deftest baking-commits-water-and-reserves-the-oven
+  (bake @grain-town :firewood))
+
+(deftest breakfast-shares-bread-and-leaves-unprepared-roots
+  (let [meal (household/breakfast-food [{:citizen/inventory {:bread 1200}}
                                         {:citizen/inventory {:roots 200}}])]
     (is (= [600 600] (:served meal)))
     (is (= [{} {:roots 200}] (mapv :citizen/inventory (:changes meal))))))
@@ -122,24 +154,67 @@
 (deftest a-pot-is-shared-and-raw-materials-are-not-meals
   (let [db (d/db-with @fishing-town
                       [{:citizen/id :gilbert,
-                        :citizen/inventory {:coarse-meal 1550, :firewood 1}}
+                        :citizen/inventory {:coarse-meal 1550, :firewood 1},
+                        :citizen/knowledge {:porridge {:state :known}}}
                        {:household/id :lucy, :household/production-water 3000}])
-        cooked (perform db :gilbert :porridge)]
-    (is
-      (= :porridge
-         (:good
-           (economy/decision db (d/entity db [:citizen/id :gilbert]) 0 true))))
-    (is (= 0 (food/carried-kcal {:coarse-meal 1550, :fish 1200})))
-    (is (= 4800
-           (food/carried-kcal (:citizen/inventory
-                                (d/entity cooked [:citizen/id :gilbert])))))
+        person #(d/entity % [:citizen/id :gilbert])
+        fetch-action (economy/prepare-food db (person db) 0)
+        at-home (d/db-with db
+                           [{:citizen/id :gilbert,
+                             :citizen/action fetch-action,
+                             :citizen/position (:position fetch-action)}])
+        fetched (first (economy/step at-home
+                                     (person at-home)
+                                     fetch-action
+                                     0
+                                     1
+                                     (fn [db _ _ time _] [db time])))
+        stage-action (economy/prepare-food fetched (person fetched) 1)
+        no-input (d/db-with fetched
+                            [{:citizen/id :gilbert,
+                              :citizen/inventory {:firewood 1}}])
+        hearth (some (fn [{:keys [e v]}]
+                       (when (= :hearth v) (d/entity fetched e)))
+                     (d/datoms fetched :aevt :place/kind))
+        no-station (d/db-with fetched [[:db/retractEntity (:db/id hearth)]])
+        at-stage (d/db-with fetched
+                            [{:citizen/id :gilbert,
+                              :citizen/action stage-action,
+                              :citizen/position (:position stage-action)}])
+        [started start-time] (economy/step at-stage
+                                           (person at-stage)
+                                           stage-action
+                                           1
+                                           2
+                                           (fn [db _ _ time _] [db time]))
+        work (:citizen/action (person started))
+        cooked (first (economy/step started
+                                    (person started)
+                                    work
+                                    start-time
+                                    (:complete-ms work)
+                                    (fn [db _ _ time _] [db time])))]
+    (is (= :take-water (:kind fetch-action)))
     (is (= 600
-           (:household/production-water (d/entity cooked
+           (:household/production-water (d/entity fetched
                                                   [:household/id :lucy]))))
+    (is (= :craft (:kind stage-action)))
+    (is (= :porridge (:good stage-action)))
+    (is (nil? (economy/prepare-food no-input (person no-input) 1)))
+    (is (nil? (economy/prepare-food no-station (person no-station) 1)))
+    (is (= 0 (food/carried-kcal {:coarse-meal 1550, :fish 1200})))
+    (is (= 4805 (food/carried-kcal (:citizen/inventory (person cooked)))))
+    (is (= 0 (:citizen/work-water (person cooked) 0)))
     (is (= 79
-           (:remaining (equipment/active cooked
-                                         (d/entity cooked [:citizen/id :lucy])
-                                         :cooking-pot))))))
+           (:remaining (equipment/active cooked (person cooked) :cooking-pot))))
+    (is (= (:complete-ms work)
+           (-> (person cooked)
+               :citizen/inventory
+               meta
+               :lots
+               :porridge
+               first
+               :prepared-ms)))))
 
 (def textile-town (delay (town/expanded-town 3)))
 
@@ -168,7 +243,8 @@
   (let [db (d/db-with @textile-town
                       [{:citizen/id :martha,
                         :citizen/inventory {:hide 1, :bark 1000},
-                        :citizen/costs {:hide 20, :bark 2}}
+                        :citizen/costs {:hide 20, :bark 2},
+                        :citizen/work-water 3000}
                        {:household/id :martha,
                         :household/production-water 3000}])
         person #(d/entity % [:citizen/id :martha])
@@ -249,16 +325,12 @@
                  (equipment/active result (worker result) :crucible))))))))
 
 (deftest smithing-and-alternative-fuel-consume-exact-inputs
-  (let [db (d/db-with
-             @industrial-town
-             [{:citizen/id :giles, :citizen/inventory {:tool-head 1, :handle 1}}
-              {:citizen/id :matilda,
-               :citizen/inventory {:flour 1400, :charcoal 1}}
-              {:household/id :matilda, :household/production-water 800}])
-        db (perform (perform db :giles :axe) :matilda :bread-with-charcoal)]
-    (is (= {:axe 1} (:citizen/inventory (d/entity db [:citizen/id :giles]))))
-    (is (= {:bread 8}
-           (:citizen/inventory (d/entity db [:citizen/id :matilda]))))))
+  (let [db (d/db-with @industrial-town
+                      [{:citizen/id :giles,
+                        :citizen/inventory {:tool-head 1, :handle 1}}])
+        result (bake (perform db :giles :axe) :charcoal)]
+    (is (= {:axe 1}
+           (:citizen/inventory (d/entity result [:citizen/id :giles]))))))
 
 (deftest learned-work-can-justify-tools-outside-the-starting-profession
   (let [db (d/db-with @industrial-town
@@ -299,4 +371,145 @@
           (economy/step at-home (person at-home) action dusk (inc dusk) nil)]
     (is (= (+ dusk 4590000)
            (get-in (person working) [:citizen/action :complete-ms])))
-    (is (nil? (equipment/active working (person working) :shears)))))
+    (is (some? (equipment/active working (person working) :shears)))
+    (let [done (finish-stage working :edith)]
+      (is (nil? (equipment/active done (person done) :shears))))))
+
+(deftest commercial-pies-order-only-the-missing-vegetables
+  (let [stock {:potatoes 1600, :flour 1200, :firewood 1}
+        costs {:potatoes 160, :flour 60, :firewood 1}
+        db (d/db-with @grain-town
+                      [{:citizen/id :matilda,
+                        :citizen/inventory stock,
+                        :citizen/costs costs,
+                        :citizen/knowledge {:vegetable-pie {:state :known}}}])
+        baker (d/entity db [:citizen/id :matilda])
+        context (assoc (economy/production-context db baker 0)
+                  :needs {:potatoes 800}
+                  :tomorrow stock
+                  :costs costs
+                  :ingredients {}
+                  :advance {}
+                  :sales {}
+                  :resale {})
+        prices (assoc pricing/starting-prices
+                 :roots 100
+                 :potatoes 1/100
+                 :onions 1
+                 :vegetable-pie 1/10)]
+    (with-redefs [trade/shopping-target (fn [_ _ _ g _ _]
+                                          (case g
+                                            :onions {:quote 3/50}
+                                            :potatoes {:quote 1}
+                                            nil))
+                  trade/expected-price (fn [_ _ g] (prices g))
+                  trade/decision
+                    (fn [_ _ _ good n]
+                      (when (= :onions good)
+                        {:kind :trade, :good good, :wanted n, :seller :alice}))
+                  economy/production-context (fn [& _] context)]
+      (let [action (:action (#'economy/craft-or-shop db baker 0 context))
+            [job] (#'economy/purchase-plan db baker 0 action)]
+        (is (= :onions (:good action)))
+        (is (= 800 (:wanted action)))
+        (is (= {:onions 800} (:missing job)))
+        (is (= {:potatoes 800, :flour 1200, :firewood 1, :onions 800}
+               (:inputs job)))
+        (is (= 80 (get-in job [:owned-costs :potatoes])))
+        (is (= 5280 (:quantity job)))
+        (is (= {:onions 800} (:missing (economy/material-needs db baker 0))))
+        (is (pos? (pricing/bid-limit :onions 800 [job] prices prices 1000)))))))
+
+(deftest interrupted-mining-spends-one-rope-use
+  (let [db (d/db-with @industrial-town
+                      [{:citizen/id :james, :citizen/inventory {:rope 1}}])
+        worker #(d/entity % [:citizen/id :james])
+        ready (equipment/equip db (worker db) :rope)
+        mining (at-action ready
+                          :james
+                          (economy/craft-location ready (worker ready) :ore)
+                          0)
+        paused (economy/advance-project mining (worker mining) 300000)
+        resume (economy/resume-project paused (worker paused))
+        resumed (at-action paused :james resume 600000)
+        done (finish-stage resumed :james)]
+    (is (= {:ore 4000} (:citizen/inventory (worker done))))
+    (is (= 99 (:remaining (equipment/active done (worker done) :rope))))
+    (is (= 1 (get-in (worker done) [:citizen/benefits :rope :uses])))))
+
+(deftest an-expected-delivery-cannot-start-a-batch
+  (let [db (d/db-with @fishing-town
+                      [{:citizen/id :gilbert,
+                        :citizen/inventory {},
+                        :citizen/knowledge {:porridge {:state :known}}}
+                       {:household/id :lucy, :household/production-water 3000}
+                       {:place/id :lucy-chest, :chest/inventory {:firewood 1}}])
+        cook (d/entity db [:citizen/id :gilbert])
+        forecast (assoc (economy/production-context db cook 0)
+                   :tomorrow {:coarse-meal 1550, :firewood 1}
+                   :needs {:porridge 600}
+                   :ingredients {}
+                   :advance {})
+        plan (#'economy/craft-or-shop db cook 0 forecast)]
+    (is (= 1 (:firewood (household/stock db cook))))
+    (is (nil? (:fetch (:action plan))))
+    (is (nil? (#'economy/meal-batch db cook :porridge (:tomorrow forecast))))))
+
+(deftest forecasting-consumes-carried-water-before-stored-water
+  (let [db (d/db-with @grain-town
+                      [{:citizen/id :matilda, :citizen/work-water 800}
+                       {:household/id :matilda, :household/production-water 0}])
+        baker (d/entity db [:citizen/id :matilda])
+        [water ready] (#'economy/forecast-water db baker :bread 1)
+        done (#'economy/use-work-supplies water baker :bread 5000)]
+    (is (= 1 ready))
+    (is (= 0 (:citizen/work-water (d/entity done (:db/id baker)))))
+    (is (= 0
+           (:household/production-water (d/entity done
+                                                  [:household/id :matilda]))))))
+
+(deftest arriving-at-work-after-bedtime-interrupts-immediately
+  (let [at 57600123
+        db (d/db-with @grain-town
+                      [{:citizen/id :matilda,
+                        :citizen/project {:index 0,
+                                          :stages [{:technique :dough-making}]},
+                        :citizen/action {:kind :craft,
+                                         :good :bread,
+                                         :project? true,
+                                         :started-ms at,
+                                         :complete-ms (+ at 60000)}}])
+        baker (d/entity db [:citizen/id :matilda])]
+    (is (= at (#'simulation/waiting-until db at baker)))))
+
+(deftest a-known-flour-quote-applies-to-bread
+  (let [db @grain-town
+        baker (d/entity db [:citizen/id :matilda])]
+    (with-redefs [trade/shopping-target
+                    (fn [_ _ time good _ _]
+                      (when (and (= 123 time) (= :flour good)) {:quote 2/25}))]
+      (let [plan (#'economy/ingredient-planner db baker 123)
+            batch (plan :bread {:firewood 1})]
+        (is (= {:flour 1400} (:missing batch)))
+        (is (= {:flour 2/25} (:quotes batch)))))))
+
+(deftest hunger-interrupts-travel-to-a-workstation-before-commitment
+  (let [action {:kind :craft,
+                :good :bread,
+                :started-ms 0,
+                :position [100.0 100.0],
+                :batch (production/recipes :bread)}
+        db (d/db-with @grain-town
+                      [{:citizen/id :matilda,
+                        :citizen/action action,
+                        :citizen/energy-deadline-ms 1234,
+                        :citizen/hydration [900 0]}])
+        baker #(d/entity % [:citizen/id :matilda])
+        [walking until]
+          (with-redefs [simulation/move-towards (fn [db _ _ _ end] [db end])]
+            (#'simulation/craft-step db (baker db) action 0 10000))
+        [stopped _]
+          (#'simulation/craft-step walking (baker walking) action until 10000)]
+    (is (= 1234 until))
+    (is (nil? (:citizen/action (baker stopped))))
+    (is (nil? (:citizen/project (baker stopped))))))

@@ -136,9 +136,9 @@
   [pack stored]
   (let [db (-> (town/initial-town)
                (fixture/sale :alice :cloth 8)
-               (d/db-with [{:citizen/id :hugh, :citizen/inventory {:roots 600}}
+               (d/db-with [{:citizen/id :hugh, :citizen/inventory {:salad 600}}
                            {:place/id :alice-chest,
-                            :chest/inventory {:thread stored, :roots 12000}}]))
+                            :chest/inventory {:thread stored, :salad 12000}}]))
         here (household/delivery db (person db :alice) :thread 1)]
     (d/db-with db
                [{:citizen/id :alice,
@@ -156,7 +156,7 @@
                                 :complete-ms 3600000}}]))
 
 (deftest a-weaver-waits-with-one-batch-while-the-loom-is-busy
-  (let [db (occupy-loom (weaving-town {:roots 600} 8))
+  (let [db (occupy-loom (weaving-town {:salad 600} 8))
         after (town/advance db 1)
         alice (person after :alice)
         free (d/db-with after
@@ -170,7 +170,7 @@
            (:good (economy/decision free (person free :alice) 1 false))))))
 
 (deftest a-weaver-can-share-the-surplus-while-waiting
-  (let [db (occupy-loom (weaving-town {:roots 600, :thread 8} 0))
+  (let [db (occupy-loom (weaving-town {:salad 600, :thread 8} 0))
         action (economy/decision db (person db :alice) 0 false)]
     (is (nil? (:deliver action)))))
 

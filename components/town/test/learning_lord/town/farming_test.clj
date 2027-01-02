@@ -108,7 +108,7 @@
                                          [{:citizen/id :joan,
                                            :citizen/position spot,
                                            :citizen/hydration [900 0],
-                                           :citizen/inventory {:roots roots},
+                                           :citizen/inventory {:salad roots},
                                            :citizen/fields {:joan-section-1
                                                               {:position spot,
                                                                :state state}}}

@@ -4,6 +4,7 @@
             [learning-lord.town.calendar :as calendar]
             [learning-lord.town.interface :as town]
             [learning-lord.town.learning :as learning]
+            [learning-lord.town.economy :as economy]
             [learning-lord.town.skills :as skills]))
 
 (defn- citizen [db id] (d/entity db [:citizen/id id]))
@@ -108,7 +109,7 @@
                       :citizen/hydration [900 0],
                       :citizen/skills
                         {:spinning (#'skills/record (skills/hours-ms hours) 0)},
-                      :citizen/inventory {:roots 8000, :flax 200},
+                      :citizen/inventory {:salad 2400, :flax 200},
                       :citizen/action {:kind :craft,
                                        :good :thread,
                                        :activity :spinning,
@@ -147,14 +148,15 @@
 
 (deftest interrupted-practice-is-invariant-to-step-size
   (let [db (spinner 200)
-        stop (fn [db]
-               (-> db
-                   (d/db-with [[:db/retract [:citizen/id :alice]
-                                :citizen/action]
-                               [:db/add [:citizen/id :alice]
-                                :citizen/idle-until-ms 90000]])
-                   (town/advance 1)
-                   (sleep :alice)))
+        stop
+          (fn [db]
+            (->
+              (economy/advance-project db (citizen db :alice) (town/time-ms db))
+              (d/db-with [[:db/retract [:citizen/id :alice] :citizen/action]
+                          [:db/add [:citizen/id :alice] :citizen/idle-until-ms
+                           90000]])
+              (town/advance 1)
+              (sleep :alice)))
         once (town/advance db 30000)
         split (nth (iterate #(town/advance % 100) db) 300)
         result (stop once)]

@@ -51,17 +51,17 @@
                             (set (for [x [48.0 144.0 240.0 336.0 432.0 492.0]
                                        y [48.0 144.0 240.0]]
                                    [x y])),
-                          :citizen/inventory {:roots 5000}}]))
+                          :citizen/inventory {:salad 5000}}]))
         full (d/db-with db
                         [{:citizen/id :alice,
-                          :citizen/inventory {:roots 25000}}])
+                          :citizen/inventory {:salad 25000}}])
         working (town/advance (d/db-with db
                                          [{:citizen/id :alice,
                                            :citizen/clothing-until-ms 0,
                                            :citizen/discovered-places
                                              (:citizen/discovered-places
                                                (citizen base :alice)),
-                                           :citizen/inventory {:roots 5000,
+                                           :citizen/inventory {:salad 5000,
                                                                :flax 1000}}])
                               1000)
         advanced (town/advance db 1000)]

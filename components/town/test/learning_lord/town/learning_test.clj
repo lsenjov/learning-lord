@@ -112,7 +112,7 @@
                                   :citizen/last-bedtime-ms bedtime,
                                   :citizen/sleep-outcome {:night-ms bedtime,
                                                           :surface :floor},
-                                  :citizen/inventory {:roots 600},
+                                  :citizen/inventory {:salad 600},
                                   :citizen/hydration [900 night],
                                   :citizen/wake-ms (if (= id :alice)
                                                      morning
