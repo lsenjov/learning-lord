@@ -160,6 +160,8 @@
                                                 discovery)
                                               (resources/teach base person))
             :db/id (:db/id person)
+            :citizen/techniques (knowledge/initial-techniques stage profession)
+            :citizen/skills (skills/initial profession stage)
             :citizen/knowledge (knowledge/trained stage profession)))))))
 
 (defn settle
@@ -203,21 +205,23 @@
   ([stage] (expanded stage 0))
   ([stage seed]
    (let [town (sim/initial-town :households seed)
-         town (d/db-with town
-                         (concat
-                           [{:town/id :town, :town/expansion stage}
-                            {:place/id :north-well,
-                             :place/kind :well,
-                             :well/has-water? true,
-                             :place/position [506.0 352.0]}
-                            {:place/id :east-well,
-                             :place/kind :well,
-                             :well/has-water? true,
-                             :place/position [752.0 566.0]}]
-                           (for [{:keys [e v]}
-                                   (d/datoms town :aevt :citizen/profession)]
-                             {:db/id e,
-                              :citizen/knowledge (knowledge/trained stage v)})))
+         town (d/db-with
+                town
+                (concat
+                  [{:town/id :town, :town/expansion stage}
+                   {:place/id :north-well,
+                    :place/kind :well,
+                    :well/has-water? true,
+                    :place/position [506.0 352.0]}
+                   {:place/id :east-well,
+                    :place/kind :well,
+                    :well/has-water? true,
+                    :place/position [752.0 566.0]}]
+                  (for [{:keys [e v]} (d/datoms town :aevt :citizen/profession)]
+                    {:db/id e,
+                     :citizen/techniques (knowledge/initial-techniques stage v),
+                     :citizen/skills (skills/initial v stage),
+                     :citizen/knowledge (knowledge/trained stage v)})))
          town (reduce (fn [db [level p names xy]]
                         (if (<= level stage)
                           (establish db (plot p xy) p (count names) names stage)

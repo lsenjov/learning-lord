@@ -1,5 +1,6 @@
 (ns learning-lord.town.learning
   (:require [learning-lord.town.availability :as availability]
+            [learning-lord.town.discovery :as discovery]
             [learning-lord.town.commitments :as plans]
             [learning-lord.town.study :as study]
             [learning-lord.town.skills :as skills]
@@ -47,9 +48,12 @@
 (defn learn
   "Return transactions derived solely from the bedtime snapshot."
   [town id]
-  (let [suppliers (run-process :availability #(availability/learn town id))
+  (let [citizen (d/entity town [:citizen/id id])
+        time (:town/time-ms (d/entity town [:town/id :town]) 0)
+        suppliers (run-process :availability #(availability/learn town id))
         snapshot (if (seq suppliers) (d/db-with town suppliers) town)]
-    {:availability suppliers,
+    {:discovery (run-process :discovery #(discovery/remember citizen time)),
+     :availability suppliers,
      :study (run-process :study #(study/learn town id)),
      :planning (run-process :planning #(plans/learn town id)),
      :skills (run-process :skills #(skills/learn town id)),
@@ -71,6 +75,7 @@
                 :prices "Price learning"
                 :consolidation "Memory consolidation"
                 :questions "Question reassessment"
+                :discovery "Idea discovery"
                 "Nighttime learning")
         message (str label
                      " failed for " (name (:citizen context))

@@ -199,6 +199,8 @@
                          :citizen/home home
                          :citizen/household name
                          :citizen/knowledge (knowledge/initial profession)
+                         :citizen/techniques
+                           (knowledge/initial-techniques 0 profession)
                          :citizen/skills (skills/initial profession)
                          :citizen/activity-experience {}
                          :citizen/traits (personality/traits seed name)

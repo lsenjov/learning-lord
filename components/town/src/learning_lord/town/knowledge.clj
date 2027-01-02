@@ -1,5 +1,6 @@
 (ns learning-lord.town.knowledge
-  (:require [learning-lord.town.industry :as industry]
+  (:require [learning-lord.town.techniques :as tech]
+            [learning-lord.town.industry :as industry]
             [datascript.core :as d]))
 
 (def catalogue
@@ -41,6 +42,10 @@
   [stage profession]
   (merge (initial profession) (industry/training stage profession)))
 
+(defn initial-techniques
+  [stage profession]
+  (tech/background (keys (trained stage profession))))
+
 (defn records
   [citizen]
   (or (:citizen/knowledge citizen)
@@ -55,6 +60,17 @@
   (into #{}
         (keep (fn [[k record]] (when (= :known (:state record)) k)))
         (records citizen)))
+
+(defn missing-techniques
+  [citizen method]
+  (let [records (:citizen/techniques citizen {})]
+    (remove #(tech/knows? records %) (sort (tech/required method)))))
+
+(defn study-target
+  [citizen method]
+  (let [records (:citizen/techniques citizen {})]
+    (some #(when (tech/can-learn? records %) %)
+          (missing-techniques citizen method))))
 
 (defn required-ms [recipe] (* 3600000 (second (catalogue recipe))))
 

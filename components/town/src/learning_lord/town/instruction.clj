@@ -1,5 +1,10 @@
 (ns learning-lord.town.instruction
-  (:require [learning-lord.town.conversation :as conversation]
+  (:require [learning-lord.town.discovery :as discovery]
+            [learning-lord.town.techniques :as tech]
+            [learning-lord.town.personality :as personality]
+            [learning-lord.town.needs :as needs]
+            [learning-lord.town.skills :as skills]
+            [learning-lord.town.conversation :as conversation]
             [clojure.string :as str]
             [datascript.core :as d]
             [learning-lord.town.calendar :as calendar]
@@ -61,15 +66,19 @@
             (when (seq (household/needs (household/known-purse town citizen)))
               [:carpentry]))]
     (some (fn [recipe]
-            (when (and (knowledge/catalogue recipe)
-                       (not (knowledge/known? citizen recipe))
-                       (not
-                         (reliable-affordable-supply? town citizen recipe time))
-                       (< (+ (get-in (knowledge/records citizen)
-                                     [recipe :progress-ms]
-                                     0)
-                             (knowledge/pending citizen recipe))
-                          (knowledge/required-ms recipe)))
+            (when (and
+                    (knowledge/catalogue recipe)
+                    (not (knowledge/known? citizen recipe))
+                    (not (reliable-affordable-supply? town citizen recipe time))
+                    (< (+ (get-in citizen
+                                  [:citizen/techniques
+                                   (knowledge/study-target citizen recipe)
+                                   :progress-ms]
+                                  0)
+                          (knowledge/pending citizen recipe))
+                       (if-let [target (knowledge/study-target citizen recipe)]
+                         (tech/required-ms target)
+                         (knowledge/required-ms recipe))))
               recipe))
           problems)))
 
@@ -178,7 +187,10 @@
 (defn- experiment
   [town pupil recipe time available?]
   (when (and (seq (:inputs (production/recipes recipe)))
-             (get (knowledge/records pupil) recipe)
+             (or (get (knowledge/records pupil) recipe)
+                 (get (:citizen/ideas pupil) recipe))
+             (<= (count (knowledge/missing-techniques pupil recipe)) 1)
+             (not (get-in pupil [:citizen/experiments recipe :success?]))
              (empty? (production/missing-inputs recipe
                                                 (household/stock town pupil))))
     (when-let [site (available? town pupil recipe)]
@@ -325,6 +337,52 @@
                          (experiment db current recipe time available?))
                        db) time]))))
 
+(defn- demonstration
+  [other time]
+  (let [{:keys [kind good complete-ms technique waiting-for-site? project job
+                crop section customer]}
+          (:citizen/action other)
+        method (case kind
+                 :craft good
+                 :farm (when (skills/farm-skills job)
+                         (or crop
+                             (get-in other
+                                     [:citizen/fields section :state :crop])))
+                 (:build-bed :build-object) :carpentry
+                 nil)]
+    (when (and method (not waiting-for-site?) (> (or complete-ms 0) time))
+      {:teacher (:citizen/id other),
+       :method method,
+       :technique (or technique
+                      (when (= :farm kind) (skills/farm-skills job))
+                      (when (= method :carpentry)
+                        (skills/project-skill
+                          (or project
+                              (get-in (d/entity (d/entity-db other)
+                                                [:household/id customer])
+                                      [:household/order :kind])
+                              :bed)))
+                      (skills/recipe-skill method)),
+       :duration (min hour (- complete-ms time)),
+       :position (:citizen/position other)})))
+
+(defn- nearby
+  [town pupil examples]
+  (let [room (household/room-geometry town)]
+    (filter #(and (not= (:teacher %) (:citizen/id pupil))
+                  (trade/in-talking-range? room
+                                           (:citizen/position pupil)
+                                           (:position %)))
+      examples)))
+
+(defn- observe
+  [town pupil time example]
+  (reserve town
+           pupil
+           (:method example)
+           time
+           (assoc example :mode :observation)))
+
 (defn- arrange
   [town pupil recipe time ids urgent? available?]
   (let [near (for [id ids
@@ -346,50 +404,70 @@
                     teachers))
         offer (when teacher (dialogue town pupil teacher recipe time))
         example (some (fn [other]
-                        (let [action (:citizen/action other)]
-                          (when (and (or (and (= :craft (:kind action))
-                                              (= recipe (:good action)))
-                                         (and (not (:waiting-for-site? action))
-                                              (= recipe :carpentry)
-                                              (#{:build-bed :build-object}
-                                               (:kind action))))
-                                     (>= (:complete-ms action 0)
-                                         (+ time 60000)))
-                            other)))
+                        (when-let [demo (demonstration other time)]
+                          (when (and (= recipe (:method demo))
+                                     (>= (:duration demo) 60000))
+                            demo)))
                       near)]
     (cond (:fee offer) (reserve town pupil recipe time offer)
-          example (reserve town
-                           pupil
-                           recipe
-                           time
-                           {:mode :observation,
-                            :teacher (:citizen/id example),
-                            :duration (min hour
-                                           (- (:complete-ms (:citizen/action
-                                                              example))
-                                              time))})
+          example (observe town pupil time example)
           :else (or (experiment town pupil recipe time available?)
                     (when (and offer
                                (<= (:citizen/next-tuition-ms pupil 0) time))
                       (reserve town pupil recipe time offer))
                     (when-not offer (study-trip town pupil recipe time))))))
 
+(defn- opportunistic
+  [town pupil time examples]
+  (let [openness (:openness (personality/traits pupil))
+        boredom (:boredom (needs/current pupil time))]
+    (when (and (:citizen/idle-until-ms pupil)
+               (> (+ boredom (* openness 50)) 75))
+      (when-let [demo (some #(when (and (:technique %)
+                                        (>= (:duration %) 60000)
+                                        (tech/can-learn? (:citizen/techniques
+                                                           pupil)
+                                                         (:technique %))
+                                        (not (tech/knows? (:citizen/techniques
+                                                            pupil)
+                                                          (:technique %))))
+                               %)
+                            examples)]
+        (observe town pupil time demo)))))
+
 (defn schedule
   [town ids time urgent? available?]
   (if (and (pos? time) (zero? (mod time interval)))
-    (reduce (fn [town id]
-              (let [pupil (d/entity town id)]
-                (or
-                  (when (and (<= (:citizen/next-study-ms pupil 0) time)
-                             (willing? town
-                                       pupil
-                                       (+ time hour (* 4 trade/turn-ms))
-                                       urgent?))
-                    (when-let [recipe (need town pupil time)]
-                      (arrange town pupil recipe time ids urgent? available?)))
-                  town)))
-      town
-      ids)
+    (let [examples (into [] (keep #(demonstration (d/entity town %) time)) ids)]
+      (reduce
+        (fn [db id]
+          (let [person (d/entity db id)
+                seen (when (and (seq examples) (not (:citizen/wake-ms person)))
+                       (seq (nearby db person examples)))
+                db (if seen
+                     (d/db-with db
+                                [[:db/add id :citizen/witnessed
+                                  (reduce #(assoc %1 (:method %2) time)
+                                    (:citizen/witnessed person {})
+                                    seen)]])
+                     db)
+                pupil (d/entity db id)]
+            (or (when (and (not (:citizen/project pupil))
+                           (<= (:citizen/next-study-ms pupil 0) time)
+                           (willing? db
+                                     pupil
+                                     (+ time hour (* 4 trade/turn-ms))
+                                     urgent?))
+                  (or (when-let [method (need db pupil time)]
+                        (arrange db pupil method time ids urgent? available?))
+                      (when (seq seen) (opportunistic db pupil time seen))
+                      (when-let [method (and (seq (:citizen/ideas pupil))
+                                             (discovery/investigation pupil
+                                                                      time))]
+                        (experiment db pupil method time available?))))
+                db)))
+        town
+        ids))
     town))
 
 (defn deadline
@@ -510,7 +588,9 @@
                   [town []])
               tx (concat
                    payment-tx
-                   (study/experience pupil recipe mode start-ms time teacher)
+                   (if-let [t (:technique session)]
+                     (study/practice pupil recipe t mode start-ms time teacher)
+                     (study/experience pupil recipe mode start-ms time teacher))
                    (when tutor
                      (study/experience tutor
                                        recipe

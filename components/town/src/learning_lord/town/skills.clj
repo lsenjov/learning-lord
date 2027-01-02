@@ -1,5 +1,6 @@
 (ns learning-lord.town.skills
-  (:require [learning-lord.town.tools :as tools]
+  (:require [learning-lord.town.techniques :as tech]
+            [learning-lord.town.tools :as tools]
             [learning-lord.town.industry :as industry]
             [datascript.core :as d]
             [learning-lord.town.calendar :as calendar]))
@@ -17,7 +18,14 @@
               core-skills
               (into {}
                     (for [[p rs] (group-by :profession (vals industry/recipes))]
-                      [p (vec (distinct (map :skill rs)))]))))
+                      [p
+                       (tech/closure (into #{}
+                                           (mapcat tech/practised)
+                                           (for [[m r] industry/recipes
+                                                 :when (and (= p
+                                                               (:profession r))
+                                                            (not= p :domestic))]
+                                             m)))]))))
 
 (def ^:private hour-ms 3600000)
 (defn hours-ms [hours] (Math/round (double (* hours hour-ms))))
@@ -51,7 +59,14 @@
 (def ^:private novice (record 0 0))
 (def ^:private skilled (record (hours-ms 200) 0))
 
-(defn initial [profession] (zipmap (professions profession) (repeat skilled)))
+(defn initial
+  ([profession] (initial profession 4))
+  ([profession stage]
+   (let [ids (keys (industry/training stage profession))
+         techniques (tech/closure (into (set (core-skills profession))
+                                        (mapcat tech/practised)
+                                        ids))]
+     (zipmap techniques (repeat skilled)))))
 
 (defn- skill-multiplier
   [citizen skill]
@@ -141,7 +156,9 @@
   (let [{:keys [kind job good stage project customer complete-ms
                 waiting-for-site?]}
           (:citizen/action citizen)]
-    (when (and complete-ms (not waiting-for-site?))
+    (when (and complete-ms
+               (not (:project? (:citizen/action citizen)))
+               (not waiting-for-site?))
       (when-let [[skill activity]
                    (case kind
                      :craft [(recipes good) good]
