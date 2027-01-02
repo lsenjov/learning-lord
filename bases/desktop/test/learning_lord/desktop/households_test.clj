@@ -7,7 +7,7 @@
             [learning-lord.desktop.households :as households]
             [learning-lord.town.interface :as town])
   (:import (java.awt Container)
-           (javax.swing AbstractButton JLabel JPanel)))
+           (javax.swing AbstractButton JLabel JPanel JTabbedPane)))
 
 (defn- buttons
   [^Container component]
@@ -120,6 +120,27 @@
     (is (some #(and (instance? javax.swing.JLabel %)
                     (= "Activity: Farming" (.getText %)))
               (tree-seq #(instance? Container %) #(.getComponents %) panel)))))
+
+(deftest long-information-wraps-without-widening-the-citizen-tabs
+  (let [current (atom (d/db-with (town/initial-town)
+                                 [{:citizen/id :alice,
+                                   :citizen/products #{:bread}}]))
+        {:keys [panel refresh]}
+          (households/record current {:household :alice, :name :alice} identity)
+        tabs (first
+               (filter #(instance? JTabbedPane %)
+                 (tree-seq #(instance? Container %) #(.getComponents %) panel)))
+        info (.getComponentAt tabs 0)
+        width (.width (.getPreferredSize tabs))
+        height (.height (.getPreferredSize info))]
+    (swap! current d/db-with
+      [{:citizen/id :alice,
+        :citizen/products #{:bread :potatoes :porridge :roasted-vegetables
+                            :meat-stew :fruit-pie :vegetable-soup :water-jug
+                            :firewood :wheat}}])
+    (refresh)
+    (is (= width (.width (.getPreferredSize tabs))))
+    (is (< height (.height (.getPreferredSize info))))))
 
 (deftest household-economy-displays-period-values-and-units
   (let [db (town/initial-town)

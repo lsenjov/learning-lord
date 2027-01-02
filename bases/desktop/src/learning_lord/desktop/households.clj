@@ -27,12 +27,27 @@
 
 (defn- line [text] (doto (theme/label text) (.setForeground theme/ink)))
 
+(def ^:private stack-width 360)
+
+(defn- information-line
+  [text]
+  (let [label (line text)]
+    (when (> (.width (.getPreferredSize label)) stack-width)
+      ;; Swing scales CSS pixels, but points match its layout units.
+      (.setText label
+                (str "<html><div style='width:"
+                     stack-width
+                     "pt'>"
+                     (str/escape text {\& "&amp;", \< "&lt;", \> "&gt;"})
+                     "</div></html>")))
+    label))
+
 (defn- stack
   [& contents]
   (let [panel (JPanel.)]
     (.setLayout panel (BoxLayout. panel BoxLayout/Y_AXIS))
     (.setOpaque panel false)
-    (.setMaximumSize panel (Dimension. 360 Integer/MAX_VALUE))
+    (.setMaximumSize panel (Dimension. stack-width Integer/MAX_VALUE))
     (doseq [content contents
             :when content]
       (.setAlignmentX ^JComponent content 0.0)
@@ -444,7 +459,7 @@
                 (.removeAll body)
                 (.add body
                       (if person
-                        (lines details)
+                        (apply stack (map information-line details))
                         (shared-view @current-town house home))
                       BorderLayout/CENTER)
                 (.revalidate body)
