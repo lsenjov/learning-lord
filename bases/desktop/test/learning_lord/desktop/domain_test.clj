@@ -97,3 +97,14 @@
       (is (= "Room 2"
              (.getText (second (first (#'domain/warehouse-rows
                                        (:db @state))))))))))
+
+(deftest matching-surnames-are-separate-choices
+  (let [db (d/db-with (town/initial-town)
+                      [{:household/id :alice, :household/name "Smith"}
+                       {:household/id :joan, :household/name "Smith"}])
+        box (javax.swing.JComboBox.
+              (#'domain/household-choices db [:alice :joan]))]
+    (is (= "Smith" (str (.getSelectedItem box))))
+    (.setSelectedIndex box 1)
+    (is (= "Smith" (str (.getSelectedItem box))))
+    (is (= :joan (:id (.getSelectedItem box))))))

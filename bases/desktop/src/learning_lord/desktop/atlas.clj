@@ -133,12 +133,11 @@
         (rseq zones)))
 
 (defn- tooltip
-  [{:keys [household name activity]}]
-  (cond name (str (str/capitalize (clojure.core/name name))
+  [db {:keys [household name activity]}]
+  (cond name (str (town/citizen-name db name)
                   " - "
                   (str/replace (clojure.core/name activity) "-" " "))
-        household (str (str/capitalize (clojure.core/name household))
-                       " household")))
+        household (str (town/household-name db household) " household")))
 
 (defn draw
   [^Graphics2D g {:keys [view image scene]} citizens selected]
@@ -170,8 +169,8 @@
     zones))
 
 (defn- hover
-  [^Graphics2D g [width height] zones [x y :as point]]
-  (when-let [text (and point (tooltip (hit zones point)))]
+  [^Graphics2D g db [width height] zones [x y :as point]]
+  (when-let [text (and point (tooltip db (hit zones point)))]
     (let [w (+ 20 (.stringWidth (.getFontMetrics g) text))
           left (max 0 (min (- width w) (+ 12 x)))
           top (if (< (+ y 40) height) (+ y 14) (- y 30))]
@@ -204,7 +203,7 @@
                     (Color. (int (get-in scene [:arms owner :field] 0x422B19))))
           (when finish
             (.drawString g
-                         ^String (str/capitalize (name owner))
+                         ^String (town/household-name db owner)
                          (float (+ x 3))
                          (float (+ y 14))))))
       (when (and start end) (boundary g start end (Color. 0x883F28))))))
@@ -235,7 +234,7 @@
                                    (town/peasants db)
                                    @selected))
                     (when drawing (draw-land g db @cache @drawing @selected))
-                    (hover g size @zones @pointer))))
+                    (hover g db size @zones @pointer))))
         motion (proxy [MouseAdapter] []
                  (mouseMoved [e]
                    (vreset! pointer [(.getX e) (.getY e)])

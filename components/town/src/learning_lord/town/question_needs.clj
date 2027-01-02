@@ -1,5 +1,5 @@
 (ns learning-lord.town.question-needs
-  (:require [clojure.string :as str]
+  (:require [learning-lord.town.names :as names]
             [datascript.core :as d]
             [learning-lord.town.calendar :as calendar]
             [learning-lord.town.supply :as supply]
@@ -42,7 +42,7 @@
                              (* 7 calendar/day-ms))
         :interaction (:db/id (:memory/interaction latest))
         :text (str "I tried "
-                   (str/capitalize (name seller))
+                   (names/citizen-name (d/entity-db q) seller)
                    " "
                    (count attempts)
                    " times this week without success.")))))

@@ -96,7 +96,9 @@
     (is (= (town/conversations finished :joan)
            (town/conversations finished :will)))
     (is (= {:joan [],
-            :will ["Joan bought 1,000 flax from Edith for 120 coins on Day 1."]}
+            :will [(str
+                     (town/citizen-name db :joan)
+                     " bought 1,000 flax from Edith for 120 coins on Day 1.")]}
            (:learned (detail finished))))
     (is (= (detail finished)
            (detail historical)
@@ -192,6 +194,10 @@
          (let [{:keys [schema datoms]} (edn/read-string (slurp (.toFile path)))
                restored (d/init-db (map #(apply d/datom %) datoms) schema)]
            (is (= (detail db) (detail restored)))
+           (is (= (town/citizen-name db :will)
+                  (town/citizen-name restored :will)))
+           (is (= (town/household-name db :will)
+                  (town/household-name restored :will)))
            (is (= 1 (count (reports restored :will)))))
          (finally (Files/deleteIfExists path)))))
 

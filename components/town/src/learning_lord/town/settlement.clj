@@ -14,6 +14,7 @@
             [learning-lord.town.growth :as growth]
             [learning-lord.town.household :as household]
             [learning-lord.town.land :as land]
+            [learning-lord.town.names :as names]
             [learning-lord.town.simulation :as sim]))
 
 (def max-members 100)
@@ -109,6 +110,7 @@
                                             (:town/seed
                                               (d/entity town [:town/id :town])
                                               0)))))
+        base (names/assign-household base owner ids)
         base (cond-> (resources/seed base profession)
                (= :woodcutter profession) (add-station owner :sawbench)
                (= :potter profession) (world/with-clay)
@@ -204,8 +206,9 @@
 
 (defn expanded
   ([stage] (expanded stage 0))
-  ([stage seed]
-   (let [town (sim/initial-town :households seed)
+  ([stage seed] (expanded stage seed seed))
+  ([stage seed naming-seed]
+   (let [town (sim/initial-town :households seed naming-seed)
          town (d/db-with
                 town
                 (concat

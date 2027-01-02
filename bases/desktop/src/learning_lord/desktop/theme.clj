@@ -9,6 +9,15 @@
                         ListSelectionModel)
            (javax.swing.table DefaultTableModel)))
 
+;; Swing selects the first equal item, even when two residents share a name.
+(defrecord NamedChoice [id label]
+  Object
+    (toString [_] label))
+
+(defn named-choices
+  [ids display]
+  (to-array (map #(->NamedChoice % (display %)) ids)))
+
 (def ink (Color. 0x422B19))
 (def paper (Color. 0xFBF0D2))
 (def russet (Color. 0x883F28))

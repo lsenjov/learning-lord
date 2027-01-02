@@ -56,10 +56,15 @@
               (str "Enter a whole number from 1 to " limit "."))
             (recur parent title panel input limit))))))
 
+(defn- household-choices
+  [db ids]
+  (DefaultComboBoxModel.
+    (theme/named-choices ids (partial town/household-name db))))
+
 (defn grant!
   [frame state rect]
   (let [households (vec (sort (keys (town/household-balances (:db @state)))))
-        owner (choice households)
+        owner (JComboBox. (household-choices (:db @state) households))
         profession (choice town/professions)
         size (JTextField. "1")]
     (.addItem owner "New household")
@@ -95,7 +100,7 @@
                ["Reserved" (theme/label (str reserved-grams " g"))]]
               (for [[payer goods] (sort-by key pending)
                     [good n] (sort-by key goods)]
-                [(str "Pending · " (str/capitalize (name payer)))
+                [(str "Pending · " (town/household-name db payer))
                  (theme/label (str n " " (name good)))])))))
 
 (defn- treasury-form
@@ -116,7 +121,7 @@
         good (choice goods)
         item #(goods (.getSelectedIndex good))
         recipients #(if (= :coins (item)) others owners)
-        recipient (choice (recipients))
+        recipient (JComboBox. (household-choices db (recipients)))
         amount (JTextField. "1")
         rows (concat
                (warehouse-rows db)
@@ -130,7 +135,8 @@
                           java.awt.event.ActionListener
                             (actionPerformed [_ _]
                               (let [selected (.getSelectedItem recipient)]
-                                (.setModel recipient (choices (recipients)))
+                                (.setModel recipient
+                                           (household-choices db (recipients)))
                                 (.setSelectedItem recipient selected)))))
     (when (seq owners)
       (when-let [n (quantity frame
@@ -141,7 +147,7 @@
         (change! frame
                  state
                  town/give
-                 ((recipients) (.getSelectedIndex recipient))
+                 (:id (.getSelectedItem recipient))
                  (item)
                  n)))))
 
@@ -209,7 +215,8 @@
                                                 " - "
                                                 (site-label home order)))]
                              ["Carpenter"
-                              (theme/label (display-name carpenter))]
+                              (theme/label (town/citizen-name (:db @state)
+                                                              carpenter))]
                              ["Reserved" (theme/label (str coins " coins"))]
                              ["Materials required"
                               (theme/label (quantities materials))]
@@ -236,9 +243,9 @@
     {:panel panel, :refresh refresh}))
 
 (defn- quote-text
-  [{:keys [carpenter materials hours material-coins labour-coins coins]}]
+  [db {:keys [carpenter materials hours material-coins labour-coins coins]}]
   (str "<html>"
-       (display-name carpenter)
+       (town/citizen-name db carpenter)
        "<br>"
        (quantities materials)
        " for "
@@ -269,7 +276,8 @@
                        (.setText
                          details
                          (if candidate
-                           (try (quote-text (vreset!
+                           (try (quote-text db
+                                            (vreset!
                                               quote
                                               (town/estate-quote db candidate)))
                                 (catch clojure.lang.ExceptionInfo e

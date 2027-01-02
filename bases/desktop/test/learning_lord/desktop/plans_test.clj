@@ -117,14 +117,25 @@
             sales (table-with panel "Buyer")
             purchases (table-with panel "Seller")
             tasks (table-with panel "Task")]
-        (is (= ["Alice" "Will" "12 cloth" "8/12" "Day 2"] (row sales)))
-        (is (= ["Hugh" "Edith" "12 cloth" "2/12" "Day 2"] (row purchases)))
-        (is (str/includes? (detail panel) "Will ordered 12 cloth from Alice"))
+        (is (= [(town/citizen-name @db :alice) (town/citizen-name @db :will)
+                "12 cloth" "8/12" "Day 2"]
+               (row sales)))
+        (is (= [(town/citizen-name @db :hugh) (town/citizen-name @db :edith)
+                "12 cloth" "2/12" "Day 2"]
+               (row purchases)))
+        (is (str/includes? (detail panel)
+                           (str (town/citizen-name @db :will)
+                                " ordered 12 cloth from "
+                                (town/citizen-name @db :alice))))
         (.setRowSelectionInterval purchases 0 0)
         (is (= -1 (.getSelectedRow sales)))
-        (doseq [line ["Hugh ordered 12 cloth from Edith" "Due Day 2 06:00:00"
+        (doseq [line [(str (town/citizen-name @db :hugh)
+                           " ordered 12 cloth from "
+                           (town/citizen-name @db :edith)) "Due Day 2 06:00:00"
                       "Ready for collection: 6" "Known to buyer as ready: 2"
-                      "Collection point: Edith chest" "Agreed price: 120 coins"
+                      (str "Collection point: "
+                           (town/household-name @db :edith)
+                           " chest") "Agreed price: 120 coins"
                       "80 coins paid, 40 reserved"]]
           (is (str/includes? (detail panel) line)))
         (.clearSelection purchases)
@@ -139,7 +150,8 @@
                         :deadline-ms 80000000))])
         (refresh)
         (is (= 1 (.getSelectedRow purchases)))
-        (is (str/includes? (detail panel) "from Edith"))))))
+        (is (str/includes? (detail panel)
+                           (str "from " (town/citizen-name @db :edith))))))))
 
 (deftest citizen-orders-refresh-through-expiry-and-collection
   (let [db (atom (d/db-with (town/initial-town) [(agreement order)]))
@@ -156,14 +168,18 @@
         checked (assoc expired
                   :final? true
                   :seen 8)]
-    (is (= ["Hugh" "12 cloth" "8/12" "Day 2"] (row sales)))
-    (is (= ["Edith" "12 cloth" "2/12" "Day 2"] (row purchases)))
+    (is (= [(town/citizen-name @db :hugh) "12 cloth" "8/12" "Day 2"]
+           (row sales)))
+    (is (= [(town/citizen-name @db :edith) "12 cloth" "2/12" "Day 2"]
+           (row purchases)))
     (swap! db d/db-with
       [[:db/retract id :advance/due] [:db/add id :advance/order expired]])
     ((:refresh seller))
     ((:refresh buyer))
     (is (zero? (.getRowCount sales)))
-    (is (= ["Hugh" "Edith" "12 cloth" "8/12" "Expired"] (row seller-history)))
+    (is (= [(town/citizen-name @db :hugh) (town/citizen-name @db :edith)
+            "12 cloth" "8/12" "Expired"]
+           (row seller-history)))
     (is (str/includes? (detail (:panel seller)) "Ended Day 2 06:00:00"))
     (is (zero? (.getRowCount buyer-history)))
     (is (str/includes? (detail (:panel buyer))
@@ -253,7 +269,9 @@
         (is (.isVisible history-box))
         (is (< (.getComponentZOrder stack task-box)
                (.getComponentZOrder stack history-box)))
-        (is (= ["Hugh" "Edith" "12 cloth" "12/12" "Fulfilled"] (row history)))
+        (is (= [(town/citizen-name @db :hugh) (town/citizen-name @db :edith)
+                "12 cloth" "12/12" "Fulfilled"]
+               (row history)))
         (is (= 0 (.getSelectedRow history)))
         (is (str/includes? (detail panel) "Ended Day 1 07:00:00"))
         (is (str/includes? (detail panel) "120 coins paid, 0 reserved"))
@@ -261,4 +279,6 @@
         (is (str/includes? (detail panel) "Repair loom"))
         (.setRowSelectionInterval history 0 0)
         (is (str/includes? (detail panel)
-                           "Hugh ordered 12 cloth from Edith"))))))
+                           (str (town/citizen-name @db :hugh)
+                                " ordered 12 cloth from "
+                                (town/citizen-name @db :edith))))))))

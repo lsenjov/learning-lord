@@ -69,6 +69,10 @@
               (:town/time-ms (d/entity town [:town/id :town]) 0))]
     {:next-levy (* levy-period (inc (quot (dec day) levy-period))),
      :rules (or (policies town) {}),
+     :household-names (into {}
+                            (for [{:keys [e v]}
+                                    (d/datoms town :aevt :household/name)]
+                              [(:household/id (d/entity town e)) v])),
      :households (into (sorted-map)
                        (for [{:keys [e v]} (d/datoms town :aevt :household/id)
                              :when (not= v household/estate-id)]

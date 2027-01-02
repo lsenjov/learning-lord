@@ -15,7 +15,8 @@
   {:id id, :subject text, :text text, :since-ms 0, :asked 2, :status :open})
 
 (deftest questions-refresh-preserves-selection-and-renders-detail
-  (let [db (volatile! :first)
+  (let [db (volatile! (town/initial-town))
+        version (volatile! :first)
         summaries {:first [(question 1 "Where is the mill?")],
                    :second [(question 2 "Who knows weaving?")
                             (question 1 "Where is the mill?")]}
@@ -37,15 +38,15 @@
                        {:asked-ms 2000, :recipient :hugh, :conversation 12}]}}
         opened (atom [])
         {:keys [panel refresh]}
-          (with-redefs [town/questions (fn [version _] (summaries version))
+          (with-redefs [town/questions (fn [_ _] (summaries @version))
                         town/question (fn [_ id] (details id))]
             (questions/panel db :bob #(swap! opened conj %)))
         table (first (filter #(instance? javax.swing.JTable %)
                        (components panel)))]
     (is (= 4 (.getColumnCount table)))
     (is (= "Where is the mill?" (.getValueAt table 0 0)))
-    (vreset! db :second)
-    (with-redefs [town/questions (fn [version _] (summaries version))
+    (vreset! version :second)
+    (with-redefs [town/questions (fn [_ _] (summaries @version))
                   town/question (fn [_ id] (details id))]
       (refresh))
     (is (= 1 (.getSelectedRow table)))
@@ -58,8 +59,9 @@
                                    "By the river"))
               (components panel)))
     (is (some #(and (instance? javax.swing.JTextArea %)
-                    (str/includes? (.getText ^javax.swing.JTextArea %)
-                                   "Asked Alice at"))
+                    (str/includes?
+                      (.getText ^javax.swing.JTextArea %)
+                      (str "Asked " (town/citizen-name @db :alice) " at")))
               (components panel)))
     (is (some #(and (instance? javax.swing.JComboBox %)
                     (str/starts-with? (.getSelectedItem ^javax.swing.JComboBox
@@ -69,7 +71,7 @@
     (let [choice (first (filter #(instance? javax.swing.JComboBox %)
                           (components panel)))]
       (.setSelectedIndex choice 1)
-      (with-redefs [town/questions (fn [version _] (summaries version))
+      (with-redefs [town/questions (fn [_ _] (summaries @version))
                     town/question (fn [_ id]
                                     (assoc-in (details id)
                                       [:attempts 1 :answer]

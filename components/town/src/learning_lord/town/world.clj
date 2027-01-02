@@ -9,7 +9,8 @@
             [learning-lord.town.household :as household]
             [learning-lord.town.memory :as memory]
             [learning-lord.town.market :as market]
-            [learning-lord.town.land :as land]))
+            [learning-lord.town.land :as land]
+            [learning-lord.town.names :as names]))
 
 (declare initial-land-grants)
 
@@ -143,12 +144,14 @@
           (d/datoms town :aevt :citizen/profession)))
       town)))
 
-(defn initial-town
-  [scenario sight thirsty-water-ml day-ms & [seed]]
+(defn- populate
+  [scenario sight thirsty-water-ml day-ms seed naming-seed]
   (let [seed (or seed 0)
         layout (if (= scenario :households) expanded-layout compact-layout)
         town (d/db-with (initial-landmarks layout sight thirsty-water-ml)
-                        [{:db/id [:town/id :town], :town/seed seed}])]
+                        [{:db/id [:town/id :town],
+                          :town/seed seed,
+                          :town/naming-seed (or naming-seed seed)}])]
     (if (= scenario :exploration)
       (d/db-with town
                  (for [citizen [:joan :will]]
@@ -235,6 +238,11 @@
                                (household/home-memory town citizen))))]
               (initial-land-grants town))
             (with-workstations town)))))))
+
+(defn initial-town
+  [scenario sight thirsty-water-ml day-ms & [seed naming-seed]]
+  (names/assign-initial
+    (populate scenario sight thirsty-water-ml day-ms seed naming-seed)))
 
 (defn initial-land-grants
   [town]

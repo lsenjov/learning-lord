@@ -17,14 +17,8 @@
   [(:subject question) (inspection/clock-text (:since-ms question))
    (:asked question) (status-text (:status question))])
 
-(defn- person-text
-  [person]
-  (-> (name person)
-      (str/replace #"-" " ")
-      str/capitalize))
-
 (defn- detail-text
-  [{:keys [text since-ms reason importance asked attempts closed-reason]}]
+  [db {:keys [text since-ms reason importance asked attempts closed-reason]}]
   (str text
        "\nSince "
        (inspection/clock-text since-ms)
@@ -43,7 +37,7 @@
                         (map (fn [{:keys [asked-ms recipient answer-ms answer
                                           source useful?]}]
                                (str "Asked "
-                                    (person-text recipient)
+                                    (town/citizen-name db recipient)
                                     " at "
                                     (inspection/clock-text asked-ms)
                                     (when answer-ms
@@ -99,7 +93,9 @@
                                  (.getSelectedIndex conversation-choice))
                       position
                         (if same? (.getViewPosition viewport) (Point. 0 0))]
-                  (.setText detail (if question (detail-text question) ""))
+                  (.setText
+                    detail
+                    (if question (detail-text @current-town question) ""))
                   (.setCaretPosition detail 0)
                   (.setViewPosition viewport position)
                   (.removeAllItems conversation-choice)

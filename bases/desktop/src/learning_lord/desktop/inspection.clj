@@ -331,16 +331,14 @@
    unfulfilled (reduce + 0 (vals failed))])
 
 (defn- sale-row
-  [good {:keys [time-ms quantity coins buyer seller]}]
-  [(clock-text time-ms)
-   (some-> buyer
-           label)
-   (some-> seller
-           label) (if (town/meal? good) (/ quantity 600.0) quantity)
+  [db good {:keys [time-ms quantity coins buyer seller]}]
+  [(clock-text time-ms) (when buyer (town/citizen-name db buyer))
+   (when seller (town/citizen-name db seller))
+   (if (town/meal? good) (/ quantity 600.0) quantity)
    (theme/amount (* (if (town/meal? good) 600 1) (/ coins quantity))) coins])
 
 (defn- market-detail
-  [days]
+  [current-town days]
   (let [title (doto (theme/label "") (.setFont (theme/font 21)))
         trades (theme/table ["Time" "Buyer" "Seller" "Portions / units"
                              "Price per 600 kcal / unit" "Coins"])
@@ -369,7 +367,7 @@
                           (mapv (fn [[k text]] [text (get failed k 0)])
                             failures))
              (theme/rows! trades
-                          (mapv #(sale-row good %)
+                          (mapv #(sale-row @current-town good %)
                             (filter #(>= (town/calendar-day (:time-ms %))
                                          (:day (first series)))
                               recent)))
@@ -384,7 +382,7 @@
         table (theme/table ["Good" "Price trend"
                             "Avg. price per 600 kcal / unit" "Portions / units"
                             "Available" "Unfulfilled" "Failed"])
-        detail (market-detail (volatile! []))
+        detail (market-detail current-town (volatile! []))
         production (chain/panel)
         tabs (doto (JTabbedPane.)
                (.setFont (theme/font 16))

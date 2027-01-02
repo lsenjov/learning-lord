@@ -25,7 +25,8 @@
            (mapv :outcome (visible-entries entries true))))))
 
 (deftest completed-entry-shows-actual-lot-and-unit-price
-  (let [row (entry-row {:time-ms 0,
+  (let [row (entry-row nil
+                       {:time-ms 0,
                         :good :flax,
                         :quantity 1000,
                         :coins 140,
@@ -37,12 +38,14 @@
   (is (= "Out of stock"
          (nth
            (entry-row
+             nil
              {:time-ms 0, :good :flax, :quantity 1000, :outcome :out-of-stock})
            4))))
 
 (deftest unit-price-retains-small-fractional-values
   (is (= "0.008 coins"
-         (nth (entry-row {:time-ms 0,
+         (nth (entry-row nil
+                         {:time-ms 0,
                           :good :flax,
                           :quantity 1000,
                           :coins 8,
@@ -98,7 +101,8 @@
                       :outcome :out-of-stock
                       :turns [])])]
     (with-redefs [town/ledger (fn [_] @data)]
-      (let [panel (ledger/panel :snapshot)
+      (let [db (town/initial-town)
+            panel (ledger/panel db)
             widgets (tree-seq #(instance? java.awt.Container %)
                               #(.getComponents %)
                               panel)
@@ -106,7 +110,8 @@
             toggle (first (filter #(instance? javax.swing.JCheckBox %)
                             widgets))]
         (is (= 1 (.getRowCount book) (.getRowCount turns)))
-        (is (= ["Alice" "Joan"] (mapv #(.getValueAt book 0 %) [5 6])))
+        (is (= (mapv #(town/citizen-name db %) [:alice :joan])
+               (mapv #(.getValueAt book 0 %) [5 6])))
         (reset! data [])
         (.doClick toggle 0)
         (is (= 2 (.getRowCount book)))
@@ -131,7 +136,8 @@
                               :deadline-ms 86400000,
                               :accepted-ms 50})]
     (with-redefs [town/ledger (constantly [ordinary advance])]
-      (let [panel (ledger/panel :snapshot)
+      (let [db (town/initial-town)
+            panel (ledger/panel db)
             widgets (tree-seq #(instance? java.awt.Container %)
                               #(.getComponents %)
                               panel)

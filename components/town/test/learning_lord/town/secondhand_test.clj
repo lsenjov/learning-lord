@@ -83,7 +83,8 @@
     (is (not-any? #(contains? (:memory/fact %) :maximum) accounts))
     (is (= :edith (:speaker (first (:turns last-chat)))))
     (is (every? #(.contains text %)
-                ["Hugh" "Alice" "Will" "1,000 flax" "120 coins"]))
+                [(town/citizen-name db :hugh) (town/citizen-name db :alice)
+                 (town/citizen-name db :will) "1,000 flax" "120 coins"]))
     (is (nil? (speech/topic known 100000)))
     (is (empty?
           (speech/reports known (:memory/fact (first accounts)) 123 100000)))

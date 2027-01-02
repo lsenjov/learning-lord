@@ -80,7 +80,7 @@
          "s")))
 
 (defn- durable-item-lines
-  [items]
+  [db items]
   (if (seq items)
     (map (fn [{:keys [good remaining unit life user holder owner cost]}]
            (str
@@ -88,9 +88,13 @@
              (when (some? remaining)
                (str ": " (amount remaining) (when unit (str " " (name unit)))))
              (when (some? life) (str " · life " (amount life)))
-             (when user (str " · user " (title user)))
-             (when holder (str " · held by " (title holder)))
-             (when owner (str " · " (title owner)))
+             (when user (str " · user " (town/citizen-name db user)))
+             (when holder
+               (str " · held by "
+                    (if user
+                      (town/citizen-name db holder)
+                      (town/household-name db holder))))
+             (when owner (str " · " (town/household-name db owner)))
              (when (some? cost) (str " · " (amount cost) " coins"))))
       (sort-by (juxt :good :id) items))
     ["None"]))
@@ -178,16 +182,16 @@
     table))
 
 (defn- order-text
-  [{:keys [kind carpenter coins]}]
+  [db {:keys [kind carpenter coins]}]
   (str (title (or kind :bed))
        " ordered from "
-       (title carpenter)
+       (town/citizen-name db carpenter)
        " for "
        coins
        " coins"))
 
 (defn- shared-view
-  [house home]
+  [db house home]
   (let [{:keys [coins inventory items bowls water-ml needs needs-bed? bed-site
                 order bed-order economy flock processing candles lit-until-ms]}
           house]
@@ -197,14 +201,15 @@
       (when needs-bed?
         (line (if bed-site "Needs another bed" "No room for another bed")))
       (lines (map #(str "Needs a " (name %)) (remove #{:bed} needs)))
-      (lines (map order-text (distinct (keep identity [order bed-order]))))
+      (lines (map #(order-text db %)
+               (distinct (keep identity [order bed-order]))))
       (heading "Shared stock")
       (lines (inventory-lines inventory))
       (when (seq (:lots house))
         (stack (heading "Physical portions by batch")
                (lines (lot-lines (:lots house)))))
       (heading "Durable items")
-      (lines (durable-item-lines items))
+      (lines (durable-item-lines db items))
       (when-let [ml (:production-water house)]
         (line (str "Workshop water " ml " ml")))
       (when water-ml (line (str "Water jug: " water-ml " ml")))
@@ -356,25 +361,25 @@
     (.setPreferredSize (Dimension. 46 47))))
 
 (defn- member
-  [resident]
-  (str (title (:name resident))
+  [db resident]
+  (str (town/citizen-name db (:name resident))
        " · " (title (:profession resident))
        " · " (title (:activity resident))))
 
 (defn- household-text
-  [id members]
+  [db id members]
   (str "<html><b>"
-       (title id)
+       (town/household-name db id)
        " household</b><br>"
-       (str/join "<br>" (map member members))
+       (str/join "<br>" (map #(member db %) members))
        "</html>"))
 
 (defn- register-view
-  [groups arms navigate!]
+  [db groups arms navigate!]
   (let [buttons (into {}
                       (for [[id members] groups]
                         [id
-                         (doto (theme/button (household-text id members)
+                         (doto (theme/button (household-text db id members)
                                              #(navigate! {:household id}))
                            (.setHorizontalAlignment
                              javax.swing.SwingConstants/LEFT))]))]
@@ -388,12 +393,12 @@
                   (.add (buttons id) BorderLayout/CENTER)))),
      :update! (fn [data]
                 (doseq [[id members] (:groups data)]
-                  (.setText (buttons id) (household-text id members))))}))
+                  (.setText (buttons id) (household-text db id members))))}))
 
 (defn- record-view
-  [current-town {:keys [person id members arms]} navigate!]
+  [current-town db {:keys [person id members arms]} navigate!]
   (let [buttons (mapv (fn [resident]
-                        (theme/button (member resident)
+                        (theme/button (member db resident)
                                       #(navigate! {:household id,
                                                    :name (:name resident)})))
                   members)
@@ -427,17 +432,20 @@
                      (.setMaximumSize (Dimension. 355 50))
                      (.add (badge (arms id)) BorderLayout/WEST)
                      (.add (heading (if person
-                                      (title (:name person))
-                                      (str (title id) " household")))
+                                      (town/citizen-name db (:name person))
+                                      (str (town/household-name db id)
+                                           " household")))
                            BorderLayout/CENTER))
                    (apply stack buttons)
                    tabs),
      :update! (fn [{:keys [house home members details]}]
                 (doseq [[button resident] (map vector buttons members)]
-                  (.setText button (member resident)))
+                  (.setText button (member db resident)))
                 (.removeAll body)
                 (.add body
-                      (if person (lines details) (shared-view house home))
+                      (if person
+                        (lines details)
+                        (shared-view @current-town house home))
                       BorderLayout/CENTER)
                 (.revalidate body)
                 (.repaint body)),
@@ -490,10 +498,14 @@
                                 (not= (map :name (:members data))
                                       (map :name (:members @previous))))
                         (let [view (if (:groups data)
-                                     (register-view (:groups data)
+                                     (register-view @current-town
+                                                    (:groups data)
                                                     (:arms data)
                                                     navigate!)
-                                     (record-view current-town data navigate!))]
+                                     (record-view current-town
+                                                  @current-town
+                                                  data
+                                                  navigate!))]
                           (.setViewportView pane (:panel view))
                           (vreset! update-view (:update! view))
                           (vreset! refresh-view (:refresh! view))))

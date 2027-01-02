@@ -4,6 +4,7 @@
             [learning-lord.town.commitments :as plans]
             [learning-lord.town.food :as food]
             [clojure.string :as str]
+            [learning-lord.town.names :as names]
             [datascript.core :as d]
             [learning-lord.town.availability :as availability]
             [learning-lord.town.calendar :as calendar]
@@ -108,9 +109,9 @@
     :question/closed-reason reason}])
 
 (defn- failure-cause
-  [{:memory/keys [interaction good partner occurred-ms outcome wanted purpose
-                  commission]}]
-  (let [seller (str/capitalize (str/replace (name partner) "-" " "))
+  [{:memory/keys [citizen interaction good partner occurred-ms outcome wanted
+                  purpose commission]}]
+  (let [seller (names/citizen-name (d/entity-db citizen) partner)
         what (speech/goods good nil)
         shortage? (= :out-of-stock outcome)]
     (cond-> {:interaction (:db/id interaction),
@@ -206,8 +207,8 @@
                  (get (:conversation/turns (d/entity town conversation))
                       answer-index))]
     (cond-> (dissoc attempt :answer-index)
-      answer (assoc :answer (speech/spoken answer (:time-ms answer)))
-      (:interaction answer) (assoc :source (speech/learned answer)))))
+      answer (assoc :answer (speech/spoken town answer (:time-ms answer)))
+      (:interaction answer) (assoc :source (speech/learned town answer)))))
 
 (defn question
   [town id]

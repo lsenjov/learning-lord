@@ -14,37 +14,41 @@
       str/capitalize))
 
 (defn- detail-text
-  [plan conversation]
-  (str/join
-    "\n\n"
-    (concat [(str (:title plan)
-                  "\n"
-                  "Responsibility: "
-                  (label (:citizen plan))
-                  "\n"
-                  "Status: "
-                  (label (:status plan))
-                  "\n"
-                  "Reason: "
-                  (:reason plan)
-                  "\n"
-                  "Progress: "
-                  (:progress plan))]
-            (when (seq (:outcome plan)) [(str "Outcome: " (:outcome plan))])
-            (when (:lesson plan) [(str "Lesson: " (:lesson plan))])
-            (when conversation [(conversations/detail-content conversation)]))))
+  [db plan conversation]
+  (str/join "\n\n"
+            (concat [(str (:title plan)
+                          "\n"
+                          "Responsibility: "
+                          (town/citizen-name db (:citizen plan))
+                          "\n"
+                          "Status: "
+                          (label (:status plan))
+                          "\n"
+                          "Reason: "
+                          (:reason plan)
+                          "\n"
+                          "Progress: "
+                          (:progress plan))]
+                    (when (seq (:outcome plan))
+                      [(str "Outcome: " (:outcome plan))])
+                    (when (:lesson plan) [(str "Lesson: " (:lesson plan))])
+                    (when conversation
+                      [(conversations/detail-content db conversation)]))))
 
 (defn- goods
   [{:keys [good quantity]}]
   (str quantity " " (str/replace (name good) "-" " ")))
 
 (defn- order-detail
-  [{:keys [buyer seller fulfilled collected seen coins paid reserved chest
+  [db
+   {:keys [buyer seller fulfilled collected seen coins paid reserved chest
            deadline-ms ended-ms status final? unreachable?],
     :as order}]
   (str/join
     "\n"
-    [(str (label buyer) " ordered " (goods order) " from " (label seller))
+    [(str (town/citizen-name db buyer)
+          " ordered " (goods order)
+          " from " (town/citizen-name db seller))
      (str (label status)
           (cond unreachable? " · collection point unreachable"
                 (and (not= :active status) (not final?))
@@ -56,28 +60,28 @@
      (str fulfilled " fulfilled, " collected " collected")
      (str "Ready for collection: " (- fulfilled collected))
      (str "Known to buyer as ready: " (- seen collected))
-     (str "Collection point: " (label chest))
+     (str "Collection point: " (town/place-name db chest))
      (str "Agreed price: " coins " coins")
      (str paid " coins paid, " reserved " reserved")]))
 
 (defn- order-row
-  [fulfil? citizen
+  [db fulfil? citizen
    {:keys [buyer seller fulfilled collected quantity deadline-ms], :as o}]
-  (concat (when-not citizen [(label (if fulfil? seller buyer))])
-          [(label (if fulfil? buyer seller)) (goods o)
+  (concat (when-not citizen [(town/citizen-name db (if fulfil? seller buyer))])
+          [(town/citizen-name db (if fulfil? buyer seller)) (goods o)
            (str (if fulfil? fulfilled collected) "/" quantity)
            (str "Day " (town/calendar-day deadline-ms))]))
 
 (defn- history-row
-  [{:keys [buyer seller fulfilled quantity status], :as order}]
-  [(label buyer) (label seller) (goods order) (str fulfilled "/" quantity)
-   (label status)])
+  [db {:keys [buyer seller fulfilled quantity status], :as order}]
+  [(town/citizen-name db buyer) (town/citizen-name db seller) (goods order)
+   (str fulfilled "/" quantity) (label status)])
 
 (defn- task-row
-  [today plan]
+  [db today plan]
   (let [date (town/calendar-day (:created-ms plan))]
     [(if (= today date) "Today" (str "Day " date)) (:title plan)
-     (label (:citizen plan)) (label (:status plan))]))
+     (town/citizen-name db (:citizen plan)) (label (:status plan))]))
 
 (defn- section
   [heading columns]
@@ -115,7 +119,7 @@
         sections))
 
 (defn- update-sections!
-  [sections scroll heading citizen data [group item]]
+  [sections scroll heading citizen db data [group item]]
   (let [open? (or (seq (:fulfil data)) (seq (:placed data)))
         orders? (boolean (or open? (seq (:history data))))
         {:keys [table box title]} (:tasks sections)
@@ -134,9 +138,9 @@
     (doseq [[k {:keys [box table]}] sections
             :let [items (data k)
                   row (case k
-                        :tasks (partial task-row (:today data))
-                        :history history-row
-                        (partial order-row (= k :fulfil) citizen))]]
+                        :tasks (partial task-row db (:today data))
+                        :history (partial history-row db)
+                        (partial order-row db (= k :fulfil) citizen))]]
       (.setVisible box
                    (boolean (or (seq items) (and (= k :tasks) (not orders?)))))
       (theme/rows! table (map row items))
@@ -180,11 +184,12 @@
                  (let [[group item] (selection sections @rows)
                        text (cond (nil? item) ""
                                   (= group :tasks) (detail-text
+                                                     @current-town
                                                      item
                                                      (town/conversation
                                                        @current-town
                                                        (:conversation item)))
-                                  :else (order-detail item))]
+                                  :else (order-detail @current-town item))]
                    (when (not= (.getText detail) text)
                      (.setText detail text)
                      (.setCaretPosition detail 0))))
@@ -203,6 +208,7 @@
                                           scroll
                                           heading
                                           citizen
+                                          db
                                           data
                                           selected))
                       (.revalidate stack)

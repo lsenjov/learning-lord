@@ -146,8 +146,14 @@
 (defn initial-town
   ([] (initial-town :households))
   ([scenario] (initial-town scenario 0))
-  ([scenario seed]
-   (world/initial-town scenario sight thirsty-water-ml day-ms seed)))
+  ([scenario seed] (initial-town scenario seed seed))
+  ([scenario seed naming-seed]
+   (world/initial-town scenario
+                       sight
+                       thirsty-water-ml
+                       day-ms
+                       seed
+                       naming-seed)))
 
 (defn time-ms
   "Return elapsed simulation time in milliseconds."
@@ -1668,7 +1674,7 @@
                                 (mod (quot seconds 3600) 24)
                                 (mod (quot seconds 60) 60)
                                 (mod seconds 60))}
-        message (str (name id)
+        message (str (or (:citizen/name citizen) (name id))
                      " completed "
                      (count actions)
                      " iterations without advancing simulation time.")]

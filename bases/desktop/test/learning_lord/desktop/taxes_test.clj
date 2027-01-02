@@ -30,6 +30,7 @@
         town-keys (rules/entries data nil)
         alice [[:household :alice] :revenue]
         weavers [[:profession :weaver] :revenue]
+        weaver (rules/household-name data :alice)
         n (count (:households data))]
     (is (not (contains? (:households data) :lord)))
     (is (= [[:domain :revenue] weavers alice [:domain :import-tariff]]
@@ -40,9 +41,10 @@
     (is (= [:domain :revenue] (first (rules/entries data :joan))))
     (is (= "0% exempt" (nth (rules/row data :alice alice) 2)))
     (is (str/includes? (rules/details data :alice alice)
-                       "Whole town 10% → Weavers 6% → Alice 0%"))
-    (is (str/includes? (rules/details data nil weavers) "Alice is exempt"))
-    (is (= "Alice · 0% → Weavers 6%" (rules/impact data alice nil)))
+                       (str "Whole town 10% → Weavers 6% → " weaver " 0%")))
+    (is (str/includes? (rules/details data nil weavers)
+                       (str weaver " is exempt")))
+    (is (= (str weaver " · 0% → Weavers 6%") (rules/impact data alice nil)))
     (is (= "Helen · 6% → 7.5%" (rules/impact data weavers {:rate 7.5M})))
     (is (str/ends-with? (rules/impact data [:domain :revenue] nil)
                         "→ No tax"))))
@@ -87,12 +89,14 @@
     (bound-fn
       []
       (let [state (atom {:db (example)})
+            weaver (town/household-name (:db @state) :alice)
+            farmer (town/household-name (:db @state) :joan)
             {:keys [panel refresh]} (taxes/panel state)
             search (first (controls panel JTextField))
             rule #(town/policy (:db @state) [:household :alice] :revenue)]
         (.setText search "WEAV")
-        (is (nil? (button panel "Joan · Farmer")))
-        (click! panel "Alice · Weaver")
+        (is (nil? (button panel (str farmer " · Farmer"))))
+        (click! panel (str weaver " · Weaver"))
         (is (= 2 (.getRowCount (table panel))))
         (click! panel "Remove…")
         (is (str/includes? (preview panel) "Weavers 6%"))
@@ -102,7 +106,7 @@
         (click! panel "Remove rule")
         (is (nil? (rule)))
         (is (= "6%" (.getValueAt (table panel) 0 2)))
-        (click! panel "Set for Alice")
+        (click! panel (str "Set for " weaver))
         (let [rate (second (controls panel JTextField))
               [kind scope _ owner] (controls panel JComboBox)]
           (.setText rate "2.75")
@@ -120,8 +124,8 @@
           (is (= "WEAV" (.getText search)))
           (is (nil? (button panel "Ada · Farmer")))
           (is (= "2.75" (.getText rate)))
-          (is (= "Alice" (.getSelectedItem owner)))
-          (is (= "Ada" (.getItemAt owner 0)))
+          (is (= weaver (str (.getSelectedItem owner))))
+          (is (= "Ada" (str (.getItemAt owner 0))))
           (is (str/includes? (preview panel) "Weavers 6% → 2.75%")))
         (swap! state update
           :db
@@ -137,7 +141,7 @@
         (click! panel "Save changes")
         (is (= {:rate 0M} (rule)))
         (click! panel "Whole town")
-        (is (button panel "Joan · Farmer"))
+        (is (button panel (str farmer " · Farmer")))
         (swap! state update :db town/set-policy :domain :wealth {:rate 1})
         (refresh)
         (is (= 5 (.getRowCount (table panel))))

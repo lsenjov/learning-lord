@@ -61,10 +61,10 @@
               duty-keys)))
 
 (defn- request-lines
-  [request candidate]
+  [db request candidate]
   (if (and request (= candidate (:candidate request)))
     [(str "Hiring attempt: " (title (:status request))
-          " · recruiter " (title (:recruiter request)))
+          " · recruiter " (town/citizen-name db (:recruiter request)))
      (str "Wage cap: " (:cap request)
           " coins · duties " (duty-lines (:duties request)))]
     ["Hiring attempt: None for this candidate"]))
@@ -114,10 +114,11 @@
   [current-town apply! show-error!]
   (let [workers (vec (sort-by (complement :lord?) (town/staff @current-town)))
         candidates (vec (remove :lord? workers))
-        candidate-box (JComboBox.
-                        (into-array String (map #(title (:name %)) candidates)))
-        worker-box (JComboBox. (into-array String
-                                           (map #(title (:name %)) workers)))
+        people-box #(JComboBox. (theme/named-choices (map :name %)
+                                                     (partial town/citizen-name
+                                                              @current-town)))
+        candidate-box (people-box candidates)
+        worker-box (people-box workers)
         cap (JTextField. "160" 5)
         hire-controls (into {}
                             (map (fn [duty] [duty (duty-control)]) duty-keys))
@@ -178,7 +179,7 @@
                 (vreset! loaded-duties
                          {:worker worker-id, :duties (:duties worker)}))
               (.removeAll candidate-details)
-              (doseq [text (request-lines request candidate)]
+              (doseq [text (request-lines @current-town request candidate)]
                 (.add candidate-details (row (label text))))
               (.removeAll worker-details)
               (if worker
@@ -214,7 +215,8 @@
         refresh (fn [] (refresh-display))]
     (select-duties! hire-controls {:hiring :high, :water :low})
     (when-let [candidate (:candidate (some :request workers))]
-      (.setSelectedItem candidate-box (title candidate)))
+      (.setSelectedIndex candidate-box
+                         (.indexOf (mapv :name candidates) candidate)))
     (.addActionListener candidate-box
                         (reify
                           ActionListener

@@ -74,7 +74,7 @@
           fact (memory db :thomas :stock-answer)]
       (is (= ["Do you have 12 planks for sale?" answer]
              (mapv :text (:turns (record db)))))
-      (is (= ["Thomas wanted 12 planks."]
+      (is (= [(str (:citizen/name buyer) " wanted 12 planks.")]
              (get-in (record db) [:learned :agnes])))
       (is (= 12 (:memory/wanted fact)))
       (is (= {:available disclosed} (:memory/fact fact)))
@@ -206,21 +206,24 @@
                                      false)))))
 
 (deftest asking-for-alternatives-only-excludes-the-named-seller
-  (doseq [[excluded text] [[:agnes "Who sells planks besides Agnes?"]
-                           [:will "Do you have 12 planks for sale?"]]]
-    (let [base (ready 12)
-          db (-> base
-                 (d/db-with (questions/raise (citizen base :thomas)
-                                             :supplier :planks
-                                             1 {:kind :repeated-failures,
-                                                :purpose :commission,
-                                                :commission :workshop,
-                                                :seller excluded,
-                                                :exclude-until-ms 300000,
-                                                :time-ms 1}))
-                 start
-                 (progress 190000))]
-      (is (= text (get-in (record db) [:turns 0 :text]))))))
+  (let [base (ready 12)]
+    (doseq [[excluded text] [[:agnes
+                              (str "Who sells planks besides "
+                                   (:citizen/name (citizen base :agnes))
+                                   "?")]
+                             [:will "Do you have 12 planks for sale?"]]]
+      (let [db (-> base
+                   (d/db-with (questions/raise (citizen base :thomas)
+                                               :supplier :planks
+                                               1 {:kind :repeated-failures,
+                                                  :purpose :commission,
+                                                  :commission :workshop,
+                                                  :seller excluded,
+                                                  :exclude-until-ms 300000,
+                                                  :time-ms 1}))
+                   start
+                   (progress 190000))]
+        (is (= text (get-in (record db) [:turns 0 :text])))))))
 
 (deftest a-clothing-enquiry-can-be-for-several-ingredients
   (let [db (d/db-with (sim/initial-town)

@@ -18,11 +18,15 @@
           (str/replace "-" " ")
           str/capitalize))
 
+(defn household-name
+  [data id]
+  (or (get-in data [:household-names id]) (title id)))
+
 (defn target
-  [scope]
-  (if (= scope :domain)
-    "Whole town"
-    (str (title (second scope)) (when (= :profession (first scope)) "s"))))
+  [data scope]
+  (cond (= :domain scope) "Whole town"
+        (= :profession (first scope)) (str (title (second scope)) "s")
+        :else (household-name data (second scope))))
 
 (defn rate-text
   [n]
@@ -50,7 +54,7 @@
                                  (if (= :domain scope)
                                    0
                                    (if (= :profession (first scope)) 1 2))
-                                 (target scope)])
+                                 (target data scope)])
              (keys rules))))
 
 (defn- covered
@@ -67,7 +71,7 @@
                         (str (count goods) " goods")
                         (goods-text goods)))]
     [(str (titles kind) (when (and goods (not id)) (str " · " goods-label)))
-     (target scope)
+     (target data scope)
      (str (rate rule)
           (when (and (not= :domain scope) (zero? (:rate rule))) " exempt"))
      (if id
@@ -86,28 +90,30 @@
          (str " on " (str/lower-case (goods-text goods))))))
 
 (defn- source
-  [rules [scope :as key]]
-  (str (target scope) " " (terms (rules key))))
+  [{:keys [rules], :as data} [scope :as key]]
+  (str (target data scope) " " (terms (rules key))))
 
 (defn- inherited
-  [{:keys [households rules]} [scope kind]]
+  [{:keys [households rules], :as data} [scope kind]]
   (when-not (= scope :domain)
     (let [id (when (= :household (first scope)) (second scope))
           broader (if id
                     (rest (town/tax-policy-keys id (households id) kind))
                     [[:domain kind]])]
-      (when-let [key (first (filter rules broader))] (source rules key)))))
+      (when-let [key (first (filter rules broader))] (source data key)))))
 
 (defn- who
-  [ids]
-  (if (= 1 (count ids)) (title (first ids)) (quantity (count ids) "household")))
+  [data ids]
+  (if (= 1 (count ids))
+    (household-name data (first ids))
+    (quantity (count ids) "household")))
 
 (defn impact
   [data key rule]
   (let [old (get-in data [:rules key])
         fallback (or (inherited data key) "No tax")
         ids (covered (if rule (assoc-in data [:rules key] rule) data) key)]
-    (str (who ids)
+    (str (who data ids)
          " · " (if old (terms old) fallback)
          " → " (if rule (terms rule) fallback))))
 
@@ -119,7 +125,7 @@
                          :when (or (= scope :domain)
                                    (= scope [:profession job]))]
                      h))]
-    (str (who ids)
+    (str (who data ids)
          " · "
          (terms (rules key))
          (when-let [base (inherited data key)] (str " instead of " base))
@@ -128,7 +134,7 @@
            1 (let [h (first excluded)
                    other (rules (effective-key data h kind))]
                (str ". "
-                    (title h)
+                    (household-name data h)
                     (if (zero? (:rate other))
                       " is exempt."
                       (str " pays " (rate other) "."))))
@@ -139,11 +145,11 @@
   (let [rule (rules key)]
     (str
       (if id
-        (str/join " → " (map #(source rules %) (reverse (chain data id kind))))
+        (str/join " → " (map #(source data %) (reverse (chain data id kind))))
         (town-detail data key))
       "\n"
       (if (and (zero? (:rate rule)) (not= :domain scope))
-        (str (target scope)
+        (str (target data scope)
              (if (= :profession (first scope)) " are exempt." " is exempt."))
         (case kind
           :revenue "Collected when a sale or commission is completed."
@@ -169,7 +175,8 @@
               (bigdec s)))]
     (cond (nil? scope) {:error "Choose who the tax applies to."}
           (and (not editing) (get-in data [:rules key]))
-            {:error (str (titles kind) " already set for " (target scope) ".")}
+            {:error
+               (str (titles kind) " already set for " (target data scope) ".")}
           (not (and n (<= 0 n 100))) {:error
                                         "Enter a percentage between 0 and 100."}
           (and (= kind :socage) (= #{} goods) (not= goods (:goods original)))

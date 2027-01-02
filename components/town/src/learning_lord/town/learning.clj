@@ -78,7 +78,8 @@
                 :discovery "Idea discovery"
                 "Nighttime learning")
         message (str label
-                     " failed for " (name (:citizen context))
+                     " failed for " (or (:citizen-name context)
+                                        (name (:citizen context)))
                      ". " (.getMessage ^Throwable cause))
         minutes (quot (:civil-time-ms context) 60000)
         details (assoc context
@@ -107,6 +108,7 @@
   (let [town (memory/with-schema town)
         id (:citizen/id citizen)
         context {:citizen id,
+                 :citizen-name (:citizen/name citizen),
                  :household (:citizen/household citizen),
                  :bedtime-ms time,
                  :civil-time-ms civil-time}

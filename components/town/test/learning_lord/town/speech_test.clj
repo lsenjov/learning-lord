@@ -50,8 +50,8 @@
         citizens (mapv #(citizen db %) [:farmer :weaver :tailor])
         fact (speech/utterance (speech/topic citizens now) now)
         report (speech/reports (subvec citizens 1) fact 99 now)]
-    (is (re-find #"100 flax" (speech/spoken fact now)))
-    (is (re-find #"on Day 20" (speech/learned fact)))
+    (is (re-find #"100 flax" (speech/spoken nil fact now)))
+    (is (re-find #"on Day 20" (speech/learned nil fact)))
     (is (= #{:farmer} (set (map :memory/informant report))))
     (is (= (set (map :db/id (subvec citizens 1)))
            (set (map :memory/citizen report))))
@@ -63,7 +63,7 @@
 (deftest acknowledgement-is-not-reportable
   (let [fact (speech/utterance (speech/acknowledgement :weaver) now)]
     (is (= :weaver (:speaker fact)))
-    (is (string? (speech/spoken fact now)))
+    (is (string? (speech/spoken nil fact now)))
     (is (empty? (speech/reports [] fact 99 now)))))
 
 (deftest topic-skips-stale-and-known-interactions
@@ -95,12 +95,12 @@
         report (first (speech/reports participants topic 99 now))]
     (is (= :quote (:kind topic)))
     (is (re-find #"on Day 20. The trade fell through on Day 21"
-                 (speech/learned topic)))
+                 (speech/learned nil topic)))
     (is (= 45 (:coins (:memory/fact report))))
     (is (nil? (:memory/last-ask report)))
     (is (nil? (:minimum (:memory/fact report))))
     (doseq [variant (range 3)]
-      (let [text (speech/spoken (assoc topic :variant variant) now)]
+      (let [text (speech/spoken nil (assoc topic :variant variant) now)]
         (is (re-find #"45 coins" text))
         (is (re-find #"Joan" text))
         (is (re-find #"yesterday" text))))))
@@ -130,8 +130,8 @@
               :kind :deal}]
     (doseq [variant (range 3)]
       (let [turn (assoc base :variant variant)
-            spoken (speech/spoken turn now)
-            learned (speech/learned turn)]
+            spoken (speech/spoken nil turn now)
+            learned (speech/learned nil turn)]
         (is (re-find #"Hugh|heard from Hugh" spoken))
         (is (re-find #"Alice bought 12 planks from Will for 30 coins yesterday"
                      spoken))
@@ -157,11 +157,11 @@
     (is
       (re-find
         #"Hugh told me that Will quoted Alice 30 coins for 12 planks on day 19, but the trade fell through"
-        (speech/spoken turn now)))
+        (speech/spoken nil turn now)))
     (is
       (re-find
         #"Will quoted Alice 30 coins for 12 planks on Day 19. The trade fell through on Day 20"
-        (speech/learned turn)))))
+        (speech/learned nil turn)))))
 
 (deftest relayed-stock-and-failed-trade-summaries-preserve-outcomes
   (doseq [[kind expected] [[:out-of-stock "Will had no planks to sell Alice"]
@@ -175,10 +175,10 @@
                 :role :buyer,
                 :good :planks,
                 :occurred-ms (- now 86400000)}]
-      (is (re-find #"I heard from Hugh that" (speech/spoken turn now)))
-      (is (re-find (re-pattern expected) (speech/spoken turn now)))
-      (is (re-find (re-pattern expected) (speech/learned turn)))
-      (is (re-find #"Edith heard it from Hugh" (speech/learned turn))))))
+      (is (re-find #"I heard from Hugh that" (speech/spoken nil turn now)))
+      (is (re-find (re-pattern expected) (speech/spoken nil turn now)))
+      (is (re-find (re-pattern expected) (speech/learned nil turn)))
+      (is (re-find #"Edith heard it from Hugh" (speech/learned nil turn))))))
 
 (deftest directly-attributed-speech-uses-the-original-participants-role
   (let [base {:kind :deal,
@@ -194,12 +194,12 @@
     (is
       (=
         "Alice bought 1,000 flax from Will for 120 coins on Day 21. Hugh heard it from Alice."
-        (speech/learned (assoc base :role :buyer))))
+        (speech/learned nil (assoc base :role :buyer))))
     (is
       (=
         "Alice told me that they bought 1,000 flax from Will for 120 coins today."
-        (speech/spoken (assoc base :role :buyer) now)))
+        (speech/spoken nil (assoc base :role :buyer) now)))
     (is
       (=
         "Alice told me that Will bought 1,000 flax from them for 120 coins today."
-        (speech/spoken (assoc base :role :seller) now)))))
+        (speech/spoken nil (assoc base :role :seller) now)))))

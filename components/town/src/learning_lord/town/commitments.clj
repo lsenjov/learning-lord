@@ -1,7 +1,7 @@
 (ns learning-lord.town.commitments
   "The household record tracks actual outcomes. Participants act on what
   they heard until they learn the outcome or the promise expires."
-  (:require [clojure.string :as str]
+  (:require [learning-lord.town.names :as names]
             [datascript.core :as d]
             [learning-lord.town.calendar :as calendar]
             [learning-lord.town.household :as household]))
@@ -108,26 +108,26 @@
              (not-any? #(expecting % (:goal spec) time) people))
       (d/db-with
         town
-        (into [{:db/id "promise",
-                :commitment/household home,
-                :commitment/active-for home,
-                :commitment/citizen (:db/id person),
-                :commitment/spec spec,
-                :commitment/conversation conversation,
-                :commitment/created-ms time,
-                :commitment/deadline-ms deadline,
-                :commitment/status :accepted}]
-              (for [listener people
-                    :let [self? (= owner (:citizen/id listener))
-                          subject (if self? "I" (str/capitalize (name owner)))]]
-                (assoc (remember
-                         listener
-                         "promise"
-                         conversation
-                         (if self? :promised :heard)
-                         time
-                         (str subject " promised to " (:intent spec) "."))
-                  :memory/expecting (:db/id listener)))))
+        (into
+          [{:db/id "promise",
+            :commitment/household home,
+            :commitment/active-for home,
+            :commitment/citizen (:db/id person),
+            :commitment/spec spec,
+            :commitment/conversation conversation,
+            :commitment/created-ms time,
+            :commitment/deadline-ms deadline,
+            :commitment/status :accepted}]
+          (for [listener people
+                :let [self? (= owner (:citizen/id listener))
+                      subject (if self? "I" (names/citizen-name town owner))]]
+            (assoc (remember listener
+                             "promise"
+                             conversation
+                             (if self? :promised :heard)
+                             time
+                             (str subject " promised to " (:intent spec) "."))
+              :memory/expecting (:db/id listener)))))
       town)))
 
 (defn begin

@@ -7,7 +7,7 @@
             [learning-lord.town.planning :as planning]
             [learning-lord.town.commitments :as plans]
             [learning-lord.town.knowledge :as knowledge]
-            [clojure.string :as str]
+            [learning-lord.town.names :as names]
             [datascript.core :as d]
             [learning-lord.town.woodland :as woodland]
             [learning-lord.town.calendar :as calendar]
@@ -27,23 +27,21 @@
 (def ^:private stationary-ms 60000)
 
 (defn- location-text
-  [{:keys [home landmark position]}]
+  [town {:keys [home landmark position]}]
   (if-let [place (or home landmark)]
-    (-> (name place)
-        (str/replace #"-home$" "'s home")
-        (str/replace "-" " ")
-        str/capitalize)
+    (names/place-name town place)
     (apply format "Outdoors at (%.1f, %.1f)" (map double position))))
 
 (defn- summary
-  [{:conversation/keys [participants start-ms end-ms kind location end-reason
+  [town
+   {:conversation/keys [participants start-ms end-ms kind location end-reason
                         subject],
     id :db/id}]
   {:id id,
    :participants participants,
    :start-ms start-ms,
    :end-ms end-ms,
-   :location (location-text location),
+   :location (location-text town location),
    :status (if end-ms :finished :ongoing),
    :subject (case kind
               :breakfast "Breakfast"
@@ -75,7 +73,7 @@
     (->> (concat (:conversation/_members resident)
                  (:citizen/caravan-conversations resident))
          (sort-by :conversation/start-ms >)
-         (mapv summary))))
+         (mapv #(summary town %)))))
 
 (defn conversation
   [town id]
@@ -84,11 +82,12 @@
                  (d/entity town id))]
     (when (:conversation/start-ms record)
       (let [turns (:conversation/turns record)]
-        (assoc (summary record)
+        (assoc (summary town record)
           :turns (mapv (fn [{:keys [speaker time-ms], :as turn}]
                          {:speaker speaker,
                           :time-ms time-ms,
-                          :text (or (:text turn) (speech/spoken turn time-ms))})
+                          :text (or (:text turn)
+                                    (speech/spoken town turn time-ms))})
                    turns)
           :learned (reduce (fn [by-person turn]
                              (reduce #(update %1
@@ -97,15 +96,16 @@
                                               (case (:kind turn)
                                                 :outcome (:report turn)
                                                 :promise
-                                                  (str
-                                                    (if (= %2 (:speaker turn))
-                                                      "I"
-                                                      (str/capitalize
-                                                        (name (:speaker turn))))
-                                                    " promised to "
-                                                    (:intent (:spec turn))
-                                                    ".")
-                                                (speech/learned turn)))
+                                                  (str (if (= %2
+                                                              (:speaker turn))
+                                                         "I"
+                                                         (names/citizen-name
+                                                           town
+                                                           (:speaker turn)))
+                                                       " promised to "
+                                                       (:intent (:spec turn))
+                                                       ".")
+                                                (speech/learned town turn)))
                                by-person
                                (:learners turn)))
                      (zipmap (:conversation/participants record) (repeat []))

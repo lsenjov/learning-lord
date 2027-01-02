@@ -4,7 +4,7 @@
             [learning-lord.town.equipment :as equipment]
             [learning-lord.town.exploration :as exploration]
             [learning-lord.town.calendar :as calendar]
-            [clojure.string :as str]
+            [learning-lord.town.names :as names]
             [learning-lord.town.economy :as economy]
             [learning-lord.town.farming :as farming]
             [learning-lord.town.navigation :as navigation]
@@ -333,7 +333,7 @@
              :memory (:db/id memory),
              :event (:commitment/status plan),
              :text (:commitment/outcome plan),
-             :report (str (str/capitalize (name (:citizen/id owner)))
+             :report (str (names/citizen-name town (:citizen/id owner))
                           " told me, “"
                           (:commitment/outcome plan)
                           "”"),

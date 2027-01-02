@@ -68,7 +68,8 @@
                                 turn
                                 (:db/id seller)
                                 (+ time 10001 availability/week-ms))))
-    (is (re-find #"Alice" (speech/learned turn)))
+    (is (.contains (speech/learned relayed turn)
+                   (:citizen/name (citizen relayed :alice))))
     (let [later (+ time 30000 availability/week-ms)]
       (is (nil? (speech/topic [(citizen relayed :alice) robert] later)))
       (is (empty? (speech/reports [(citizen relayed :alice) robert]

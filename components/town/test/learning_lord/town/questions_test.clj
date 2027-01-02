@@ -88,6 +88,8 @@
         price (detail done :hugh :price)
         attempt (first (:attempts supplier))
         record (town/conversation done (:conversation attempt))
+        will (town/citizen-name done :will)
+        edith (town/citizen-name done :edith)
         first-report (first (reports heard :hugh))
         report (first (reports done :hugh))]
     (is (zero? (:asked (detail started :hugh :supplier))))
@@ -107,12 +109,14 @@
            (mapv attempt [:asked-ms :recipient :answer-ms :useful?])))
     (is (= (:conversation attempt) (get-in price [:attempts 0 :conversation])))
     (is (= [10100 20100 30100 40100] (mapv :time-ms (:turns record))))
-    (is (= ["Who sells flax?" "I bought some flax from Will today."
+    (is (= ["Who sells flax?" (str "I bought some flax from " will " today.")
             "How much did that cost?" "120 coins for 1,000 flax."]
            (mapv :text (:turns record))))
-    (is (= ["Edith bought some flax from Will on Day 1."
-            "Edith bought 1,000 flax from Will for 120 coins on Day 1."]
-           (get-in record [:learned :hugh])))
+    (is
+      (=
+        [(str edith " bought some flax from " will " on Day 1.")
+         (str edith " bought 1,000 flax from " will " for 120 coins on Day 1.")]
+        (get-in record [:learned :hugh])))
     (is (= 1 (count (reports done :hugh))))
     (is (= (:db/id first-report) (:db/id report)))
     (is (= 20100 (:memory/learned-ms report)))
@@ -149,8 +153,11 @@
     (is (= :open (:status (detail interrupted :hugh :price))))
     (is (= :edith (:memory/originator report)))
     (is (= :hugh (:memory/informant report)))
-    (is (re-find #"Edith" (:answer supplier)))
-    (is (re-find #"Hugh heard it from Edith" (:source supplier)))
+    (is (.contains (:answer supplier) (town/citizen-name relayed :edith)))
+    (is (.contains (:source supplier)
+                   (str (town/citizen-name relayed :hugh)
+                        " heard it from "
+                        (town/citizen-name relayed :edith))))
     (is (false? (:useful? price)))
     (is (string? (:answer price)))
     (is (nil? (:coins (speech/account report 71000))))
@@ -261,10 +268,12 @@
         q (detail twice :hugh :supplier)
         topic (questions/topic (mapv #(citizen twice %) [:hugh :edith]) 600)]
     (is (= 2 (:importance q)))
-    (is (re-find #"Joan 3 times" (:reason q)))
+    (is (.contains (:reason q)
+                   (str (town/citizen-name twice :joan) " 3 times")))
     (is (= (detail once :hugh :supplier) q (detail later :hugh :supplier)))
     (is (= :open (:status q)))
-    (is (= "Who sells flax besides Joan?" (speech/spoken topic 600)))
+    (is (= (str "Who sells flax besides " (town/citizen-name twice :joan) "?")
+           (speech/spoken twice topic 600)))
     (is (= :will (:partner (questions/answer twice topic 600))))
     (is (nil? (:excluding (questions/topic (mapv #(citizen later %)
                                              [:hugh :edith])

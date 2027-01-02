@@ -22,14 +22,15 @@
    :teacher :alice})
 
 (deftest knowledge-refresh-preserves-selection-and-renders-detail
-  (let [db (volatile! :first)
+  (let [db (volatile! (town/initial-town))
+        version (volatile! :first)
         first-recipes [(recipe :bread :known :background)
                        (recipe :cheese :learning :instruction)]
         second-recipes [(recipe :cheese :learning :instruction)
                         (recipe :bread :known :background)]
         data {:first first-recipes, :second second-recipes}
-        {:keys [panel refresh]} (with-redefs [town/knowledge (fn [version _]
-                                                               (data version))]
+        {:keys [panel refresh]} (with-redefs [town/knowledge (fn [_ _]
+                                                               (data @version))]
                                   (knowledge/panel db :alice))
         table (first (filter #(instance? javax.swing.JTable %)
                        (components panel)))]
@@ -39,8 +40,8 @@
     (is (= "Known" (.getValueAt table 0 1)))
     (is (= "2h / 4h" (.getValueAt table 1 2)))
     (.setRowSelectionInterval table 1 1)
-    (vreset! db :second)
-    (with-redefs [town/knowledge (fn [version _] (data version))] (refresh))
+    (vreset! version :second)
+    (with-redefs [town/knowledge (fn [_ _] (data @version))] (refresh))
     (is (= 0 (.getSelectedRow table)))
     (is (= "Cheese" (.getValueAt table 0 0)))
     (is (some #(and (instance? javax.swing.JTextArea %)
@@ -53,5 +54,6 @@
               (components panel)))
     (is (some #(and (instance? javax.swing.JTextArea %)
                     (str/includes? (.getText ^javax.swing.JTextArea %)
-                                   "Teacher: Alice"))
+                                   (str "Teacher: "
+                                        (town/citizen-name @db :alice))))
               (components panel)))))

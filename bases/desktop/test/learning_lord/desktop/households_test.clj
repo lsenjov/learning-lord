@@ -43,25 +43,30 @@
                 (households/record (atom db) {:household estate} identity))]
     (is (= :lord-home (:home home)))
     (is (some #{"10000 shared coins"} (labels panel)))
-    (with-redefs-fn {#'domain/confirm
-                       (fn [_ _ form]
-                         (let [[recipient good]
-                                 (filter #(instance? javax.swing.JComboBox %)
-                                   (.getComponents form))
-                               lord? #(some
-                                        #{"Lord"}
-                                        (map (fn [i] (.getItemAt recipient i))
-                                          (range (.getItemCount recipient))))]
-                           (is (some #{"10000"} (labels form)))
-                           (is (some #{"500"} (labels form)))
-                           (is (not (lord?)))
-                           (.setSelectedItem good "Onions")
-                           (is (lord?))
-                           (.setSelectedItem recipient "Lord")
-                           (.setSelectedItem good "Coins")
-                           (is (not (lord?)))
-                           (.setSelectedItem recipient "Thomas")
-                           true))}
+    (with-redefs-fn
+      {#'domain/confirm
+         (fn [_ _ form]
+           (let [[recipient good] (filter #(instance? javax.swing.JComboBox %)
+                                    (.getComponents form))
+                 select! (fn [id]
+                           (doseq [i (range (.getItemCount recipient))
+                                   :when (= id (:id (.getItemAt recipient i)))]
+                             (.setSelectedIndex recipient i)))
+                 lord? #(some #{"Lord"}
+                              (map (fn [i] (str (.getItemAt recipient i)))
+                                (range (.getItemCount recipient))))]
+             (is (some #{"10000"} (labels form)))
+             (is (some #{"500"} (labels form)))
+             (is (not (lord?)))
+             (.setSelectedItem good "Onions")
+             (is (lord?))
+             (select! :lord)
+             (.setSelectedItem good "Coins")
+             (is (not (lord?)))
+             (select! :thomas)
+             (is (= (town/household-name db :thomas)
+                    (str (.getSelectedItem recipient))))
+             true))}
       #(domain/treasury! nil state))
     (let [after (:db @state)]
       (is (= 9999
@@ -78,7 +83,10 @@
     (is (instance? JPanel panel))
     (is (= 390 (.width (.getPreferredSize panel))))
     (refresh)
-    (when-let [button (first (filter #(re-find #"Alice" (.getText %))
+    (when-let [button (first (filter #(str/includes? (.getText %)
+                                                     (town/citizen-name
+                                                       @current-town
+                                                       :alice))
                                (buttons panel)))]
       (.doClick ^AbstractButton button))
     (is (= {:household :alice} (last @navigations)))
@@ -86,7 +94,10 @@
                                                       {:household :alice}
                                                       #(swap! navigations conj
                                                          %))]
-      (when-let [button (first (filter #(str/starts-with? (.getText %) "Alice")
+      (when-let [button (first (filter #(str/starts-with? (.getText %)
+                                                          (town/citizen-name
+                                                            @current-town
+                                                            :alice))
                                  (buttons household-panel)))]
         (.doClick ^AbstractButton button))
       (is (= {:household :alice, :name :alice} (last @navigations))))))
@@ -186,7 +197,10 @@
                     (households/record (atom db) selection identity)
                   text (set (labels panel))]]
       (is (not (contains? text "Advance agreements")))
-      (is (not (contains? text "Alice ordered 8 cloth from Edith")))
+      (is (not (contains? text
+                          (str (town/citizen-name db :alice)
+                               " ordered 8 cloth from "
+                               (town/citizen-name db :edith)))))
       (is (contains? text "Order history")))))
 
 (deftest citizen-information-refreshes-live-motivation

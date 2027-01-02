@@ -6,19 +6,13 @@
   (:import (java.awt Dimension Point Insets)
            (javax.swing JTextArea JSplitPane)))
 
-(defn- title
-  [value]
-  (-> (name value)
-      (str/replace #"-" " ")
-      str/capitalize))
-
 (defn- participants-text
-  [participants]
-  (str/join ", " (map title participants)))
+  [db participants]
+  (str/join ", " (map #(town/citizen-name db %) participants)))
 
 (defn- with-text
-  [citizen participants]
-  (participants-text (remove #{citizen} participants)))
+  [db citizen participants]
+  (participants-text db (remove #{citizen} participants)))
 
 (defn duration-text
   [{:keys [start-ms end-ms status]} now]
@@ -33,33 +27,34 @@
     (str (when (= status :ongoing) "Ongoing · ") value)))
 
 (defn- summary-row
-  [citizen now conversation]
+  [db citizen now conversation]
   [(str "<html>"
         (str/replace (inspection/clock-text (:start-ms conversation))
                      #" (\d\d:)"
                      "<br>$1")
-        "</html>") (with-text citizen (:participants conversation))
+        "</html>") (with-text db citizen (:participants conversation))
    (:subject conversation) (duration-text conversation now)])
 
 (defn detail-content
-  [{:keys [start-ms end-ms participants location subject status end-reason turns
+  [db
+   {:keys [start-ms end-ms participants location subject status end-reason turns
            learned]}]
   (let [heading (str (inspection/clock-text start-ms)
                      (when end-ms (str " to " (inspection/clock-text end-ms)))
                      "\n"
-                     (participants-text participants)
+                     (participants-text db participants)
                      " · "
                      subject
                      "\nLocation: "
                      location
                      (when (= status :ongoing) "\nOngoing"))
         dialogue (for [{:keys [speaker time-ms text]} turns]
-                   (str (title speaker)
+                   (str (town/citizen-name db speaker)
                         " · " (inspection/clock-text time-ms)
                         "\n" text))
         memories
           (for [person participants]
-            (str (title person)
+            (str (town/citizen-name db person)
                  "\n"
                  (str/join "\n" (or (seq (learned person)) ["Nothing new."]))))]
     (str/join "\n\n"
@@ -70,7 +65,7 @@
                         (cons "What they learned" memories))))))
 
 (defn- rows!
-  [table summaries citizen now row-ids]
+  [table db summaries citizen now row-ids]
   (let [ids (mapv :id summaries)
         existing @row-ids]
     (if (= ids existing)
@@ -83,7 +78,7 @@
                      (.rowAtPoint table
                                   (.getLocation (.getVisibleRect table))))]
         (vreset! row-ids ids)
-        (theme/rows! table (map #(summary-row citizen now %) summaries))
+        (theme/rows! table (map #(summary-row db citizen now %) summaries))
         (when (seq ids)
           (let [index (max 0 (.indexOf ids selected))]
             (.setRowSelectionInterval table index index))
@@ -117,13 +112,16 @@
                       position (if (= id (:id @previous))
                                  (.getViewPosition viewport)
                                  (Point. 0 0))]
-                  (.setText detail (if selected (detail-content selected) ""))
+                  (.setText
+                    detail
+                    (if selected (detail-content @current-town selected) ""))
                   (.setCaretPosition detail 0)
                   (.setViewPosition viewport position)
                   (vreset! previous selected)))))
         refresh (fn []
                   (let [db @current-town]
                     (rows! table
+                           db
                            (town/conversations db citizen)
                            citizen
                            (town/time-ms db)
@@ -145,9 +143,9 @@
                                    (render-detail))))]
     (.setFont table (theme/font 14))
     (.setRowHeight table 40)
-    (doseq [[column width] (map-indexed vector [77 60 111 108])]
+    (doseq [[column width] (map-indexed vector [77 140 111 108])]
       (.setPreferredWidth (.getColumn (.getColumnModel table) column) width))
-    (.setPreferredSize table-scroll (Dimension. 360 175))
+    (.setPreferredSize table-scroll (Dimension. 440 175))
     (.setPreferredSize detail-scroll (Dimension. 360 315))
     (.setResizeWeight split 0.34)
     (.addListSelectionListener (.getSelectionModel table) selection-listener)

@@ -367,7 +367,8 @@
     (is (= :failed (:status (first (town/plans failed :alice)))))
     (is (plans/expecting (person before :alice) :water t))
     (is (nil? (plans/expecting (person heard :alice) :water (+ t 10000))))
-    (is (re-find #"Hugh told me" (first (get-in details [:learned :alice]))))
+    (is (.startsWith (first (get-in details [:learned :alice]))
+                     (str (town/citizen-name heard :hugh) " told me")))
     (is (= :alice (:citizen (first (town/plans agreed :alice)))))
     (is (= 2 (count (town/plans agreed :alice))))))
 

@@ -23,7 +23,8 @@
             [learning-lord.town.questions :as questions]
             [learning-lord.town.report :as report]
             [learning-lord.town.simulation :as simulation]
-            [learning-lord.town.trade :as trade]))
+            [learning-lord.town.trade :as trade]
+            [learning-lord.town.names :as names]))
 
 (def staff hiring/staff)
 (def request-hire hiring/request)
@@ -44,6 +45,9 @@
 (def add-object household/add-object)
 (def initial-town simulation/initial-town)
 (def expanded-town settlement/expanded)
+(def citizen-name names/citizen-name)
+(def household-name names/household-name)
+(def place-name names/place-name)
 (def time-ms simulation/time-ms)
 (def clock-minute simulation/clock-minute)
 (def civil-time-ms simulation/civil-time-ms)

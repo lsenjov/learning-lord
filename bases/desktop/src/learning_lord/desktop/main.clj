@@ -189,6 +189,8 @@
                 (.revalidate toolbar)))))) (show! nil nil false)
       {:panel root, :refresh refresh!})))
 
+(defn- new-town [] (town/expanded-town 4 0 (rand-int Integer/MAX_VALUE)))
+
 (defn- show-town
   [initial-town]
   (let [frame (JFrame. "Learning Lord")
@@ -208,14 +210,11 @@
                             (windowClosed [_]
                               (.stop timer)
                               (stop)
-                              (when @restarting?
-                                (show-town (town/expanded-town 4))))))
+                              (when @restarting? (show-town (new-town))))))
       (.setContentPane panel)
       (.pack)
       (.setMinimumSize (Dimension. 990 550))
       (.setVisible true))
     (.start timer)))
 
-(defn -main
-  [& _]
-  (SwingUtilities/invokeLater #(show-town (town/expanded-town 4))))
+(defn -main [& _] (SwingUtilities/invokeLater #(show-town (new-town))))

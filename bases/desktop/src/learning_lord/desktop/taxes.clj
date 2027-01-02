@@ -121,7 +121,10 @@
         scopes (.getModel scope-box)
         town-only (DefaultComboBoxModel. (into-array String ["Whole town"]))
         job (combo (map rules/title jobs))
-        owner (combo (map rules/title @households))
+        owner-model
+          #(DefaultComboBoxModel.
+             (theme/named-choices % (partial rules/household-name @data)))
+        owner (themed (JComboBox. (owner-model @households)))
         rate (themed (JTextField. (some-> original
                                           :rate
                                           rules/rate-text)
@@ -199,9 +202,7 @@
                   (when (not= ids @households)
                     (let [chosen (get @households (.getSelectedIndex owner))]
                       (vreset! households ids)
-                      (.setModel owner
-                                 (DefaultComboBoxModel.
-                                   (into-array String (map rules/title ids))))
+                      (.setModel owner (owner-model ids))
                       (.setSelectedIndex owner (.indexOf ids chosen)))))
                 (refresh!))}))
 
@@ -239,10 +240,11 @@
                            (into (sorted-map)
                                  (for [[id job] households]
                                    [id
-                                    (doto (theme/button (str (rules/title id)
-                                                             " · "
-                                                             (rules/title job))
-                                                        #(choose! id))
+                                    (doto (theme/button
+                                            (str (town/household-name db id)
+                                                 " · "
+                                                 (rules/title job))
+                                            #(choose! id))
                                       (.setHorizontalAlignment
                                         SwingConstants/LEFT)
                                       (.setIcon (when-let [design (arms id)]
@@ -256,7 +258,7 @@
   [data id [scope kind :as key] edit! save! source!]
   (let [panel (pane)
         shared? (and id (not= scope [:household id]))
-        label (str (rules/titles kind) " · " (rules/target scope))
+        label (str (rules/titles kind) " · " (rules/target data scope))
         title (heading label)
         text (notes)
         actions (pane)]
@@ -278,7 +280,8 @@
                                (if (rules/tariffs kind)
                                  (line view)
                                  (line (theme/button
-                                         (str "Set for " (rules/title id))
+                                         (str "Set for "
+                                              (rules/household-name data id))
                                          #(edit! [[:household id] kind] false))
                                        view)))
                      :else (line (theme/button "Edit rule" #(edit! key true))
@@ -351,7 +354,7 @@
          ((:select! side) household)
          (.setText caption
                    (if household
-                     (str (rules/title household)
+                     (str (rules/household-name @data household)
                           " · "
                           (rules/title (get-in @data [:households household])))
                      (str (rules/quantity (count (:rules @data)) "rule")

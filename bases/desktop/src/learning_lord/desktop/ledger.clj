@@ -32,16 +32,14 @@
   (str (theme/amount quantity) " " (title good)))
 
 (defn- entry-row
-  [{:keys [time-ms good quantity coins outcome buyer seller agreement]}]
+  [db {:keys [time-ms good quantity coins outcome buyer seller agreement]}]
   [(inspection/clock-text time-ms) (lot-text {:good good, :quantity quantity})
    (when (and (= :accepted outcome) (pos? quantity))
      (str (theme/amount (/ coins quantity)) " coins"))
    (when (= :accepted outcome) (str (theme/amount coins) " coins"))
    (if agreement "Advance sale" (get outcome-labels outcome (title outcome)))
-   (some-> buyer
-           title)
-   (some-> seller
-           title)])
+   (when buyer (town/citizen-name db buyer))
+   (when seller (town/citizen-name db seller))])
 
 (defn- terms
   [{:keys [coins tariff revenue-tax final?]}]
@@ -133,7 +131,7 @@
                 (.add filter-row BorderLayout/NORTH)
                 (.add body BorderLayout/CENTER))
         refresh (fn []
-                  (let [rows (mapv entry-row @visible)]
+                  (let [rows (mapv #(entry-row db %) @visible)]
                     (theme/rows! table rows)
                     (when (seq rows) (.setRowSelectionInterval table 0 0))))
         selection-listener (reify

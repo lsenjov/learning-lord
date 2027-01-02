@@ -36,7 +36,7 @@
   [name (title state) (progress-text knowledge)])
 
 (defn- detail-text
-  [{:keys [source state progress-ms required-ms pending-ms teacher]}]
+  [db {:keys [source state progress-ms required-ms pending-ms teacher]}]
   (str/join "\n"
             (concat [(str "Source: " (title source))]
                     (when (= state :learning)
@@ -44,7 +44,8 @@
                             " / " (duration-text required-ms))])
                     (when (pos? (or pending-ms 0))
                       [(str "Awaiting sleep: " (duration-text pending-ms))])
-                    (when teacher [(str "Teacher: " (title teacher))]))))
+                    (when teacher
+                      [(str "Teacher: " (town/citizen-name db teacher))]))))
 
 (defn panel
   [current-town citizen]
@@ -68,7 +69,7 @@
                                 position (if reset?
                                            (java.awt.Point. 0 0)
                                            (.getViewPosition viewport))
-                                text (detail-text recipe)]
+                                text (detail-text @current-town recipe)]
                             (when (not= text (.getText detail))
                               (.setText detail text)
                               (.setCaretPosition detail 0)
