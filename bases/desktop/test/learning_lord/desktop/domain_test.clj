@@ -29,24 +29,6 @@
     (is (town/caravan-allowed? (:db @state) nil :onions :import))
     (is (town/caravan-allowed? (:db @state) nil :charcoal :export))))
 
-(deftest caravan-tariffs-apply-to-the-domain-only
-  (let [state (atom {:db (town/initial-town)})]
-    (doseq [[label policy] [["Import tariff" :import-tariff]
-                            ["Export tariff" :export-tariff]]]
-      (with-redefs [domain/confirm
-                      (fn [_ _ panel]
-                        (let [[_ scope _ kind] (.getComponents panel)]
-                          (.setSelectedIndex scope 1)
-                          (.setSelectedItem kind label)
-                          (is (= "Domain" (.getSelectedItem scope)))
-                          (is (not (.isEnabled scope)))
-                          (.setSelectedItem kind "Revenue")
-                          (is (.isEnabled scope))
-                          (.setSelectedItem kind label)
-                          true))
-                    domain/edit-policy! (fn [_ _ scope kind] [scope kind])]
-        (is (= [:domain policy] (domain/taxes! nil state)))))))
-
 (deftest estate-preview-and-quote-follow-the-selection
   (let [db (town/expanded-town 4)
         home (town/room-layout db :lord-home)

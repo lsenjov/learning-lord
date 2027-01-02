@@ -1,5 +1,6 @@
 (ns learning-lord.town.tax
   (:require [datascript.core :as d]
+            [learning-lord.town.calendar :as calendar]
             [learning-lord.town.goods :as goods]
             [learning-lord.town.lots :as lots]
             [learning-lord.town.household :as household]
@@ -41,20 +42,37 @@
 
 (defn- owner [payer] (or (:household/id payer) (:citizen/household payer)))
 
+(defn- profession
+  [town payer]
+  (or (:household/profession payer)
+      (:citizen/profession payer)
+      (when-let [id (:household/id payer)]
+        (:citizen/profession (first (household/members town id))))))
+
+(defn policy-keys
+  [id trade kind]
+  [[[:household id] kind] [[:profession trade] kind] [:domain kind]])
+
 (defn effective
   [town payer kind]
-  (if (= household/estate-id (owner payer))
-    {:rate 0}
-    (let [rules (policies town)
-          profession (or (:household/profession payer)
-                         (:citizen/profession payer)
-                         (when-let [id (:household/id payer)]
-                           (:citizen/profession
-                             (first (household/members town id)))))]
-      (or (get rules [[:household (owner payer)] kind])
-          (get rules [[:profession profession] kind])
-          (get rules [:domain kind])
-          {:rate 0}))))
+  (let [id (owner payer)]
+    (or (when (not= household/estate-id id)
+          (when-let [rules (policies town)]
+            (some rules (policy-keys id (profession town payer) kind))))
+        {:rate 0})))
+
+(def ^:private levy-period 14)
+
+(defn register
+  [town]
+  (let [day (calendar/calendar-day
+              (:town/time-ms (d/entity town [:town/id :town]) 0))]
+    {:next-levy (* levy-period (inc (quot (dec day) levy-period))),
+     :rules (or (policies town) {}),
+     :households (into (sorted-map)
+                       (for [{:keys [e v]} (d/datoms town :aevt :household/id)
+                             :when (not= v household/estate-id)]
+                         [v (profession town (d/entity town e))]))}))
 
 (defn- share [{:keys [rate]}] (- 1 (/ (rationalize rate) 100)))
 
@@ -161,7 +179,7 @@
 (defn finish-day
   [town day]
   (if (and (pos? day)
-           (zero? (mod day 14))
+           (zero? (mod day levy-period))
            (> day (:town/last-tax-day (d/entity town [:town/id :town]) 0)))
     (-> (reduce levy town (d/datoms town :aevt :household/id))
         (d/db-with [{:town/id :town, :town/last-tax-day day}]))

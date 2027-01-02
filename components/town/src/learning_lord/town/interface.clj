@@ -138,5 +138,7 @@
 (def give treasury/give)
 
 (def taxable-goods tax/taxable-goods)
+(def tax-register tax/register)
+(def tax-policy-keys tax/policy-keys)
 (def policy tax/policy)
 (def set-policy tax/set-policy)

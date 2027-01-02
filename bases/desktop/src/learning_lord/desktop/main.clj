@@ -6,6 +6,7 @@
             [learning-lord.desktop.inspection :as inspection]
             [learning-lord.desktop.playback :as playback]
             [learning-lord.desktop.staff :as staff]
+            [learning-lord.desktop.taxes :as taxes]
             [learning-lord.desktop.theme :as theme]
             [learning-lord.town.interface :as town])
   (:import (java.awt BorderLayout Dimension FlowLayout)
@@ -149,7 +150,8 @@
                                          "Estate staff"
                                          JOptionPane/WARNING_MESSAGE)))
                                    false))))
-      (.add pages (theme/button "Taxes" #(domain/taxes! frame state)))
+      (.add pages
+            (theme/button "Taxes" #(show! "Taxes" (taxes/panel state) false)))
       (.add pages
             (theme/button "Caravan trade"
                           #(domain/caravan-permissions! frame state)))
